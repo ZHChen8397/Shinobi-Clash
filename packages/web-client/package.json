@@ -1,0 +1,19 @@
+{
+  "name": "@shinobi-clash/web-client",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --port 5173",
+    "build": "vite build",
+    "preview": "vite preview --port 4173",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@shinobi-clash/shared-sim": "0.1.0",
+    "phaser": "^3.88.2"
+  },
+  "devDependencies": {
+    "vite": "^6.1.0"
+  }
+}

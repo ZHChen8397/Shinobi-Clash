@@ -1,0 +1,43 @@
+{
+  "version": "0.1.0",
+  "tickRate": 30,
+  "fighter": {
+    "maxHp": 100,
+    "maxSp": 100,
+    "maxSoul": 100,
+    "collisionRadiusTiles": 0.38,
+    "walkSpeedTilesPerSec": 3.8,
+    "sprintSpeedTilesPerSec": 5.8,
+    "walkSpCostPerSec": 6,
+    "sprintSpCostPerSec": 14,
+    "zeroSpMoveFactor": 0,
+    "lowSpWarningRatio": 0.2
+  },
+  "charge": {
+    "startupTicks": 10,
+    "spRegenPerSec": 38,
+    "soulGainPerSec": 18,
+    "breakStaggerTicks": 14,
+    "breakExtraSpPenalty": 15
+  },
+  "stepCancel": {
+    "windowTicks": 6,
+    "slideDurationTicks": 6,
+    "slideSpeedTilesPerSec": 7.8
+  },
+  "economy": {
+    "coinCostEnabled": true,
+    "startingCoins": 60,
+    "respawnMinCoins": 30,
+    "killDropCoins": 40,
+    "centerPickupCoins": 30,
+    "centerPickupRespawnTicks": 450,
+    "wingPickupCoins": 15,
+    "wingPickupRespawnTicks": 360
+  },
+  "match": {
+    "targetKills": 15,
+    "timeLimitSeconds": 240,
+    "respawnTicks": 90
+  }
+}

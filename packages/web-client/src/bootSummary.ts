@@ -1,0 +1,28 @@
+import type { GameConfigBundle } from '@shinobi-clash/shared-sim';
+
+export interface BootSummaryItem {
+  label: string;
+  value: string;
+}
+
+export function buildBootSummary(config: GameConfigBundle): BootSummaryItem[] {
+  const { balance, weapons, skills, map } = config;
+  return [
+    {
+      label: '模擬步長 / 版本',
+      value: `${balance.tickRate} Hz（${(1000 / balance.tickRate).toFixed(1)} ms/Tick）・v${balance.version}`,
+    },
+    {
+      label: '地圖尺寸與對稱點位',
+      value: `${map.name}（${map.width}×${map.height} 格・紅藍各 ${map.spawns.red.length} 出生點・${map.coinPickups.length} 刷幣點）`,
+    },
+    {
+      label: '已載入武器（M1）',
+      value: `${weapons.kunai.name}（${weapons.kunai.rangeTiles} 格 / ${weapons.kunai.damage} 傷）、${weapons.katana.name}（${weapons.katana.rangeTiles} 格 / ${weapons.katana.damage} 傷）`,
+    },
+    {
+      label: '已載入忍術與規則',
+      value: `${skills.steel.name}（減傷 ${Math.round(skills.steel.damageReduction * 100)}%）、${skills.coinShuriken.name}（${skills.coinShuriken.speedTilesPerSec} 格/s・擊退 ${skills.coinShuriken.knockbackTiles}）`,
+    },
+  ];
+}

@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>《忍影亂鬥》Shinobi Clash — S0.1 基建驗收</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 16px;
+      min-height: 100vh;
+      background: #0f172a;
+      color: #e2e8f0;
+      font-family: "Segoe UI", "Microsoft JhengHei", system-ui, sans-serif;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 12px;
+    }
+    .header {
+      width: 100%;
+      max-width: 1008px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 12px 16px;
+      background: #1e293b;
+      border: 1px solid #334155;
+      border-radius: 12px;
+    }
+    .title {
+      font-size: 16px;
+      font-weight: 700;
+    }
+    .badge {
+      font-size: 12px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      background: #064e3b;
+      color: #6ee7b7;
+      border: 1px solid #047857;
+    }
+    #game-container {
+      border-radius: 12px;
+      overflow: hidden;
+      border: 1px solid #334155;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+      line-height: 0;
+    }
+    #summary-panel {
+      width: 100%;
+      max-width: 1008px;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 10px;
+    }
+    .stat-card {
+      background: #1e293b;
+      border: 1px solid #334155;
+      border-radius: 10px;
+      padding: 10px 14px;
+      font-size: 13px;
+      line-height: 1.5;
+    }
+    .stat-label {
+      color: #94a3b8;
+      font-size: 12px;
+    }
+    .stat-value {
+      font-weight: 600;
+      color: #f8fafc;
+    }
+  </style>
+</head>
+<body>
+  <header class="header">
+    <div class="title">《忍影亂鬥》Shinobi Clash — S0.1 骨架與地圖設定預覽</div>
+    <span class="badge">M0 / S0.1・30Hz JSON 資料驅動已就緒</span>
+  </header>
+  <div id="game-container"></div>
+  <section id="summary-panel"></section>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

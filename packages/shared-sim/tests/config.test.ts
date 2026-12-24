@@ -1,0 +1,68 @@
+import { describe, expect, it } from 'vitest';
+import {
+  loadDefaultGameConfig,
+  validateBalanceConfig,
+  validateGameConfig,
+  validateMapConfig,
+  validateSkillsConfig,
+  validateWeaponsConfig,
+} from '../src/index.js';
+
+describe('S0.1 資料驅動設定載入與合法性驗證', () => {
+  it('預設 data/*.json 設定檔全部通過驗證且符合 30Hz 規格', () => {
+    const config = loadDefaultGameConfig();
+
+    expect(validateGameConfig(config)).toEqual([]);
+    expect(config.balance.tickRate).toBe(30);
+    expect(config.balance.fighter.walkSpCostPerSec).toBeGreaterThan(0);
+    expect(config.balance.fighter.zeroSpMoveFactor).toBe(0);
+    expect(config.skills.coinShuriken.knockbackTiles).toBe(0);
+  });
+
+  it('苦無與太刀維持「快攻短距 vs 均衡長距」且理論 DPS 接近公平', () => {
+    const { balance, weapons } = loadDefaultGameConfig();
+    const tickSec = 1 / balance.tickRate;
+
+    const kunaiCycleSec = (weapons.kunai.startupTicks + weapons.kunai.activeTicks + weapons.kunai.recoveryTicks) * tickSec;
+    const katanaCycleSec = (weapons.katana.startupTicks + weapons.katana.activeTicks + weapons.katana.recoveryTicks) * tickSec;
+
+    const kunaiDps = weapons.kunai.damage / kunaiCycleSec;
+    const katanaDps = weapons.katana.damage / katanaCycleSec;
+
+    expect(weapons.katana.rangeTiles).toBeGreaterThan(weapons.kunai.rangeTiles);
+    expect(weapons.kunai.startupTicks).toBeLessThan(weapons.katana.startupTicks);
+    expect(Math.abs(kunaiDps - katanaDps)).toBeLessThan(3);
+  });
+
+  it('arena_01 地圖完全對稱、外框封閉，且出生點與金幣點皆於空地', () => {
+    const { map } = loadDefaultGameConfig();
+
+    expect(validateMapConfig(map)).toEqual([]);
+    expect(map.width).toBe(21);
+    expect(map.height).toBe(15);
+    expect(map.spawns.red).toHaveLength(3);
+    expect(map.spawns.blue).toHaveLength(3);
+    expect(map.coinPickups.some((p) => p.kind === 'center')).toBe(true);
+    expect(map.coinPickups.filter((p) => p.kind === 'wing')).toHaveLength(2);
+  });
+
+  it('偵測異常設定：非 30Hz、非整數 Tick、錢鏢有擊退、地圖不對稱都會報錯', () => {
+    const config = loadDefaultGameConfig();
+
+    const badBalance = structuredClone(config.balance);
+    badBalance.tickRate = 60;
+    expect(validateBalanceConfig(badBalance).length).toBeGreaterThan(0);
+
+    const badWeapons = structuredClone(config.weapons);
+    badWeapons.kunai.startupTicks = 2.5;
+    expect(validateWeaponsConfig(badWeapons).length).toBeGreaterThan(0);
+
+    const badSkills = structuredClone(config.skills);
+    badSkills.coinShuriken.knockbackTiles = 1;
+    expect(validateSkillsConfig(badSkills).length).toBeGreaterThan(0);
+
+    const badMap = structuredClone(config.map);
+    badMap.rows[2] = '#..#..#.......#.....#';
+    expect(validateMapConfig(badMap).length).toBeGreaterThan(0);
+  });
+});

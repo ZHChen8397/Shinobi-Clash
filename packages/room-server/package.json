@@ -1,0 +1,12 @@
+{
+  "name": "@shinobi-clash/room-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@shinobi-clash/shared-sim": "0.1.0"
+  }
+}

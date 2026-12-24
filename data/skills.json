@@ -1,0 +1,29 @@
+{
+  "steel": {
+    "id": "steel",
+    "name": "鋼鐵",
+    "type": "buff",
+    "startupTicks": 5,
+    "stepCancelable": true,
+    "spCost": 28,
+    "cooldownTicks": 240,
+    "coinCost": 0,
+    "durationTicks": 135,
+    "damageReduction": 0.5
+  },
+  "coinShuriken": {
+    "id": "coinShuriken",
+    "name": "錢鏢",
+    "type": "projectile",
+    "startupTicks": 3,
+    "stepCancelable": true,
+    "spCost": 12,
+    "cooldownTicks": 12,
+    "coinCost": 10,
+    "rangeTiles": 9,
+    "speedTilesPerSec": 13,
+    "projectileRadiusTiles": 0.24,
+    "damage": 16,
+    "knockbackTiles": 0
+  }
+}

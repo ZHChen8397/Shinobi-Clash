@@ -1,0 +1,185 @@
+import type { ArenaMapConfig, BalanceConfig, GameConfigBundle, SkillsConfigMap, TileCoord, WeaponsConfigMap } from '../types/config.js';
+
+function isPositiveInt(n: number): boolean {
+  return Number.isInteger(n) && n > 0;
+}
+
+function isNonNegativeInt(n: number): boolean {
+  return Number.isInteger(n) && n >= 0;
+}
+
+function isWalkable(map: ArenaMapConfig, coord: TileCoord): boolean {
+  if (!Number.isInteger(coord.x) || !Number.isInteger(coord.y)) return false;
+  if (coord.x < 0 || coord.x >= map.width || coord.y < 0 || coord.y >= map.height) return false;
+  const row = map.rows[coord.y];
+  return row !== undefined && row[coord.x] === '.';
+}
+
+export function validateBalanceConfig(balance: BalanceConfig): string[] {
+  const errors: string[] = [];
+
+  if (balance.tickRate !== 30) {
+    errors.push(`tickRate 必須為 30Hz，目前為 ${balance.tickRate}`);
+  }
+  if (balance.fighter.maxHp <= 0 || balance.fighter.maxSp <= 0 || balance.fighter.maxSoul <= 0) {
+    errors.push('fighter maxHp/maxSp/maxSoul 必須大於 0');
+  }
+  if (balance.fighter.collisionRadiusTiles <= 0 || balance.fighter.collisionRadiusTiles >= 0.5) {
+    errors.push('fighter collisionRadiusTiles 必須介於 (0, 0.5) 之間以免卡格');
+  }
+  if (balance.fighter.walkSpCostPerSec <= 0 || balance.fighter.sprintSpCostPerSec <= balance.fighter.walkSpCostPerSec) {
+    errors.push('必須符合原版移動即耗技，且疾跑耗技須高於普通移動');
+  }
+  if (balance.fighter.zeroSpMoveFactor < 0 || balance.fighter.zeroSpMoveFactor > 1) {
+    errors.push('zeroSpMoveFactor 必須介於 0 與 1 之間');
+  }
+  if (!isPositiveInt(balance.charge.startupTicks) || !isPositiveInt(balance.charge.breakStaggerTicks)) {
+    errors.push('charge.startupTicks 與 breakStaggerTicks 必須為正整數 Tick');
+  }
+  if (!isPositiveInt(balance.stepCancel.windowTicks) || !isPositiveInt(balance.stepCancel.slideDurationTicks)) {
+    errors.push('stepCancel.windowTicks 與 slideDurationTicks 必須為正整數 Tick');
+  }
+  if (
+    balance.economy.startingCoins < 0 ||
+    balance.economy.respawnMinCoins < 0 ||
+    !isPositiveInt(balance.economy.centerPickupRespawnTicks) ||
+    !isPositiveInt(balance.economy.wingPickupRespawnTicks)
+  ) {
+    errors.push('economy 參數不可為負數，刷新時間須為正整數 Tick');
+  }
+  if (!isPositiveInt(balance.match.targetKills) || !isPositiveInt(balance.match.respawnTicks)) {
+    errors.push('match.targetKills 與 respawnTicks 必須為正整數');
+  }
+
+  return errors;
+}
+
+export function validateWeaponsConfig(weapons: WeaponsConfigMap): string[] {
+  const errors: string[] = [];
+  for (const [key, weapon] of Object.entries(weapons)) {
+    if (weapon.id !== key) {
+      errors.push(`武器 key(${key}) 與 id(${weapon.id}) 不一致`);
+    }
+    if (
+      !isPositiveInt(weapon.startupTicks) ||
+      !isPositiveInt(weapon.activeTicks) ||
+      !isPositiveInt(weapon.recoveryTicks)
+    ) {
+      errors.push(`武器 ${key} 的前搖/判定/後搖必須為正整數 Tick`);
+    }
+    if (weapon.rangeTiles <= 0 || weapon.widthTiles <= 0 || weapon.damage <= 0 || weapon.spCost < 0) {
+      errors.push(`武器 ${key} 的範圍/傷害/耗技數值不合法`);
+    }
+  }
+  if (weapons.katana.rangeTiles <= weapons.kunai.rangeTiles) {
+    errors.push('太刀距離必須長於苦無以維持立回差異');
+  }
+  if (weapons.kunai.startupTicks >= weapons.katana.startupTicks) {
+    errors.push('苦無前搖必須快於太刀以維持快攻定位');
+  }
+  return errors;
+}
+
+export function validateSkillsConfig(skills: SkillsConfigMap): string[] {
+  const errors: string[] = [];
+  const { steel, coinShuriken } = skills;
+
+  if (!isPositiveInt(steel.startupTicks) || !isPositiveInt(steel.durationTicks) || !isPositiveInt(steel.cooldownTicks)) {
+    errors.push('鋼鐵的起手/持續/冷卻必須為正整數 Tick');
+  }
+  if (steel.damageReduction <= 0 || steel.damageReduction >= 1) {
+    errors.push('鋼鐵減傷比例必須介於 (0, 1)');
+  }
+
+  if (
+    !isPositiveInt(coinShuriken.startupTicks) ||
+    !isNonNegativeInt(coinShuriken.cooldownTicks) ||
+    coinShuriken.coinCost < 0
+  ) {
+    errors.push('錢鏢的起手/冷卻/金幣消耗不合法');
+  }
+  if (coinShuriken.knockbackTiles !== 0) {
+    errors.push(`規格鎖定錢鏢命中無擊退（knockbackTiles 必須為 0），目前為 ${coinShuriken.knockbackTiles}`);
+  }
+  if (coinShuriken.rangeTiles <= 0 || coinShuriken.speedTilesPerSec <= 0 || coinShuriken.damage <= 0) {
+    errors.push('錢鏢射程/速度/傷害必須大於 0');
+  }
+
+  return errors;
+}
+
+export function validateMapConfig(map: ArenaMapConfig): string[] {
+  const errors: string[] = [];
+
+  if (!isPositiveInt(map.width) || !isPositiveInt(map.height) || !isPositiveInt(map.tileSizePx)) {
+    errors.push('地圖寬高與 tileSizePx 必須為正整數');
+    return errors;
+  }
+  if (map.rows.length !== map.height) {
+    errors.push(`地圖列數(${map.rows.length}) 與 height(${map.height}) 不符`);
+    return errors;
+  }
+
+  for (let y = 0; y < map.height; y += 1) {
+    const row = map.rows[y] ?? '';
+    if (row.length !== map.width) {
+      errors.push(`第 ${y} 列長度(${row.length}) 與 width(${map.width}) 不符`);
+      continue;
+    }
+    for (let x = 0; x < map.width; x += 1) {
+      const ch = row[x];
+      if (ch !== '.' && ch !== '#') {
+        errors.push(`地圖 (${x}, ${y}) 包含未知字元 "${ch}"`);
+      }
+      const isBorder = x === 0 || y === 0 || x === map.width - 1 || y === map.height - 1;
+      if (isBorder && ch !== '#') {
+        errors.push(`地圖外框 (${x}, ${y}) 必須為封閉掩體 "#"`);
+      }
+      const mirrorX = map.width - 1 - x;
+      if (row[mirrorX] !== ch) {
+        errors.push(`地圖未左右對稱：(${x}, ${y}) 與 (${mirrorX}, ${y}) 不一致`);
+      }
+    }
+    const mirrorRow = map.rows[map.height - 1 - y];
+    if (mirrorRow !== row) {
+      errors.push(`地圖未上下對稱：第 ${y} 列與第 ${map.height - 1 - y} 列不一致`);
+    }
+  }
+
+  if (map.spawns.red.length !== 3 || map.spawns.blue.length !== 3) {
+    errors.push('3v3 地圖紅藍雙方必須各有 3 個出生點');
+  }
+
+  const occupied = new Set<string>();
+  const checkPoint = (label: string, coord: TileCoord) => {
+    if (!isWalkable(map, coord)) {
+      errors.push(`${label} (${coord.x}, ${coord.y}) 不在可行走空地上`);
+    }
+    const key = `${coord.x},${coord.y}`;
+    if (occupied.has(key)) {
+      errors.push(`${label} (${coord.x}, ${coord.y}) 與其他點位重疊`);
+    }
+    occupied.add(key);
+  };
+
+  map.spawns.red.forEach((coord, idx) => {
+    checkPoint(`紅隊出生點 #${idx}`, coord);
+    const blue = map.spawns.blue[idx];
+    if (blue && (blue.x !== map.width - 1 - coord.x || blue.y !== coord.y)) {
+      errors.push(`紅藍出生點 #${idx} 未左右鏡像對稱`);
+    }
+  });
+  map.spawns.blue.forEach((coord, idx) => checkPoint(`藍隊出生點 #${idx}`, coord));
+  map.coinPickups.forEach((pickup) => checkPoint(`金幣刷新點 ${pickup.id}`, pickup));
+
+  return errors;
+}
+
+export function validateGameConfig(bundle: GameConfigBundle): string[] {
+  return [
+    ...validateBalanceConfig(bundle.balance),
+    ...validateWeaponsConfig(bundle.weapons),
+    ...validateSkillsConfig(bundle.skills),
+    ...validateMapConfig(bundle.map),
+  ];
+}
