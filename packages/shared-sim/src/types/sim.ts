@@ -1,11 +1,11 @@
 import type { Direction4, TeamId, TileCoord } from './config.js';
 
-export type MoveAxis = -1 | 0 | 1;
-
 export interface FighterInput {
-  moveX: MoveAxis;
-  moveY: MoveAxis;
-  sprint: boolean;
+  /** Committed 4-way grid target tile emitted on drag release; ignored while already moving. */
+  moveCommand: TileCoord | null;
+  /** True when left mouse button is held inside the character deadzone (stop / future S1.1 charge). */
+  holdInDeadzone: boolean;
+  /** 4-quadrant facing derived from cursor position relative to the character (applied while stationary). */
   facingOverride: Direction4 | null;
 }
 
@@ -25,7 +25,14 @@ export interface FighterState {
   soul: number;
   coins: number;
   isMoving: boolean;
-  isSprinting: boolean;
+  moveDir: Direction4 | null;
+  moveStartX: number | null;
+  moveStartY: number | null;
+  moveTargetX: number | null;
+  moveTargetY: number | null;
+  moveElapsedTicks: number;
+  moveDurationTicks: number;
+  isHoldingDeadzone: boolean;
 }
 
 export interface SpawnFighterParams {
@@ -45,8 +52,7 @@ export interface WorldSnapshot {
 }
 
 export const IDLE_FIGHTER_INPUT: Readonly<FighterInput> = Object.freeze({
-  moveX: 0,
-  moveY: 0,
-  sprint: false,
+  moveCommand: null,
+  holdInDeadzone: false,
   facingOverride: null,
 });

@@ -16,10 +16,10 @@ export interface BalanceConfig {
     maxSp: number;
     maxSoul: number;
     collisionRadiusTiles: number;
-    walkSpeedTilesPerSec: number;
-    sprintSpeedTilesPerSec: number;
-    walkSpCostPerSec: number;
-    sprintSpCostPerSec: number;
+    dragStartRadiusTiles: number;
+    dragDeadzoneTiles: number;
+    dashDurationTicks: number;
+    moveSpCostPerSec: number;
     zeroSpMoveFactor: number;
     lowSpWarningRatio: number;
   };

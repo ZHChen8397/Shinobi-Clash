@@ -27,8 +27,23 @@ export function validateBalanceConfig(balance: BalanceConfig): string[] {
   if (balance.fighter.collisionRadiusTiles <= 0 || balance.fighter.collisionRadiusTiles >= 0.5) {
     errors.push('fighter collisionRadiusTiles 必須介於 (0, 0.5) 之間以免卡格');
   }
-  if (balance.fighter.walkSpCostPerSec <= 0 || balance.fighter.sprintSpCostPerSec <= balance.fighter.walkSpCostPerSec) {
-    errors.push('必須符合原版移動即耗技，且疾跑耗技須高於普通移動');
+  if (
+    balance.fighter.dragDeadzoneTiles < balance.fighter.collisionRadiusTiles ||
+    balance.fighter.dragDeadzoneTiles >= 2
+  ) {
+    errors.push('fighter dragDeadzoneTiles 必須大於等於碰撞半徑且小於 2 格');
+  }
+  if (
+    balance.fighter.dragStartRadiusTiles < balance.fighter.dragDeadzoneTiles ||
+    balance.fighter.dragStartRadiusTiles > 2.5
+  ) {
+    errors.push('fighter dragStartRadiusTiles 必須大於等於死區半徑且不大於 2.5 格');
+  }
+  if (!isPositiveInt(balance.fighter.dashDurationTicks) || balance.fighter.dashDurationTicks > 30) {
+    errors.push('fighter dashDurationTicks 必須為 1~30 之間的正整數 Tick');
+  }
+  if (balance.fighter.moveSpCostPerSec <= 0) {
+    errors.push('必須符合原版移動即耗技（moveSpCostPerSec > 0）');
   }
   if (balance.fighter.zeroSpMoveFactor < 0 || balance.fighter.zeroSpMoveFactor > 1) {
     errors.push('zeroSpMoveFactor 必須介於 0 與 1 之間');

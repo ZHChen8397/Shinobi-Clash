@@ -3,7 +3,6 @@ import {
   IDLE_FIGHTER_INPUT,
   type FighterInput,
   type FighterState,
-  type MoveAxis,
   type SpawnFighterParams,
   type WorldSnapshot,
 } from '../types/sim.js';
@@ -19,21 +18,11 @@ function clamp(value: number, min: number, max: number): number {
   return value;
 }
 
-export function resolveMovementFacing(
-  moveX: MoveAxis,
-  moveY: MoveAxis,
-  currentFacing: Direction4,
-): Direction4 {
-  if (moveX === 0 && moveY === 0) return currentFacing;
-  if (moveX !== 0 && moveY === 0) return moveX > 0 ? 'E' : 'W';
-  if (moveY !== 0 && moveX === 0) return moveY > 0 ? 'S' : 'N';
-  if ((moveX > 0 && currentFacing === 'E') || (moveX < 0 && currentFacing === 'W')) {
-    return currentFacing;
-  }
-  if ((moveY > 0 && currentFacing === 'S') || (moveY < 0 && currentFacing === 'N')) {
-    return currentFacing;
-  }
-  return moveX > 0 ? 'E' : 'W';
+function clampInt(value: number, min: number, max: number): number {
+  const rounded = Math.trunc(value);
+  if (rounded < min) return min;
+  if (rounded > max) return max;
+  return rounded;
 }
 
 function cloneFighter(fighter: FighterState): FighterState {
@@ -43,6 +32,8 @@ function cloneFighter(fighter: FighterState): FighterState {
 /**
  * Deterministic 30Hz simulation world with zero rendering or DOM dependencies.
  * All time progression occurs strictly via discrete integer ticks (`step`).
+ * Movement is strictly 4-directional (N / S / E / W) grid drag-and-release
+ * executing a snappy fixed-duration dash (`dashDurationTicks`, ~167ms) with quadratic ease-out.
  */
 export class SimulationWorld {
   readonly config: GameConfigBundle;
@@ -86,8 +77,8 @@ export class SimulationWorld {
           ? params.tile.y + 0.5
           : (defaultSpawn?.y ?? 1) + 0.5;
 
-    const x = normalizeZero(clamp(rawX, radius, this.config.map.width - radius));
-    const y = normalizeZero(clamp(rawY, radius, this.config.map.height - radius));
+    const x = normalizeZero(clamp(rawX, 1 + radius, this.config.map.width - 1 - radius));
+    const y = normalizeZero(clamp(rawY, 1 + radius, this.config.map.height - 1 - radius));
 
     const fighter: FighterState = {
       id: params.id,
@@ -105,7 +96,14 @@ export class SimulationWorld {
       soul: 0,
       coins: this.config.balance.economy.startingCoins,
       isMoving: false,
-      isSprinting: false,
+      moveDir: null,
+      moveStartX: null,
+      moveStartY: null,
+      moveTargetX: null,
+      moveTargetY: null,
+      moveElapsedTicks: 0,
+      moveDurationTicks: 0,
+      isHoldingDeadzone: false,
     };
 
     this.fighters.set(fighter.id, fighter);
@@ -115,8 +113,12 @@ export class SimulationWorld {
   resetFighterPosition(id: string, tileX: number, tileY: number, facing?: Direction4): void {
     const fighter = this.fighters.get(id);
     if (!fighter) return;
-    const x = normalizeZero(clamp(tileX + 0.5, fighter.radius, this.config.map.width - fighter.radius));
-    const y = normalizeZero(clamp(tileY + 0.5, fighter.radius, this.config.map.height - fighter.radius));
+    const minX = 1;
+    const maxX = Math.max(1, this.config.map.width - 2);
+    const minY = 1;
+    const maxY = Math.max(1, this.config.map.height - 2);
+    const x = normalizeZero(clampInt(tileX, minX, maxX) + 0.5);
+    const y = normalizeZero(clampInt(tileY, minY, maxY) + 0.5);
     fighter.x = x;
     fighter.y = y;
     fighter.prevX = x;
@@ -124,7 +126,14 @@ export class SimulationWorld {
     fighter.vx = 0;
     fighter.vy = 0;
     fighter.isMoving = false;
-    fighter.isSprinting = false;
+    fighter.moveDir = null;
+    fighter.moveStartX = null;
+    fighter.moveStartY = null;
+    fighter.moveTargetX = null;
+    fighter.moveTargetY = null;
+    fighter.moveElapsedTicks = 0;
+    fighter.moveDurationTicks = 0;
+    fighter.isHoldingDeadzone = false;
     if (facing !== undefined) {
       fighter.facing = facing;
     }
@@ -142,8 +151,11 @@ export class SimulationWorld {
   }
 
   step(inputsByFighter: Readonly<Record<string, FighterInput>> = {}): WorldSnapshot {
-    const dt = this.fixedDtSec;
-    const { walkSpeedTilesPerSec, sprintSpeedTilesPerSec } = this.config.balance.fighter;
+    const dashDurationTicks = this.config.balance.fighter.dashDurationTicks;
+    const minTileX = 1;
+    const maxTileX = Math.max(1, this.config.map.width - 2);
+    const minTileY = 1;
+    const maxTileY = Math.max(1, this.config.map.height - 2);
     const sortedIds = Array.from(this.fighters.keys()).sort((a, b) => a.localeCompare(b));
 
     for (const id of sortedIds) {
@@ -154,40 +166,98 @@ export class SimulationWorld {
       fighter.prevX = fighter.x;
       fighter.prevY = fighter.y;
 
-      fighter.facing =
-        input.facingOverride !== null
-          ? input.facingOverride
-          : resolveMovementFacing(input.moveX, input.moveY, fighter.facing);
+      // Accept a new 4-way grid move command ONLY when stationary (transit is strictly locked).
+      if (!fighter.isMoving && input.moveCommand !== null) {
+        const rawCmdX = Number.isFinite(input.moveCommand.x) ? Math.round(input.moveCommand.x) : 0;
+        const rawCmdY = Number.isFinite(input.moveCommand.y) ? Math.round(input.moveCommand.y) : 0;
 
-      const isMoving = input.moveX !== 0 || input.moveY !== 0;
-      const isSprinting = isMoving && input.sprint;
+        const curTileX = clampInt(Math.floor(fighter.x), minTileX, maxTileX);
+        const curTileY = clampInt(Math.floor(fighter.y), minTileY, maxTileY);
+        const cmdTileX = clampInt(rawCmdX, minTileX, maxTileX);
+        const cmdTileY = clampInt(rawCmdY, minTileY, maxTileY);
 
-      let desiredVx = 0;
-      let desiredVy = 0;
-      if (isMoving) {
-        const speed = isSprinting ? sprintSpeedTilesPerSec : walkSpeedTilesPerSec;
-        const norm = input.moveX !== 0 && input.moveY !== 0 ? Math.SQRT2 : 1;
-        desiredVx = (input.moveX / norm) * speed;
-        desiredVy = (input.moveY / norm) * speed;
+        const diffX = cmdTileX - curTileX;
+        const diffY = cmdTileY - curTileY;
+
+        if (diffX !== 0 || diffY !== 0) {
+          let targetTileX = curTileX;
+          let targetTileY = curTileY;
+          let moveDir: Direction4;
+
+          // Enforce pure 4-way cardinal lock (diagonals are impossible even with malformed inputs)
+          if (Math.abs(diffX) >= Math.abs(diffY)) {
+            targetTileX = cmdTileX;
+            moveDir = diffX > 0 ? 'E' : 'W';
+          } else {
+            targetTileY = cmdTileY;
+            moveDir = diffY > 0 ? 'S' : 'N';
+          }
+
+          fighter.isMoving = true;
+          fighter.moveDir = moveDir;
+          fighter.facing = moveDir;
+          fighter.moveStartX = fighter.x;
+          fighter.moveStartY = fighter.y;
+          fighter.moveTargetX = targetTileX + 0.5;
+          fighter.moveTargetY = targetTileY + 0.5;
+          fighter.moveElapsedTicks = 0;
+          fighter.moveDurationTicks = dashDurationTicks;
+          fighter.isHoldingDeadzone = false;
+        }
       }
 
-      const nextX = clamp(
-        fighter.x + desiredVx * dt,
-        fighter.radius,
-        this.config.map.width - fighter.radius,
-      );
-      const nextY = clamp(
-        fighter.y + desiredVy * dt,
-        fighter.radius,
-        this.config.map.height - fighter.radius,
-      );
+      if (
+        fighter.isMoving &&
+        fighter.moveStartX !== null &&
+        fighter.moveStartY !== null &&
+        fighter.moveTargetX !== null &&
+        fighter.moveTargetY !== null &&
+        fighter.moveDurationTicks > 0
+      ) {
+        fighter.moveElapsedTicks += 1;
 
-      fighter.x = normalizeZero(nextX);
-      fighter.y = normalizeZero(nextY);
-      fighter.vx = normalizeZero((fighter.x - fighter.prevX) * this.tickRate);
-      fighter.vy = normalizeZero((fighter.y - fighter.prevY) * this.tickRate);
-      fighter.isMoving = isMoving;
-      fighter.isSprinting = isSprinting;
+        if (fighter.moveElapsedTicks >= fighter.moveDurationTicks) {
+          fighter.x = normalizeZero(fighter.moveTargetX);
+          fighter.y = normalizeZero(fighter.moveTargetY);
+          fighter.isMoving = false;
+          fighter.moveDir = null;
+          fighter.moveStartX = null;
+          fighter.moveStartY = null;
+          fighter.moveTargetX = null;
+          fighter.moveTargetY = null;
+          fighter.moveElapsedTicks = 0;
+          fighter.moveDurationTicks = 0;
+        } else {
+          // Quadratic ease-out: bursts rapidly out of origin and snaps crisply into target tile
+          const u = fighter.moveElapsedTicks / fighter.moveDurationTicks;
+          const eased = 1 - (1 - u) * (1 - u);
+          fighter.x = normalizeZero(
+            fighter.moveStartX + (fighter.moveTargetX - fighter.moveStartX) * eased,
+          );
+          fighter.y = normalizeZero(
+            fighter.moveStartY + (fighter.moveTargetY - fighter.moveStartY) * eased,
+          );
+        }
+
+        fighter.vx = normalizeZero((fighter.x - fighter.prevX) * this.tickRate);
+        fighter.vy = normalizeZero((fighter.y - fighter.prevY) * this.tickRate);
+        fighter.isHoldingDeadzone = false;
+      } else {
+        fighter.vx = 0;
+        fighter.vy = 0;
+        fighter.isMoving = false;
+        fighter.moveDir = null;
+        fighter.moveStartX = null;
+        fighter.moveStartY = null;
+        fighter.moveTargetX = null;
+        fighter.moveTargetY = null;
+        fighter.moveElapsedTicks = 0;
+        fighter.moveDurationTicks = 0;
+        fighter.isHoldingDeadzone = input.holdInDeadzone;
+        if (input.facingOverride !== null) {
+          fighter.facing = input.facingOverride;
+        }
+      }
     }
 
     this.tick += 1;

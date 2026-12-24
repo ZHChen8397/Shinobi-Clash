@@ -6,19 +6,27 @@ import {
   loadDefaultGameConfig,
   type Direction4,
   type FighterInput,
-  type MoveAxis,
+  type TileCoord,
 } from '../src/index.js';
 
-function buildScriptedInput(tick: number, offset: number): FighterInput {
-  const t = tick + offset;
-  const movePattern: readonly MoveAxis[] = [-1, 0, 1, 1, 0, -1, 1, 0];
-  const moveX = movePattern[Math.floor(t / 13) % movePattern.length] ?? 0;
-  const moveY = movePattern[Math.floor(t / 19) % movePattern.length] ?? 0;
-  const sprint = (t % 37) < 12;
-  const facings: readonly (Direction4 | null)[] = [null, 'N', 'E', 'S', 'W', null];
-  const facingOverride = facings[Math.floor(t / 29) % facings.length] ?? null;
+const SCRIPTED_WAYPOINTS: readonly TileCoord[] = [
+  { x: 10, y: 7 },
+  { x: 10, y: 4 },
+  { x: 6, y: 4 },
+  { x: 6, y: 10 },
+  { x: 14, y: 10 },
+  { x: 14, y: 7 },
+];
 
-  return { moveX, moveY, sprint, facingOverride };
+function buildScriptedInput(tick: number, offset: number): FighterInput {
+  const phase = (tick + offset) % 50;
+  const waypointIndex = Math.floor((tick + offset) / 50) % SCRIPTED_WAYPOINTS.length;
+  const moveCommand = phase === 0 ? (SCRIPTED_WAYPOINTS[waypointIndex] ?? null) : null;
+  const holdInDeadzone = phase >= 35 && phase < 45;
+  const facings: readonly (Direction4 | null)[] = [null, 'N', 'E', 'S', 'W', null];
+  const facingOverride = facings[Math.floor((tick + offset) / 29) % facings.length] ?? null;
+
+  return { moveCommand, holdInDeadzone, facingOverride };
 }
 
 describe('[S0.2-U1] shared-sim — 30Hz 固定步長確定性核心與頻率監控', () => {
@@ -101,15 +109,20 @@ describe('[S0.2-U1] shared-sim — 30Hz 固定步長確定性核心與頻率監�
     const hashesB: string[] = [];
 
     for (let t = 0; t < totalTicks; t += 1) {
-      const inputAlpha = buildScriptedInput(t, 3);
-      const inputBeta = buildScriptedInput(t, 41);
+      const inputAlpha = buildScriptedInput(t, 0);
+      const inputBeta = buildScriptedInput(t, 25);
 
       worldA.step({ alpha: inputAlpha, beta: inputBeta });
       worldB.step({ beta: inputBeta, alpha: inputAlpha });
 
-      // Diverge by 1 tick sprint flag at tick 500
+      // Diverge by 1 tick moveCommand at tick 950 (when alpha is stationary at (10, 7))
       const mutatedAlpha: FighterInput =
-        t === 500 ? { ...inputAlpha, sprint: !inputAlpha.sprint } : inputAlpha;
+        t === 950
+          ? {
+              ...inputAlpha,
+              moveCommand: { x: 10, y: 12 },
+            }
+          : inputAlpha;
       worldMutated.step({ alpha: mutatedAlpha, beta: inputBeta });
 
       if (checkpoints.includes(t + 1)) {

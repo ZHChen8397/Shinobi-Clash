@@ -76,7 +76,18 @@ export function computeWorldStateHash(snapshot: WorldSnapshot): string {
     hasher.writeFloat64(f.soul);
     hasher.writeInt32(f.coins);
     hasher.writeBool(f.isMoving);
-    hasher.writeBool(f.isSprinting);
+    hasher.writeString(f.moveDir ?? '');
+    hasher.writeBool(f.moveStartX !== null);
+    hasher.writeFloat64(f.moveStartX ?? 0);
+    hasher.writeBool(f.moveStartY !== null);
+    hasher.writeFloat64(f.moveStartY ?? 0);
+    hasher.writeBool(f.moveTargetX !== null);
+    hasher.writeFloat64(f.moveTargetX ?? 0);
+    hasher.writeBool(f.moveTargetY !== null);
+    hasher.writeFloat64(f.moveTargetY ?? 0);
+    hasher.writeInt32(f.moveElapsedTicks);
+    hasher.writeInt32(f.moveDurationTicks);
+    hasher.writeBool(f.isHoldingDeadzone);
   }
 
   return hasher.digestHex();

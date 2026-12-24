@@ -14,7 +14,14 @@ describe('[S0.1] shared-sim — 資料驅動設定與驗證', () => {
 
     expect(validateGameConfig(config)).toEqual([]);
     expect(config.balance.tickRate).toBe(30);
-    expect(config.balance.fighter.walkSpCostPerSec).toBeGreaterThan(0);
+    expect(config.balance.fighter.dashDurationTicks).toBeGreaterThan(0);
+    expect(config.balance.fighter.moveSpCostPerSec).toBeGreaterThan(0);
+    expect(config.balance.fighter.dragDeadzoneTiles).toBeGreaterThanOrEqual(
+      config.balance.fighter.collisionRadiusTiles,
+    );
+    expect(config.balance.fighter.dragStartRadiusTiles).toBeGreaterThanOrEqual(
+      config.balance.fighter.dragDeadzoneTiles,
+    );
     expect(config.balance.fighter.zeroSpMoveFactor).toBe(0);
     expect(config.skills.coinShuriken.knockbackTiles).toBe(0);
   });
@@ -52,6 +59,14 @@ describe('[S0.1] shared-sim — 資料驅動設定與驗證', () => {
     const badBalance = structuredClone(config.balance);
     badBalance.tickRate = 60;
     expect(validateBalanceConfig(badBalance).length).toBeGreaterThan(0);
+
+    const badDragStart = structuredClone(config.balance);
+    badDragStart.fighter.dragStartRadiusTiles = 0.2;
+    expect(validateBalanceConfig(badDragStart).length).toBeGreaterThan(0);
+
+    const badDashDuration = structuredClone(config.balance);
+    badDashDuration.fighter.dashDurationTicks = 0;
+    expect(validateBalanceConfig(badDashDuration).length).toBeGreaterThan(0);
 
     const badWeapons = structuredClone(config.weapons);
     badWeapons.kunai.startupTicks = 2.5;

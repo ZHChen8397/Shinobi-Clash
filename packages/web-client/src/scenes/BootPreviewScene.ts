@@ -1,23 +1,40 @@
 import Phaser from 'phaser';
 import {
   FixedStepLoop,
+  InputMapper,
+  MOUSE_BUTTON_LEFT,
   RateMonitor,
   SimulationWorld,
-  type FighterInput,
+  type Direction4,
   type GameConfigBundle,
 } from '@shinobi-clash/shared-sim';
 
-const DEMO_FIGHTER_ID = 'demo_30hz_probe';
+const LOCAL_PLAYER_ID = 'player_1';
 
-function buildDemoProbeInput(tick: number): FighterInput {
-  // Deterministic 4-second back-and-forth cycle (60 ticks E, 60 ticks W) in center corridor.
-  const phase = tick % 120;
-  return {
-    moveX: phase < 60 ? 1 : -1,
-    moveY: 0,
-    sprint: false,
-    facingOverride: null,
-  };
+function directionToUnitVector(dir: Direction4): { x: number; y: number } {
+  switch (dir) {
+    case 'N':
+      return { x: 0, y: -1 };
+    case 'S':
+      return { x: 0, y: 1 };
+    case 'E':
+      return { x: 1, y: 0 };
+    case 'W':
+      return { x: -1, y: 0 };
+  }
+}
+
+function directionArrowSymbol(dir: Direction4): string {
+  switch (dir) {
+    case 'N':
+      return '↑';
+    case 'S':
+      return '↓';
+    case 'E':
+      return '→';
+    case 'W':
+      return '←';
+  }
 }
 
 export class BootPreviewScene extends Phaser.Scene {
@@ -25,11 +42,20 @@ export class BootPreviewScene extends Phaser.Scene {
   private world!: SimulationWorld;
   private fixedLoop!: FixedStepLoop;
   private rateMonitor!: RateMonitor;
+  private inputMapper!: InputMapper;
 
-  private probeGraphics!: Phaser.GameObjects.Graphics;
+  private previewGraphics!: Phaser.GameObjects.Graphics;
+  private actorGraphics!: Phaser.GameObjects.Graphics;
   private telemetryText!: Phaser.GameObjects.Text;
+  private deadzoneLabel!: Phaser.GameObjects.Text;
+  private targetDistanceLabel!: Phaser.GameObjects.Text;
   private lastAlpha = 0;
   private lastTicksExecuted = 0;
+
+  private onWindowPointerMove?: (event: PointerEvent) => void;
+  private onWindowPointerUp?: (event: PointerEvent) => void;
+  private onWindowKeyDown?: (event: KeyboardEvent) => void;
+  private onWindowBlur?: () => void;
 
   constructor(gameConfig: GameConfigBundle) {
     super({ key: 'BootPreviewScene' });
@@ -38,10 +64,11 @@ export class BootPreviewScene extends Phaser.Scene {
 
   create(): void {
     this.world = new SimulationWorld(this.gameConfig);
+    const spawn = this.gameConfig.map.spawns.red[1] ?? { x: 2, y: 7 };
     this.world.spawnFighter({
-      id: DEMO_FIGHTER_ID,
+      id: LOCAL_PLAYER_ID,
       team: 'red',
-      tile: { x: 6, y: 7 },
+      tile: spawn,
       facing: 'E',
     });
 
@@ -51,16 +78,46 @@ export class BootPreviewScene extends Phaser.Scene {
       maxStepsPerFrame: 5,
     });
     this.rateMonitor = new RateMonitor(1000);
+    this.inputMapper = new InputMapper({
+      dragStartRadiusTiles: this.gameConfig.balance.fighter.dragStartRadiusTiles,
+      dragDeadzoneTiles: this.gameConfig.balance.fighter.dragDeadzoneTiles,
+      mapWidth: this.gameConfig.map.width,
+      mapHeight: this.gameConfig.map.height,
+    });
 
+    this.input.mouse?.disableContextMenu();
     this.drawStaticMap();
 
-    this.probeGraphics = this.add.graphics();
-    this.probeGraphics.setDepth(20);
+    this.previewGraphics = this.add.graphics().setDepth(15);
+    this.actorGraphics = this.add.graphics().setDepth(20);
+
+    this.deadzoneLabel = this.add
+      .text(0, 0, '死區：放開取消 / 長按集氣 (S1.1)', {
+        fontSize: '11px',
+        color: '#fef08a',
+        backgroundColor: '#0f172ad9',
+        padding: { x: 6, y: 2 },
+      })
+      .setOrigin(0.5, 1)
+      .setDepth(25)
+      .setVisible(false);
+
+    this.targetDistanceLabel = this.add
+      .text(0, 0, '', {
+        fontSize: '12px',
+        fontStyle: 'bold',
+        color: '#e0f2fe',
+        backgroundColor: '#0c4a6ee6',
+        padding: { x: 6, y: 2 },
+      })
+      .setOrigin(0.5, 1)
+      .setDepth(25)
+      .setVisible(false);
 
     this.telemetryText = this.add
       .text(16, 12, '', {
         fontFamily: 'Consolas, "Courier New", monospace',
-        fontSize: '13px',
+        fontSize: '12px',
         color: '#e2e8f0',
         backgroundColor: '#0f172ae6',
         padding: { x: 10, y: 6 },
@@ -71,7 +128,7 @@ export class BootPreviewScene extends Phaser.Scene {
       .text(
         16,
         this.gameConfig.map.height * this.gameConfig.map.tileSizePx - 36,
-        'S0.2-U1 驗收：30Hz 固定步長與確定性核心（青色=插值渲染 / 琥珀色虛框=原始 30Hz 步進；U2 將實作滑鼠拖曳移動）',
+        '角色 1 格寬容圈內按住左鍵拖曳→放開即 4 方位格線衝刺（途中鎖定）| 拉回死區放開＝取消 / 長按＝集氣(S1.1) | [R] 重置（U3 啟用掩體阻擋）',
         {
           fontSize: '12px',
           color: '#cbd5e1',
@@ -81,20 +138,124 @@ export class BootPreviewScene extends Phaser.Scene {
       )
       .setDepth(30);
 
-    this.renderProbeAndHud(0, 0, 0);
+    this.bindInputEvents();
+    this.renderFrame(0, 0, 0);
   }
 
   update(time: number, delta: number): void {
     const stepResult = this.fixedLoop.advance(delta, () => {
-      const input = buildDemoProbeInput(this.world.getTick());
-      this.world.step({ [DEMO_FIGHTER_ID]: input });
+      const player = this.world.getFighter(LOCAL_PLAYER_ID);
+      if (!player) return;
+      const input = this.inputMapper.sampleInput(
+        player.x,
+        player.y,
+        player.facing,
+        player.isMoving,
+      );
+      this.world.step({ [LOCAL_PLAYER_ID]: input });
     });
 
     this.lastAlpha = stepResult.alpha;
     this.lastTicksExecuted = stepResult.ticksExecuted;
 
     const stats = this.rateMonitor.recordFrame(time, stepResult.ticksExecuted);
-    this.renderProbeAndHud(stats.simHz, stats.renderFps, this.lastAlpha);
+    this.renderFrame(stats.simHz, stats.renderFps, this.lastAlpha);
+  }
+
+  private updatePointerFromClientCoords(clientX: number, clientY: number): void {
+    const canvas = this.game.canvas;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+
+    const tile = this.gameConfig.map.tileSizePx;
+    const scaleX = canvas.width / rect.width;
+    const scaleY = canvas.height / rect.height;
+    const worldX = ((clientX - rect.left) * scaleX) / tile;
+    const worldY = ((clientY - rect.top) * scaleY) / tile;
+    this.inputMapper.setPointerWorldPosition(worldX, worldY);
+  }
+
+  private bindInputEvents(): void {
+    const tile = this.gameConfig.map.tileSizePx;
+    const spawn = this.gameConfig.map.spawns.red[1] ?? { x: 2, y: 7 };
+
+    this.input.on('pointermove', (pointer: Phaser.Input.Pointer) => {
+      this.inputMapper.setPointerWorldPosition(pointer.x / tile, pointer.y / tile);
+    });
+
+    this.input.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
+      this.inputMapper.setPointerWorldPosition(pointer.x / tile, pointer.y / tile);
+      const player = this.world.getFighter(LOCAL_PLAYER_ID);
+      if (!player) return;
+      this.inputMapper.handlePointerDown(
+        pointer.button,
+        player.x,
+        player.y,
+        !player.isMoving,
+      );
+    });
+
+    this.input.on('pointerup', (pointer: Phaser.Input.Pointer) => {
+      this.inputMapper.setPointerWorldPosition(pointer.x / tile, pointer.y / tile);
+      const player = this.world.getFighter(LOCAL_PLAYER_ID);
+      if (!player) return;
+      this.inputMapper.handlePointerUp(pointer.button, player.x, player.y, player.facing);
+    });
+
+    // Keep tracking & committing cleanly even if the user drags past canvas border before releasing
+    this.onWindowPointerMove = (event: PointerEvent) => {
+      if (this.inputMapper.isDragArmed()) {
+        this.updatePointerFromClientCoords(event.clientX, event.clientY);
+      }
+    };
+
+    this.onWindowPointerUp = (event: PointerEvent) => {
+      if (event.button === MOUSE_BUTTON_LEFT && this.inputMapper.isDragArmed()) {
+        this.updatePointerFromClientCoords(event.clientX, event.clientY);
+        const player = this.world.getFighter(LOCAL_PLAYER_ID);
+        if (player) {
+          this.inputMapper.handlePointerUp(
+            MOUSE_BUTTON_LEFT,
+            player.x,
+            player.y,
+            player.facing,
+          );
+        } else {
+          this.inputMapper.resetInput();
+        }
+      }
+    };
+
+    this.onWindowKeyDown = (event: KeyboardEvent) => {
+      if (!event.repeat && event.code === 'KeyR') {
+        this.inputMapper.resetInput();
+        this.world.resetFighterPosition(LOCAL_PLAYER_ID, spawn.x, spawn.y, 'E');
+      }
+    };
+
+    this.onWindowBlur = () => {
+      this.inputMapper.resetInput();
+    };
+
+    window.addEventListener('pointermove', this.onWindowPointerMove);
+    window.addEventListener('pointerup', this.onWindowPointerUp);
+    window.addEventListener('keydown', this.onWindowKeyDown);
+    window.addEventListener('blur', this.onWindowBlur);
+
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+      if (this.onWindowPointerMove) {
+        window.removeEventListener('pointermove', this.onWindowPointerMove);
+      }
+      if (this.onWindowPointerUp) {
+        window.removeEventListener('pointerup', this.onWindowPointerUp);
+      }
+      if (this.onWindowKeyDown) {
+        window.removeEventListener('keydown', this.onWindowKeyDown);
+      }
+      if (this.onWindowBlur) {
+        window.removeEventListener('blur', this.onWindowBlur);
+      }
+    });
   }
 
   private drawStaticMap(): void {
@@ -127,7 +288,7 @@ export class BootPreviewScene extends Phaser.Scene {
     for (const spawn of map.spawns.red) {
       const cx = (spawn.x + 0.5) * tile;
       const cy = (spawn.y + 0.5) * tile;
-      g.fillStyle(0xef4444, 0.35);
+      g.fillStyle(0xef4444, 0.3);
       g.fillCircle(cx, cy, tile * 0.28);
       this.add
         .text(cx, cy, '紅', { fontSize: '12px', color: '#fecaca', fontStyle: 'bold' })
@@ -137,7 +298,7 @@ export class BootPreviewScene extends Phaser.Scene {
     for (const spawn of map.spawns.blue) {
       const cx = (spawn.x + 0.5) * tile;
       const cy = (spawn.y + 0.5) * tile;
-      g.fillStyle(0x3b82f6, 0.35);
+      g.fillStyle(0x3b82f6, 0.3);
       g.fillCircle(cx, cy, tile * 0.28);
       this.add
         .text(cx, cy, '藍', { fontSize: '12px', color: '#bfdbfe', fontStyle: 'bold' })
@@ -162,44 +323,180 @@ export class BootPreviewScene extends Phaser.Scene {
     }
   }
 
-  private renderProbeAndHud(simHz: number, renderFps: number, alpha: number): void {
+  private renderFrame(simHz: number, renderFps: number, alpha: number): void {
     const tile = this.gameConfig.map.tileSizePx;
-    const probe = this.world.getFighter(DEMO_FIGHTER_ID);
+    const player = this.world.getFighter(LOCAL_PLAYER_ID);
+    const pointer = this.inputMapper.getPointerWorldPosition();
+    const startRadiusTiles = this.inputMapper.getDragStartRadiusTiles();
+    const deadzoneTiles = this.inputMapper.getDragDeadzoneTiles();
 
-    this.probeGraphics.clear();
-    if (probe) {
-      const rawPx = probe.x * tile;
-      const rawPy = probe.y * tile;
-      const interpX = (probe.prevX + (probe.x - probe.prevX) * alpha) * tile;
-      const interpY = (probe.prevY + (probe.y - probe.prevY) * alpha) * tile;
-      const radiusPx = probe.radius * tile;
+    this.previewGraphics.clear();
+    this.actorGraphics.clear();
+    this.deadzoneLabel.setVisible(false);
+    this.targetDistanceLabel.setVisible(false);
 
-      // Raw 30Hz discrete step ghost ring
-      this.probeGraphics.lineStyle(2, 0xf59e0b, 0.8);
-      this.probeGraphics.strokeCircle(rawPx, rawPy, radiusPx);
+    if (player) {
+      const interpX = (player.prevX + (player.x - player.prevX) * alpha) * tile;
+      const interpY = (player.prevY + (player.y - player.prevY) * alpha) * tile;
+      const radiusPx = player.radius * tile;
+      const startRadiusPx = startRadiusTiles * tile;
+      const deadzonePx = deadzoneTiles * tile;
 
-      // Smoothly interpolated render position
-      this.probeGraphics.fillStyle(0x38bdf8, 0.9);
-      this.probeGraphics.fillCircle(interpX, interpY, radiusPx * 0.85);
-      this.probeGraphics.lineStyle(2, 0xe0f2fe, 1);
-      this.probeGraphics.strokeCircle(interpX, interpY, radiusPx * 0.85);
+      const dragPreview = !player.isMoving
+        ? this.inputMapper.getDragPreview(player.x, player.y, player.facing)
+        : null;
 
-      // Facing indicator
-      const dirX = probe.facing === 'E' ? 1 : probe.facing === 'W' ? -1 : 0;
-      const dirY = probe.facing === 'S' ? 1 : probe.facing === 'N' ? -1 : 0;
-      this.probeGraphics.lineStyle(3, 0x0f172a, 1);
-      this.probeGraphics.beginPath();
-      this.probeGraphics.moveTo(interpX, interpY);
-      this.probeGraphics.lineTo(interpX + dirX * radiusPx * 0.75, interpY + dirY * radiusPx * 0.75);
-      this.probeGraphics.strokePath();
+      // 1. Committed locked dash trail & target indicator while moving (~167ms cyan/orange speed streak)
+      if (player.isMoving && player.moveTargetX !== null && player.moveTargetY !== null) {
+        const targetTileX = Math.floor(player.moveTargetX);
+        const targetTileY = Math.floor(player.moveTargetY);
+        const txPx = player.moveTargetX * tile;
+        const tyPx = player.moveTargetY * tile;
+
+        this.previewGraphics.fillStyle(0x38bdf8, 0.22);
+        this.previewGraphics.fillRect(targetTileX * tile + 2, targetTileY * tile + 2, tile - 4, tile - 4);
+        this.previewGraphics.lineStyle(2, 0x7dd3fc, 0.9);
+        this.previewGraphics.strokeRect(targetTileX * tile + 2, targetTileY * tile + 2, tile - 4, tile - 4);
+
+        if (player.moveStartX !== null && player.moveStartY !== null) {
+          const sxPx = player.moveStartX * tile;
+          const syPx = player.moveStartY * tile;
+          const fadeRatio =
+            player.moveDurationTicks > 0
+              ? Math.max(0.15, 1 - (player.moveElapsedTicks - 1 + alpha) / player.moveDurationTicks)
+              : 0.5;
+          // Contracting tail from origin toward ninja body (cyan aura + orange speed core)
+          const tailX = sxPx + (interpX - sxPx) * (1 - fadeRatio);
+          const tailY = syPx + (interpY - syPx) * (1 - fadeRatio);
+          this.previewGraphics.lineStyle(radiusPx * 1.15, 0x38bdf8, 0.35 * fadeRatio);
+          this.previewGraphics.lineBetween(tailX, tailY, interpX, interpY);
+          this.previewGraphics.lineStyle(4, 0xf97316, 0.8 * fadeRatio);
+          this.previewGraphics.lineBetween(tailX, tailY, interpX, interpY);
+        }
+
+        this.previewGraphics.lineStyle(1.5, 0x7dd3fc, 0.45);
+        this.previewGraphics.lineBetween(interpX, interpY, txPx, tyPx);
+      }
+
+      // 2. Live 4-way cardinal grid drag preview (before release)
+      if (dragPreview && !dragPreview.inDeadzone && dragPreview.targetTile !== null) {
+        for (let i = 0; i < dragPreview.pathTiles.length; i += 1) {
+          const cell = dragPreview.pathTiles[i];
+          if (!cell) continue;
+          const isFinal = i === dragPreview.pathTiles.length - 1;
+          this.previewGraphics.fillStyle(0x38bdf8, isFinal ? 0.36 : 0.18);
+          this.previewGraphics.fillRect(cell.x * tile + 2, cell.y * tile + 2, tile - 4, tile - 4);
+          this.previewGraphics.lineStyle(isFinal ? 2.5 : 1.5, isFinal ? 0x7dd3fc : 0x38bdf8, isFinal ? 1 : 0.7);
+          this.previewGraphics.strokeRect(cell.x * tile + 2, cell.y * tile + 2, tile - 4, tile - 4);
+        }
+
+        const targetCenterX = (dragPreview.targetTile.x + 0.5) * tile;
+        const targetCenterY = (dragPreview.targetTile.y + 0.5) * tile;
+
+        this.previewGraphics.lineStyle(2.5, 0x7dd3fc, 0.9);
+        this.previewGraphics.lineBetween(interpX, interpY, targetCenterX, targetCenterY);
+        this.previewGraphics.fillStyle(0xe0f2fe, 0.95);
+        this.previewGraphics.fillCircle(targetCenterX, targetCenterY, 4.5);
+
+        if (pointer !== null) {
+          this.previewGraphics.lineStyle(1, 0x94a3b8, 0.45);
+          this.previewGraphics.lineBetween(pointer.x * tile, pointer.y * tile, targetCenterX, targetCenterY);
+        }
+
+        const steps = dragPreview.pathTiles.length;
+        this.targetDistanceLabel
+          .setText(`${directionArrowSymbol(dragPreview.direction)} ${steps} 格`)
+          .setPosition(targetCenterX, dragPreview.targetTile.y * tile - 4)
+          .setVisible(true);
+      }
+
+      // 3. Generous drag-start ring (1.0 tile) & deadzone ring (0.5 tile) when stationary
+      if (!player.isMoving) {
+        const inStartRing = this.inputMapper.isPointerInStartRadius(player.x, player.y);
+        if (this.inputMapper.isDragArmed()) {
+          this.actorGraphics.lineStyle(1.5, 0x38bdf8, 0.55);
+          this.actorGraphics.strokeCircle(interpX, interpY, startRadiusPx);
+        } else if (inStartRing) {
+          this.actorGraphics.fillStyle(0x38bdf8, 0.1);
+          this.actorGraphics.fillCircle(interpX, interpY, startRadiusPx);
+          this.actorGraphics.lineStyle(2, 0x38bdf8, 0.85);
+          this.actorGraphics.strokeCircle(interpX, interpY, startRadiusPx);
+        } else {
+          this.actorGraphics.lineStyle(1, 0x94a3b8, 0.3);
+          this.actorGraphics.strokeCircle(interpX, interpY, startRadiusPx);
+        }
+
+        if (player.isHoldingDeadzone || dragPreview?.inDeadzone) {
+          this.actorGraphics.fillStyle(0xf59e0b, 0.24);
+          this.actorGraphics.fillCircle(interpX, interpY, deadzonePx + 2);
+          this.actorGraphics.lineStyle(2.5, 0xfbbf24, 0.95);
+          this.actorGraphics.strokeCircle(interpX, interpY, deadzonePx + 2);
+          this.deadzoneLabel.setPosition(interpX, interpY - startRadiusPx - 6).setVisible(true);
+        } else {
+          this.actorGraphics.lineStyle(1, 0x94a3b8, 0.45);
+          this.actorGraphics.strokeCircle(interpX, interpY, deadzonePx);
+        }
+      }
+
+      // 4. Cursor reticle
+      if (pointer !== null) {
+        const px = pointer.x * tile;
+        const py = pointer.y * tile;
+        const reticleColor = this.inputMapper.isDragArmed() ? 0x7dd3fc : 0x38bdf8;
+        this.actorGraphics.lineStyle(1.5, reticleColor, 0.8);
+        this.actorGraphics.strokeCircle(px, py, this.inputMapper.isDragArmed() ? 6 : 4.5);
+      }
+
+      // 5. Ninja body
+      this.actorGraphics.fillStyle(player.isMoving ? 0xf97316 : 0xef4444, 0.95);
+      this.actorGraphics.fillCircle(interpX, interpY, radiusPx);
+      this.actorGraphics.lineStyle(2, 0xfef2f2, 1);
+      this.actorGraphics.strokeCircle(interpX, interpY, radiusPx);
+
+      // 6. 4-way facing chevron
+      const displayFacing =
+        !player.isMoving && dragPreview ? dragPreview.direction : player.facing;
+      const dir = directionToUnitVector(displayFacing);
+      const perpX = -dir.y;
+      const perpY = dir.x;
+      const tipX = interpX + dir.x * (radiusPx + 8);
+      const tipY = interpY + dir.y * (radiusPx + 8);
+      const baseX = interpX + dir.x * (radiusPx * 0.55);
+      const baseY = interpY + dir.y * (radiusPx * 0.55);
+      const halfWidth = 6;
+
+      this.actorGraphics.fillStyle(0xfef08a, 1);
+      this.actorGraphics.fillTriangle(
+        tipX,
+        tipY,
+        baseX + perpX * halfWidth,
+        baseY + perpY * halfWidth,
+        baseX - perpX * halfWidth,
+        baseY - perpY * halfWidth,
+      );
     }
 
     const tick = this.world.getTick();
     const hash = this.world.getStateHash();
+    const speedMag = player ? Math.hypot(player.vx, player.vy) : 0;
+    const tileX = player ? Math.floor(player.x) : 0;
+    const tileY = player ? Math.floor(player.y) : 0;
+    const stateLabel = player?.isMoving
+      ? `鎖定衝刺(${player.moveDir})`
+      : this.inputMapper.isDragArmed()
+        ? player?.isHoldingDeadzone
+          ? '死區取消/集氣'
+          : '4 方位瞄準落點'
+        : '靜止待命';
+
+    const dashMs = Math.round(
+      (this.gameConfig.balance.fighter.dashDurationTicks / this.gameConfig.balance.tickRate) * 1000,
+    );
+
     this.telemetryText.setText(
       [
-        `Sim: ${simHz.toFixed(1).padStart(5, ' ')} Hz (目標 ${this.world.tickRate} Hz) | Render: ${renderFps.toFixed(1).padStart(5, ' ')} FPS`,
-        `Tick: #${String(tick).padStart(6, '0')} | Steps/Frame: ${this.lastTicksExecuted} | Alpha: ${alpha.toFixed(2)} | Hash: 0x${hash}`,
+        `Sim: ${simHz.toFixed(1).padStart(5, ' ')} Hz | Render: ${renderFps.toFixed(1).padStart(5, ' ')} FPS | Tick: #${String(tick).padStart(6, '0')} | Steps: ${this.lastTicksExecuted} | Hash: 0x${hash}`,
+        `Tile: (${tileX}, ${tileY}) | Pos: (${player ? player.x.toFixed(2) : '--'}, ${player ? player.y.toFixed(2) : '--'}) | Dash: ${this.gameConfig.balance.fighter.dashDurationTicks}T (~${dashMs}ms) | Speed: ${speedMag.toFixed(1)} 格/s (${stateLabel}) | Facing: ${player?.facing ?? '-'}`,
       ].join('\n'),
     );
   }
