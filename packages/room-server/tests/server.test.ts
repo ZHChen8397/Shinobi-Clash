@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { createServerBootstrapInfo } from '../src/server.js';
 
-describe('S0.1 room-server 骨架串接測試', () => {
-  it('能正確引用 @shinobi-clash/shared-sim 並載入 30Hz 設定與地圖', () => {
+describe('[S0.1] room-server — 骨架與共享核心串接', () => {
+  it('建立伺服器啟動資訊：應正確引用 shared-sim 並載入 30Hz 與預設地圖', () => {
     const info = createServerBootstrapInfo();
 
     expect(info.status).toBe('stub');

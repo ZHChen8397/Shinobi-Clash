@@ -1,0 +1,83 @@
+import type { WorldSnapshot } from '../types/sim.js';
+
+const FNV_OFFSET_BASIS = 0x811c9dc5;
+const FNV_PRIME = 0x01000193;
+
+class DeterministicFnv1aHasher {
+  private hash = FNV_OFFSET_BASIS;
+  private readonly floatBuf = new ArrayBuffer(8);
+  private readonly floatView = new DataView(this.floatBuf);
+  private readonly floatBytes = new Uint8Array(this.floatBuf);
+
+  writeUint8(byte: number): void {
+    this.hash ^= byte & 0xff;
+    this.hash = Math.imul(this.hash, FNV_PRIME) >>> 0;
+  }
+
+  writeInt32(value: number): void {
+    const v = value | 0;
+    this.writeUint8((v >>> 24) & 0xff);
+    this.writeUint8((v >>> 16) & 0xff);
+    this.writeUint8((v >>> 8) & 0xff);
+    this.writeUint8(v & 0xff);
+  }
+
+  writeFloat64(value: number): void {
+    const normalized = Object.is(value, -0) ? 0 : value;
+    this.floatView.setFloat64(0, normalized, false);
+    for (let i = 0; i < 8; i += 1) {
+      this.writeUint8(this.floatBytes[i] ?? 0);
+    }
+  }
+
+  writeBool(value: boolean): void {
+    this.writeUint8(value ? 1 : 0);
+  }
+
+  writeString(value: string): void {
+    this.writeInt32(value.length);
+    for (let i = 0; i < value.length; i += 1) {
+      const code = value.charCodeAt(i);
+      this.writeUint8((code >>> 8) & 0xff);
+      this.writeUint8(code & 0xff);
+    }
+  }
+
+  digestHex(): string {
+    return this.hash.toString(16).padStart(8, '0');
+  }
+}
+
+/**
+ * Computes a deterministic 32-bit FNV-1a hex hash over the canonical world state,
+ * encoding IEEE-754 float64 bits directly so even 1-ULP divergence is detected.
+ */
+export function computeWorldStateHash(snapshot: WorldSnapshot): string {
+  const hasher = new DeterministicFnv1aHasher();
+
+  hasher.writeInt32(snapshot.tick);
+  hasher.writeInt32(snapshot.tickRate);
+  hasher.writeString(snapshot.mapId);
+
+  const sortedFighters = [...snapshot.fighters].sort((a, b) => a.id.localeCompare(b.id));
+  hasher.writeInt32(sortedFighters.length);
+
+  for (const f of sortedFighters) {
+    hasher.writeString(f.id);
+    hasher.writeString(f.team);
+    hasher.writeString(f.facing);
+    hasher.writeFloat64(f.x);
+    hasher.writeFloat64(f.y);
+    hasher.writeFloat64(f.vx);
+    hasher.writeFloat64(f.vy);
+    hasher.writeFloat64(f.radius);
+    hasher.writeFloat64(f.hp);
+    hasher.writeFloat64(f.sp);
+    hasher.writeFloat64(f.soul);
+    hasher.writeInt32(f.coins);
+    hasher.writeBool(f.isMoving);
+    hasher.writeBool(f.isSprinting);
+  }
+
+  return hasher.digestHex();
+}

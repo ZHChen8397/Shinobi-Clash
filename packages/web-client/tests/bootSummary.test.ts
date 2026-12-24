@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { loadDefaultGameConfig } from '@shinobi-clash/shared-sim';
 import { buildBootSummary } from '../src/bootSummary.js';
 
-describe('S0.1 web-client 啟動摘要測試', () => {
-  it('能從 shared-sim 讀取預設設定並產生 4 張摘要資訊', () => {
+describe('[S0.1] web-client — 啟動設定摘要', () => {
+  it('從 shared-sim 載入預設設定：應產出 4 張完整摘要卡片資訊', () => {
     const config = loadDefaultGameConfig();
     const summary = buildBootSummary(config);
 

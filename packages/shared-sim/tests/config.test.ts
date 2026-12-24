@@ -8,8 +8,8 @@ import {
   validateWeaponsConfig,
 } from '../src/index.js';
 
-describe('S0.1 資料驅動設定載入與合法性驗證', () => {
-  it('預設 data/*.json 設定檔全部通過驗證且符合 30Hz 規格', () => {
+describe('[S0.1] shared-sim — 資料驅動設定與驗證', () => {
+  it('載入預設 data/*.json 設定檔：應全部通過驗證且符合 30Hz 規格', () => {
     const config = loadDefaultGameConfig();
 
     expect(validateGameConfig(config)).toEqual([]);
@@ -19,7 +19,7 @@ describe('S0.1 資料驅動設定載入與合法性驗證', () => {
     expect(config.skills.coinShuriken.knockbackTiles).toBe(0);
   });
 
-  it('苦無與太刀維持「快攻短距 vs 均衡長距」且理論 DPS 接近公平', () => {
+  it('比對苦無與太刀數值：應維持快攻短距 vs 均衡長距且理論 DPS 接近公平', () => {
     const { balance, weapons } = loadDefaultGameConfig();
     const tickSec = 1 / balance.tickRate;
 
@@ -34,7 +34,7 @@ describe('S0.1 資料驅動設定載入與合法性驗證', () => {
     expect(Math.abs(kunaiDps - katanaDps)).toBeLessThan(3);
   });
 
-  it('arena_01 地圖完全對稱、外框封閉，且出生點與金幣點皆於空地', () => {
+  it('驗證 arena_01 地圖設定：應完全對稱、外框封閉且點位皆位於空地', () => {
     const { map } = loadDefaultGameConfig();
 
     expect(validateMapConfig(map)).toEqual([]);
@@ -46,7 +46,7 @@ describe('S0.1 資料驅動設定載入與合法性驗證', () => {
     expect(map.coinPickups.filter((p) => p.kind === 'wing')).toHaveLength(2);
   });
 
-  it('偵測異常設定：非 30Hz、非整數 Tick、錢鏢有擊退、地圖不對稱都會報錯', () => {
+  it('傳入異常設定（非 30Hz／非整數 Tick／錢鏢擊退／不對稱地圖）：應全部回傳驗證錯誤', () => {
     const config = loadDefaultGameConfig();
 
     const badBalance = structuredClone(config.balance);
