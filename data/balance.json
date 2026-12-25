@@ -12,7 +12,7 @@
     "moveSpCostPerTile": 8,
     "zeroSpMoveFactor": 0,
     "lowSpWarningRatio": 0.2,
-    "soulGainPerDamage": 1.0
+    "soulGainPerDamage": 0.35
   },
   "charge": {
     "startupTicks": 5,

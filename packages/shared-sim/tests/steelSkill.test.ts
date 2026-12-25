@@ -234,10 +234,11 @@ describe('[S1.3-U1] shared-sim — 忍術「鋼鐵」單槽無 CD、10T 無敵�
     }
 
     expect(dashHitEv).toBeDefined();
+    const expectedSteelDashSoul = 10 * config.balance.fighter.soulGainPerDamage;
     if (dashHitEv && dashHitEv.type === 'dash_hit') {
       expect(dashHitEv.damageDealt).toBe(10);
       expect(dashHitEv.steelMitigated).toBe(true);
-      expect(dashHitEv.soulGained).toBe(10);
+      expect(dashHitEv.soulGained).toBeCloseTo(expectedSteelDashSoul, 6);
       expect(dashHitEv.killed).toBe(false);
     }
     const scatteredRed = world.getFighter('red')!;
@@ -245,7 +246,7 @@ describe('[S1.3-U1] shared-sim — 忍術「鋼鐵」單槽無 CD、10T 無敵�
     expect(scatteredRed.respawnTicks).toBe(config.balance.dashCollision.vanishRespawnTicks);
     expect(scatteredRed.respawnReason).toBe('scatter');
     expect(scatteredRed.steelBuffTicks).toBeGreaterThan(0);
-    expect(world.getFighter('blue')!.soul).toBe(10);
+    expect(world.getFighter('blue')!.soul).toBeCloseTo(expectedSteelDashSoul, 6);
 
     for (let i = 0; i < config.balance.dashCollision.vanishRespawnTicks; i += 1) {
       world.step({ red: IDLE_FIGHTER_INPUT, blue: IDLE_FIGHTER_INPUT });

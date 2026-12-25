@@ -39,6 +39,7 @@ describe('[S1.2-U2] shared-sim — 雙武器九宮格掃描圓命中、正面攔
     expect(world.getFighter('blue_mid')!.hp).toBe(100);
 
     // Active tick 1: Kunai hits ONLY blue_mid at (7,7); ally unharmed; blue_side at (7,6) has 0 false hit!
+    const soulRate = config.balance.fighter.soulGainPerDamage;
     const active1 = world.step({});
     expect(world.getFighter('red')!.attackPhase).toBe('active');
     expect(active1.events).toContainEqual(
@@ -48,7 +49,7 @@ describe('[S1.2-U2] shared-sim — 雙武器九宮格掃描圓命中、正面攔
         targetId: 'blue_mid',
         weaponId: 'kunai',
         damageDealt: kunai.damage,
-        soulGained: kunai.damage,
+        soulGained: expect.closeTo(kunai.damage * soulRate, 6),
         spRefunded: kunai.spCost,
         isBackstab: false,
         interceptedDash: false,
@@ -60,7 +61,7 @@ describe('[S1.2-U2] shared-sim — 雙武器九宮格掃描圓命中、正面攔
     expect(world.getFighter('blue_side')!.hp).toBe(100);
     expect(world.getFighter('ally')!.hp).toBe(100);
     expect(world.getFighter('red')!.sp).toBe(50); // Full 3 SP refunded!
-    expect(world.getFighter('red')!.soul).toBe(kunai.damage);
+    expect(world.getFighter('red')!.soul).toBeCloseTo(kunai.damage * soulRate, 6);
 
     // Active tick 2: same target MUST NOT be hit a second time by the same swing
     const active2 = world.step({});
@@ -96,7 +97,10 @@ describe('[S1.2-U2] shared-sim — 雙武器九宮格掃描圓命中、正面攔
     expect(world.getFighter('blue_invuln')!.hp).toBe(100);
     // Single 5 SP refund even though 2 enemies were hit
     expect(world.getFighter('red')!.sp).toBe(50);
-    expect(world.getFighter('red')!.soul).toBe(kunai.damage + katana.damage * 2);
+    expect(world.getFighter('red')!.soul).toBeCloseTo(
+      (kunai.damage + katana.damage * 2) * soulRate,
+      6,
+    );
   });
 
   it('武器命中集氣中目標（選項 1：僅中斷集氣、不觸發破氣硬直）與致命斬殺：應扣血重置起手且不鎖死零技逃生，HP 歸零正常結算擊殺', () => {
@@ -533,11 +537,12 @@ describe('[S1.2-U2] shared-sim — 雙武器九宮格掃描圓命中、正面攔
     });
     worldKunai.step({});
     const kunaiSnap = worldKunai.step({});
+    const soulRate = config.balance.fighter.soulGainPerDamage;
     expect(kunaiSnap.events).toContainEqual(
       expect.objectContaining({
         type: 'weapon_hit',
         damageDealt: 18,
-        soulGained: 18,
+        soulGained: expect.closeTo(18 * soulRate, 6),
         isBackstab: true,
       }),
     );
@@ -557,7 +562,7 @@ describe('[S1.2-U2] shared-sim — 雙武器九宮格掃描圓命中、正面攔
       expect.objectContaining({
         type: 'weapon_hit',
         damageDealt: 28,
-        soulGained: 28,
+        soulGained: expect.closeTo(28 * soulRate, 6),
         isBackstab: true,
       }),
     );

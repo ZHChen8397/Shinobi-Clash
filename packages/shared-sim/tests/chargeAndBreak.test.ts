@@ -95,15 +95,28 @@ describe('[S1.1-U2] shared-sim — 死區長按原地集氣與破氣硬直', () 
     const zeroHit = world.applyHit({ targetId: 'blue_1', damage: 0, sourceId: 'red_1' });
     expect(zeroHit.soulGainedByAttacker).toBe(0);
 
-    // Overkill damage only grants Soul for actual HP removed (76 remaining HP), clamped at maxSoul (100)
+    // Overkill damage only grants Soul for actual HP removed (76 remaining HP), never counting overkill
     const hit2 = world.applyHit({ targetId: 'blue_1', damage: 120, sourceId: 'red_1' });
     expect(hit2.damageDealt).toBe(76);
-    expect(world.getFighter('red_1')!.soul).toBe(maxSoul);
+    expect(hit2.soulGainedByAttacker).toBeCloseTo(76 * soulGainPerDamage, 6);
+    expect(world.getFighter('red_1')!.soul).toBeCloseTo(
+      Math.min(maxSoul, 100 * soulGainPerDamage),
+      6,
+    );
 
     // Hitting a 0-HP target deals 0 actual damage -> 0 Soul
     const deadHit = world.applyHit({ targetId: 'blue_1', damage: 20, sourceId: 'red_1' });
     expect(deadHit.damageDealt).toBe(0);
     expect(deadHit.soulGainedByAttacker).toBe(0);
+
+    // Soul strictly clamps at maxSoul (100) even after dealing massive cumulative enemy damage
+    world.spawnFighter({ id: 'blue_2', team: 'blue', tile: { x: 14, y: 5 }, facing: 'W', hp: 100 });
+    world.spawnFighter({ id: 'blue_3', team: 'blue', tile: { x: 14, y: 7 }, facing: 'W', hp: 100 });
+    world.spawnFighter({ id: 'blue_4', team: 'blue', tile: { x: 14, y: 9 }, facing: 'W', hp: 100 });
+    world.applyHit({ targetId: 'blue_2', damage: 100, sourceId: 'red_1' });
+    world.applyHit({ targetId: 'blue_3', damage: 100, sourceId: 'red_1' });
+    world.applyHit({ targetId: 'blue_4', damage: 100, sourceId: 'red_1' });
+    expect(world.getFighter('red_1')!.soul).toBe(maxSoul);
   });
 
   it('SP 歸零停步後於死區長按集氣再直接拖出放開：應回技解鎖移動並順暢銜接 4 方位衝刺', () => {
