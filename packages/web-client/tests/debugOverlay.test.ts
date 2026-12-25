@@ -1,0 +1,220 @@
+import { describe, expect, it } from 'vitest';
+import {
+  InputMapper,
+  MOUSE_BUTTON_LEFT,
+  SimulationWorld,
+  loadDefaultGameConfig,
+} from '@shinobi-clash/shared-sim';
+import {
+  DebugOverlayController,
+  buildDebugOverlaySnapshot,
+  computeQuadrantGeometry,
+  extractCoverTileBoxes,
+  formatCompactHudLine,
+  formatDebugTelemetryLines,
+} from '../src/debug/debugOverlayModel.js';
+
+describe('[S0.2-U4] web-client — F3 Debug 判定框與即時遙測', () => {
+  it('F3 快捷鍵切換與按鍵長按防抖：應正確切換開關、忽略重複觸發且放行非 F3 按鍵', () => {
+    const controller = new DebugOverlayController();
+    expect(controller.isEnabled()).toBe(false);
+
+    // Non-F3 key should not be handled
+    expect(controller.handleKeyEvent({ code: 'KeyR', repeat: false })).toEqual({
+      handled: false,
+      enabled: false,
+    });
+
+    // First F3 press turns Debug ON
+    expect(controller.handleKeyEvent({ code: 'F3', repeat: false })).toEqual({
+      handled: true,
+      enabled: true,
+    });
+
+    // Holding F3 (repeat: true) keeps handled=true (to prevent browser Find) without toggling off
+    expect(controller.handleKeyEvent({ code: 'F3', repeat: true })).toEqual({
+      handled: true,
+      enabled: true,
+    });
+    expect(controller.isEnabled()).toBe(true);
+
+    // Second F3 press turns Debug OFF
+    expect(controller.handleKeyEvent({ code: 'F3', repeat: false })).toEqual({
+      handled: true,
+      enabled: false,
+    });
+  });
+
+  it('±45° 4 象限分區線幾何計算：應精準通過角色中心並裁切於地圖邊界內', () => {
+    const geom = computeQuadrantGeometry(2.5, 7.5, 21, 15, 'E');
+
+    // Slope +1 through (2.5, 7.5): from (0, 5) to (10, 15)
+    expect(geom.diagonalNwSe).toEqual({
+      x1: 0,
+      y1: 5,
+      x2: 10,
+      y2: 15,
+    });
+    // Slope -1 through (2.5, 7.5): from (0, 10) to (10, 0)
+    expect(geom.diagonalNeSw).toEqual({
+      x1: 0,
+      y1: 10,
+      x2: 10,
+      y2: 0,
+    });
+    expect(geom.activeQuadrant).toBe('E');
+
+    // Near top-left corner, label positions remain strictly clamped inside map bounds
+    const cornerGeom = computeQuadrantGeometry(1.1, 1.1, 21, 15, 'N', 2.0);
+    for (const dir of ['N', 'S', 'E', 'W'] as const) {
+      expect(cornerGeom.labelPositions[dir].x).toBeGreaterThanOrEqual(0.45);
+      expect(cornerGeom.labelPositions[dir].x).toBeLessThanOrEqual(20.55);
+      expect(cornerGeom.labelPositions[dir].y).toBeGreaterThanOrEqual(0.45);
+      expect(cornerGeom.labelPositions[dir].y).toBeLessThanOrEqual(14.55);
+    }
+  });
+
+  it('掩體碰撞框擷取：應區分外牆邊界與場內掩體並與地圖 # 格數量完全一致', () => {
+    const config = loadDefaultGameConfig();
+    const boxes = extractCoverTileBoxes(config.map);
+
+    const expectedTotal = config.map.rows
+      .join('')
+      .split('')
+      .filter((ch) => ch === '#').length;
+    expect(boxes).toHaveLength(expectedTotal);
+
+    const borderTopLeft = boxes.find((b) => b.x === 0 && b.y === 0);
+    const interiorCover = boxes.find((b) => b.x === 5 && b.y === 7);
+    const centerNorthPillar = boxes.find((b) => b.x === 10 && b.y === 4);
+
+    expect(borderTopLeft?.isBorder).toBe(true);
+    expect(interiorCover?.isBorder).toBe(false);
+    expect(centerNorthPillar?.isBorder).toBe(false);
+  });
+
+  it('即時遙測快照與判定框數據：應準確回報起拖圓、死區圓、鄰格掩體與拖曳射線截斷', () => {
+    const config = loadDefaultGameConfig();
+    const world = new SimulationWorld(config);
+    // Tile (4, 7) is directly West of interior cover '#' at (5, 7)
+    world.spawnFighter({ id: 'player_1', team: 'red', tile: { x: 4, y: 7 }, facing: 'E' });
+
+    const mapper = new InputMapper({
+      dragStartRadiusTiles: config.balance.fighter.dragStartRadiusTiles,
+      dragDeadzoneTiles: config.balance.fighter.dragDeadzoneTiles,
+      map: config.map,
+    });
+
+    // 1. Pointer inside deadzone (dist = 0.2 <= 0.5)
+    mapper.setPointerWorldPosition(4.7, 7.5);
+    const deadzoneSnap = buildDebugOverlaySnapshot({
+      config,
+      fighter: world.getFighter('player_1'),
+      alpha: 0.25,
+      simHz: 30,
+      renderFps: 60,
+      tick: 12,
+      ticksExecuted: 1,
+      droppedMs: 0,
+      stateHash: world.getStateHash(),
+      pointer: mapper.getPointerWorldPosition(),
+      dragArmed: false,
+      dragStartRadiusTiles: mapper.getDragStartRadiusTiles(),
+      dragDeadzoneTiles: mapper.getDragDeadzoneTiles(),
+      dragPreview: null,
+    });
+    expect(deadzoneSnap.input.inDeadzone).toBe(true);
+    expect(deadzoneSnap.input.inStartRadius).toBe(true);
+    expect(deadzoneSnap.actor?.adjacentWalkable).toEqual({
+      N: true,
+      S: true,
+      E: false,
+      W: true,
+    });
+    expect(formatCompactHudLine(deadzoneSnap, false)).toContain('[F3] Debug: OFF');
+
+    // 2. Arm drag inside start radius and pull East into cover (5, 7)
+    expect(mapper.handlePointerDown(MOUSE_BUTTON_LEFT, 4.5, 7.5, true)).toBe(true);
+    mapper.setPointerWorldPosition(8.5, 7.5);
+    const fighter = world.getFighter('player_1')!;
+    const preview = mapper.getDragPreview(fighter.x, fighter.y, fighter.facing);
+
+    const dragSnap = buildDebugOverlaySnapshot({
+      config,
+      fighter,
+      alpha: 0.5,
+      simHz: 30,
+      renderFps: 120,
+      tick: 15,
+      ticksExecuted: 1,
+      droppedMs: 0,
+      stateHash: world.getStateHash(),
+      pointer: mapper.getPointerWorldPosition(),
+      dragArmed: mapper.isDragArmed(),
+      dragStartRadiusTiles: mapper.getDragStartRadiusTiles(),
+      dragDeadzoneTiles: mapper.getDragDeadzoneTiles(),
+      dragPreview: preview,
+    });
+
+    expect(dragSnap.input.inStartRadius).toBe(false);
+    expect(dragSnap.input.inDeadzone).toBe(false);
+    expect(dragSnap.input.dragArmed).toBe(true);
+
+    const lines = formatDebugTelemetryLines(dragSnap);
+    expect(lines).toHaveLength(5);
+    expect(lines[0]).toContain('[F3 DEBUG]');
+    expect(lines[0]).toContain('Alpha: 0.50');
+    expect(lines[1]).toContain('player_1(red)');
+    expect(lines[2]).toContain('Body R=0.38');
+    expect(lines[2]).toContain('Start R=1.00');
+    expect(lines[2]).toContain('Deadzone R=0.50');
+    expect(lines[2]).toContain('E:#');
+    expect(lines[3]).toContain('Drag: ARMED');
+    expect(lines[4]).toContain('CoverBlock: YES @(5,7)');
+  });
+
+  it('衝刺中邏輯座標與插值座標遙測：應正確計算插值位置與鎖定衝刺進度', () => {
+    const config = loadDefaultGameConfig();
+    const world = new SimulationWorld(config);
+    world.spawnFighter({ id: 'player_1', team: 'red', tile: { x: 2, y: 7 }, facing: 'E' });
+
+    // Trigger 1 tick of East dash toward (4, 7)
+    world.step({
+      player_1: {
+        moveCommand: { x: 4, y: 7 },
+        holdInDeadzone: false,
+        facingOverride: null,
+      },
+    });
+
+    const fighter = world.getFighter('player_1')!;
+    const snap = buildDebugOverlaySnapshot({
+      config,
+      fighter,
+      alpha: 0.5,
+      simHz: 30,
+      renderFps: 60,
+      tick: world.getTick(),
+      ticksExecuted: 1,
+      droppedMs: 0,
+      stateHash: world.getStateHash(),
+      pointer: null,
+      dragArmed: false,
+      dragStartRadiusTiles: config.balance.fighter.dragStartRadiusTiles,
+      dragDeadzoneTiles: config.balance.fighter.dragDeadzoneTiles,
+      dragPreview: null,
+    });
+
+    expect(snap.actor?.isMoving).toBe(true);
+    expect(snap.actor?.moveElapsedTicks).toBe(1);
+    expect(snap.actor?.moveDurationTicks).toBe(config.balance.fighter.dashDurationTicks);
+    expect(snap.actor?.renderX).toBeCloseTo(
+      fighter.prevX + (fighter.x - fighter.prevX) * 0.5,
+      6,
+    );
+
+    const lines = formatDebugTelemetryLines(snap);
+    expect(lines[4]).toContain('LOCKED DASH');
+    expect(lines[4]).toContain(`1/${config.balance.fighter.dashDurationTicks}T`);
+  });
+});

@@ -8,6 +8,13 @@ import {
   type Direction4,
   type GameConfigBundle,
 } from '@shinobi-clash/shared-sim';
+import {
+  DebugOverlayController,
+  buildDebugOverlaySnapshot,
+  formatCompactHudLine,
+  formatDebugTelemetryLines,
+} from '../debug/debugOverlayModel.js';
+import { DebugOverlayRenderer } from '../debug/DebugOverlayRenderer.js';
 
 const LOCAL_PLAYER_ID = 'player_1';
 
@@ -43,6 +50,8 @@ export class BootPreviewScene extends Phaser.Scene {
   private fixedLoop!: FixedStepLoop;
   private rateMonitor!: RateMonitor;
   private inputMapper!: InputMapper;
+  private debugController!: DebugOverlayController;
+  private debugOverlay!: DebugOverlayRenderer;
 
   private previewGraphics!: Phaser.GameObjects.Graphics;
   private actorGraphics!: Phaser.GameObjects.Graphics;
@@ -51,6 +60,7 @@ export class BootPreviewScene extends Phaser.Scene {
   private targetDistanceLabel!: Phaser.GameObjects.Text;
   private lastAlpha = 0;
   private lastTicksExecuted = 0;
+  private lastDroppedMs = 0;
 
   private onWindowPointerMove?: (event: PointerEvent) => void;
   private onWindowPointerUp?: (event: PointerEvent) => void;
@@ -87,6 +97,9 @@ export class BootPreviewScene extends Phaser.Scene {
     this.input.mouse?.disableContextMenu();
     this.drawStaticMap();
 
+    this.debugController = new DebugOverlayController(false);
+    this.debugOverlay = new DebugOverlayRenderer(this, this.gameConfig);
+
     this.previewGraphics = this.add.graphics().setDepth(15);
     this.actorGraphics = this.add.graphics().setDepth(20);
 
@@ -118,16 +131,17 @@ export class BootPreviewScene extends Phaser.Scene {
         fontFamily: 'Consolas, "Courier New", monospace',
         fontSize: '12px',
         color: '#e2e8f0',
-        backgroundColor: '#0f172ae6',
+        backgroundColor: '#020617e6',
         padding: { x: 10, y: 6 },
       })
-      .setDepth(30);
+      .setDepth(35);
 
+    const dashTicks = this.gameConfig.balance.fighter.dashDurationTicks;
     this.add
       .text(
         16,
         this.gameConfig.map.height * this.gameConfig.map.tileSizePx - 36,
-        '角色 1 格寬容圈內左鍵拖曳→放開即 4 方位 5-Tick 衝刺 | 遇 # 掩體精準停於掩體前一格（無滑牆）| 死區＝取消／集氣 | [R] 重置',
+        `角色 1 格寬容圈內左鍵拖曳→放開即 4 方位 ${dashTicks}-Tick 衝刺 | 遇 # 掩體停於掩體前一格（無滑牆）| [F3] Debug 判定框與遙測 | [R] 重置`,
         {
           fontSize: '12px',
           color: '#cbd5e1',
@@ -135,7 +149,7 @@ export class BootPreviewScene extends Phaser.Scene {
           padding: { x: 8, y: 4 },
         },
       )
-      .setDepth(30);
+      .setDepth(35);
 
     this.bindInputEvents();
     this.renderFrame(0, 0, 0);
@@ -156,6 +170,7 @@ export class BootPreviewScene extends Phaser.Scene {
 
     this.lastAlpha = stepResult.alpha;
     this.lastTicksExecuted = stepResult.ticksExecuted;
+    this.lastDroppedMs = stepResult.droppedMs;
 
     const stats = this.rateMonitor.recordFrame(time, stepResult.ticksExecuted);
     this.renderFrame(stats.simHz, stats.renderFps, this.lastAlpha);
@@ -226,6 +241,11 @@ export class BootPreviewScene extends Phaser.Scene {
     };
 
     this.onWindowKeyDown = (event: KeyboardEvent) => {
+      const debugResult = this.debugController.handleKeyEvent(event);
+      if (debugResult.handled) {
+        event.preventDefault();
+        return;
+      }
       if (!event.repeat && event.code === 'KeyR') {
         this.inputMapper.resetInput();
         this.world.resetFighterPosition(LOCAL_PLAYER_ID, spawn.x, spawn.y, 'E');
@@ -328,11 +348,17 @@ export class BootPreviewScene extends Phaser.Scene {
     const pointer = this.inputMapper.getPointerWorldPosition();
     const startRadiusTiles = this.inputMapper.getDragStartRadiusTiles();
     const deadzoneTiles = this.inputMapper.getDragDeadzoneTiles();
+    const debugEnabled = this.debugController.isEnabled();
 
     this.previewGraphics.clear();
     this.actorGraphics.clear();
     this.deadzoneLabel.setVisible(false);
     this.targetDistanceLabel.setVisible(false);
+
+    const dragPreview =
+      player && !player.isMoving
+        ? this.inputMapper.getDragPreview(player.x, player.y, player.facing)
+        : null;
 
     if (player) {
       const interpX = (player.prevX + (player.x - player.prevX) * alpha) * tile;
@@ -341,11 +367,7 @@ export class BootPreviewScene extends Phaser.Scene {
       const startRadiusPx = startRadiusTiles * tile;
       const deadzonePx = deadzoneTiles * tile;
 
-      const dragPreview = !player.isMoving
-        ? this.inputMapper.getDragPreview(player.x, player.y, player.facing)
-        : null;
-
-      // 1. Committed locked dash trail & target indicator while moving (~167ms cyan/orange speed streak)
+      // 1. Committed locked dash trail & target indicator while moving (~133ms cyan/orange speed streak)
       if (player.isMoving && player.moveTargetX !== null && player.moveTargetY !== null) {
         const targetTileX = Math.floor(player.moveTargetX);
         const targetTileY = Math.floor(player.moveTargetY);
@@ -432,28 +454,33 @@ export class BootPreviewScene extends Phaser.Scene {
       }
 
       // 3. Generous drag-start ring (1.0 tile) & deadzone ring (0.5 tile) when stationary
+      // (When F3 Debug is ON, DebugOverlayRenderer draws full annotated rings instead)
       if (!player.isMoving) {
-        const inStartRing = this.inputMapper.isPointerInStartRadius(player.x, player.y);
-        if (this.inputMapper.isDragArmed()) {
-          this.actorGraphics.lineStyle(1.5, 0x38bdf8, 0.55);
-          this.actorGraphics.strokeCircle(interpX, interpY, startRadiusPx);
-        } else if (inStartRing) {
-          this.actorGraphics.fillStyle(0x38bdf8, 0.1);
-          this.actorGraphics.fillCircle(interpX, interpY, startRadiusPx);
-          this.actorGraphics.lineStyle(2, 0x38bdf8, 0.85);
-          this.actorGraphics.strokeCircle(interpX, interpY, startRadiusPx);
-        } else {
-          this.actorGraphics.lineStyle(1, 0x94a3b8, 0.3);
-          this.actorGraphics.strokeCircle(interpX, interpY, startRadiusPx);
+        if (!debugEnabled) {
+          const inStartRing = this.inputMapper.isPointerInStartRadius(player.x, player.y);
+          if (this.inputMapper.isDragArmed()) {
+            this.actorGraphics.lineStyle(1.5, 0x38bdf8, 0.55);
+            this.actorGraphics.strokeCircle(interpX, interpY, startRadiusPx);
+          } else if (inStartRing) {
+            this.actorGraphics.fillStyle(0x38bdf8, 0.1);
+            this.actorGraphics.fillCircle(interpX, interpY, startRadiusPx);
+            this.actorGraphics.lineStyle(2, 0x38bdf8, 0.85);
+            this.actorGraphics.strokeCircle(interpX, interpY, startRadiusPx);
+          } else {
+            this.actorGraphics.lineStyle(1, 0x94a3b8, 0.3);
+            this.actorGraphics.strokeCircle(interpX, interpY, startRadiusPx);
+          }
         }
 
         if (player.isHoldingDeadzone || dragPreview?.inDeadzone) {
-          this.actorGraphics.fillStyle(0xf59e0b, 0.24);
-          this.actorGraphics.fillCircle(interpX, interpY, deadzonePx + 2);
-          this.actorGraphics.lineStyle(2.5, 0xfbbf24, 0.95);
-          this.actorGraphics.strokeCircle(interpX, interpY, deadzonePx + 2);
+          if (!debugEnabled) {
+            this.actorGraphics.fillStyle(0xf59e0b, 0.24);
+            this.actorGraphics.fillCircle(interpX, interpY, deadzonePx + 2);
+            this.actorGraphics.lineStyle(2.5, 0xfbbf24, 0.95);
+            this.actorGraphics.strokeCircle(interpX, interpY, deadzonePx + 2);
+          }
           this.deadzoneLabel.setPosition(interpX, interpY - startRadiusPx - 6).setVisible(true);
-        } else {
+        } else if (!debugEnabled) {
           this.actorGraphics.lineStyle(1, 0x94a3b8, 0.45);
           this.actorGraphics.strokeCircle(interpX, interpY, deadzonePx);
         }
@@ -497,28 +524,28 @@ export class BootPreviewScene extends Phaser.Scene {
       );
     }
 
-    const tick = this.world.getTick();
-    const hash = this.world.getStateHash();
-    const speedMag = player ? Math.hypot(player.vx, player.vy) : 0;
-    const tileX = player ? Math.floor(player.x) : 0;
-    const tileY = player ? Math.floor(player.y) : 0;
-    const stateLabel = player?.isMoving
-      ? `鎖定衝刺(${player.moveDir})`
-      : this.inputMapper.isDragArmed()
-        ? player?.isHoldingDeadzone
-          ? '死區取消/集氣'
-          : '4 方位瞄準落點'
-        : '靜止待命';
+    const snapshot = buildDebugOverlaySnapshot({
+      config: this.gameConfig,
+      fighter: player,
+      alpha,
+      simHz,
+      renderFps,
+      tick: this.world.getTick(),
+      ticksExecuted: this.lastTicksExecuted,
+      droppedMs: this.lastDroppedMs,
+      stateHash: this.world.getStateHash(),
+      pointer,
+      dragArmed: this.inputMapper.isDragArmed(),
+      dragStartRadiusTiles: startRadiusTiles,
+      dragDeadzoneTiles: deadzoneTiles,
+      dragPreview,
+    });
 
-    const dashMs = Math.round(
-      (this.gameConfig.balance.fighter.dashDurationTicks / this.gameConfig.balance.tickRate) * 1000,
-    );
-
+    this.debugOverlay.render(debugEnabled, snapshot);
     this.telemetryText.setText(
-      [
-        `Sim: ${simHz.toFixed(1).padStart(5, ' ')} Hz | Render: ${renderFps.toFixed(1).padStart(5, ' ')} FPS | Tick: #${String(tick).padStart(6, '0')} | Steps: ${this.lastTicksExecuted} | Hash: 0x${hash}`,
-        `Tile: (${tileX}, ${tileY}) | Pos: (${player ? player.x.toFixed(2) : '--'}, ${player ? player.y.toFixed(2) : '--'}) | Dash: ${this.gameConfig.balance.fighter.dashDurationTicks}T (~${dashMs}ms) | Speed: ${speedMag.toFixed(1)} 格/s (${stateLabel}) | Facing: ${player?.facing ?? '-'}`,
-      ].join('\n'),
+      debugEnabled
+        ? formatDebugTelemetryLines(snapshot).join('\n')
+        : formatCompactHudLine(snapshot, false),
     );
   }
 }

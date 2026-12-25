@@ -1,0 +1,459 @@
+import {
+  isTileWalkable,
+  resolveQuadrantFacing,
+  type CardinalDragPreview,
+  type Direction4,
+  type FighterState,
+  type GameConfigBundle,
+  type GridMapView,
+  type PointerPosition,
+  type TileCoord,
+} from '@shinobi-clash/shared-sim';
+
+export interface DebugKeyEventLike {
+  code: string;
+  repeat?: boolean;
+}
+
+export interface DebugKeyHandleResult {
+  handled: boolean;
+  enabled: boolean;
+}
+
+/**
+ * Pure toggle controller for the F3 Debug overlay (zero DOM dependency).
+ * Pressing F3 toggles visibility; key-repeat events are marked handled (so browser
+ * Find dialog can still be prevented) without flickering the toggle state.
+ */
+export class DebugOverlayController {
+  private enabled: boolean;
+
+  constructor(initialEnabled = false) {
+    this.enabled = initialEnabled;
+  }
+
+  isEnabled(): boolean {
+    return this.enabled;
+  }
+
+  setEnabled(next: boolean): boolean {
+    this.enabled = next;
+    return this.enabled;
+  }
+
+  toggle(): boolean {
+    this.enabled = !this.enabled;
+    return this.enabled;
+  }
+
+  handleKeyEvent(event: DebugKeyEventLike): DebugKeyHandleResult {
+    if (event.code !== 'F3') {
+      return { handled: false, enabled: this.enabled };
+    }
+    if (!event.repeat) {
+      this.enabled = !this.enabled;
+    }
+    return { handled: true, enabled: this.enabled };
+  }
+}
+
+export interface LineSegment2D {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
+
+export interface CoverTileBox {
+  x: number;
+  y: number;
+  isBorder: boolean;
+}
+
+export interface QuadrantGeometry {
+  originX: number;
+  originY: number;
+  activeQuadrant: Direction4;
+  /** Diagonal with slope +1 passing through origin, clipped to map bounds. */
+  diagonalNwSe: LineSegment2D;
+  /** Diagonal with slope -1 passing through origin, clipped to map bounds. */
+  diagonalNeSw: LineSegment2D;
+  /** World-space anchor positions (in tiles) for the N/S/E/W quadrant labels. */
+  labelPositions: Record<Direction4, { x: number; y: number }>;
+}
+
+export interface DebugActorTelemetry {
+  id: string;
+  team: FighterState['team'];
+  logicX: number;
+  logicY: number;
+  renderX: number;
+  renderY: number;
+  occupiedTile: TileCoord;
+  vx: number;
+  vy: number;
+  speedTilesPerSec: number;
+  facing: Direction4;
+  stateLabel: string;
+  isMoving: boolean;
+  moveDir: Direction4 | null;
+  moveElapsedTicks: number;
+  moveDurationTicks: number;
+  moveStart: { x: number; y: number } | null;
+  moveTarget: { x: number; y: number } | null;
+  isHoldingDeadzone: boolean;
+  collisionRadiusTiles: number;
+  dragStartRadiusTiles: number;
+  dragDeadzoneTiles: number;
+  adjacentWalkable: Record<Direction4, boolean>;
+  quadrants: QuadrantGeometry;
+}
+
+export interface DebugInputTelemetry {
+  pointerWorld: PointerPosition | null;
+  pointerTile: TileCoord | null;
+  dx: number | null;
+  dy: number | null;
+  distanceTiles: number | null;
+  activeQuadrant: Direction4 | null;
+  inStartRadius: boolean;
+  inDeadzone: boolean;
+  dragArmed: boolean;
+  dragPreview: CardinalDragPreview | null;
+}
+
+export interface DebugSimTelemetry {
+  simHz: number;
+  renderFps: number;
+  tick: number;
+  ticksExecuted: number;
+  alpha: number;
+  droppedMs: number;
+  stateHash: string;
+  tickRate: number;
+  dashDurationTicks: number;
+  dashDurationMs: number;
+}
+
+export interface DebugOverlaySnapshot {
+  sim: DebugSimTelemetry;
+  actor: DebugActorTelemetry | null;
+  input: DebugInputTelemetry;
+}
+
+export interface BuildDebugOverlaySnapshotParams {
+  config: GameConfigBundle;
+  fighter: FighterState | undefined;
+  alpha: number;
+  simHz: number;
+  renderFps: number;
+  tick: number;
+  ticksExecuted: number;
+  droppedMs: number;
+  stateHash: string;
+  pointer: PointerPosition | null;
+  dragArmed: boolean;
+  dragStartRadiusTiles: number;
+  dragDeadzoneTiles: number;
+  dragPreview: CardinalDragPreview | null;
+}
+
+function clamp(value: number, min: number, max: number): number {
+  if (value < min) return min;
+  if (value > max) return max;
+  return value;
+}
+
+/**
+ * Extracts all non-walkable ('#') cover and border tile boxes from a map grid.
+ */
+export function extractCoverTileBoxes(map: GridMapView): CoverTileBox[] {
+  const boxes: CoverTileBox[] = [];
+  for (let y = 0; y < map.height; y += 1) {
+    const row = map.rows[y] ?? '';
+    for (let x = 0; x < map.width; x += 1) {
+      if (row[x] === '#') {
+        const isBorder =
+          x === 0 || y === 0 || x === map.width - 1 || y === map.height - 1;
+        boxes.push({ x, y, isBorder });
+      }
+    }
+  }
+  return boxes;
+}
+
+/**
+ * Computes the ±45° 4-quadrant partition diagonals clipped cleanly to [0, mapWidth] × [0, mapHeight],
+ * plus clamped N/S/E/W label anchor positions in tile coordinates.
+ */
+export function computeQuadrantGeometry(
+  originX: number,
+  originY: number,
+  mapWidth: number,
+  mapHeight: number,
+  activeQuadrant: Direction4,
+  labelOffsetTiles = 1.55,
+): QuadrantGeometry {
+  const ox = clamp(originX, 0, mapWidth);
+  const oy = clamp(originY, 0, mapHeight);
+
+  // Slope +1: (ox + t, oy + t) within [0, mapWidth] × [0, mapHeight]
+  const nwSeMin = -Math.min(ox, oy);
+  const nwSeMax = Math.min(mapWidth - ox, mapHeight - oy);
+  const diagonalNwSe: LineSegment2D = {
+    x1: ox + nwSeMin,
+    y1: oy + nwSeMin,
+    x2: ox + nwSeMax,
+    y2: oy + nwSeMax,
+  };
+
+  // Slope -1: (ox + t, oy - t) within [0, mapWidth] × [0, mapHeight]
+  const neSwMin = -Math.min(ox, mapHeight - oy);
+  const neSwMax = Math.min(mapWidth - ox, oy);
+  const diagonalNeSw: LineSegment2D = {
+    x1: ox + neSwMin,
+    y1: oy - neSwMin,
+    x2: ox + neSwMax,
+    y2: oy - neSwMax,
+  };
+
+  const margin = 0.45;
+  const maxLabelX = Math.max(margin, mapWidth - margin);
+  const maxLabelY = Math.max(margin, mapHeight - margin);
+
+  const labelPositions: Record<Direction4, { x: number; y: number }> = {
+    N: {
+      x: clamp(ox, margin, maxLabelX),
+      y: clamp(oy - labelOffsetTiles, margin, maxLabelY),
+    },
+    S: {
+      x: clamp(ox, margin, maxLabelX),
+      y: clamp(oy + labelOffsetTiles, margin, maxLabelY),
+    },
+    E: {
+      x: clamp(ox + labelOffsetTiles, margin, maxLabelX),
+      y: clamp(oy, margin, maxLabelY),
+    },
+    W: {
+      x: clamp(ox - labelOffsetTiles, margin, maxLabelX),
+      y: clamp(oy, margin, maxLabelY),
+    },
+  };
+
+  return {
+    originX: ox,
+    originY: oy,
+    activeQuadrant,
+    diagonalNwSe,
+    diagonalNeSw,
+    labelPositions,
+  };
+}
+
+/**
+ * Builds a complete, deterministic snapshot of debug geometry and telemetry data
+ * for both rendering and unit testing.
+ */
+export function buildDebugOverlaySnapshot(
+  params: BuildDebugOverlaySnapshotParams,
+): DebugOverlaySnapshot {
+  const { config, fighter, pointer, dragArmed, dragPreview } = params;
+  const clampedAlpha = clamp(params.alpha, 0, 1);
+  const dashDurationTicks = config.balance.fighter.dashDurationTicks;
+  const dashDurationMs = Math.round((dashDurationTicks / config.balance.tickRate) * 1000);
+
+  const sim: DebugSimTelemetry = {
+    simHz: params.simHz,
+    renderFps: params.renderFps,
+    tick: params.tick,
+    ticksExecuted: params.ticksExecuted,
+    alpha: clampedAlpha,
+    droppedMs: params.droppedMs,
+    stateHash: params.stateHash,
+    tickRate: config.balance.tickRate,
+    dashDurationTicks,
+    dashDurationMs,
+  };
+
+  if (!fighter) {
+    return {
+      sim,
+      actor: null,
+      input: {
+        pointerWorld: pointer ? { ...pointer } : null,
+        pointerTile: pointer
+          ? { x: Math.floor(pointer.x), y: Math.floor(pointer.y) }
+          : null,
+        dx: null,
+        dy: null,
+        distanceTiles: null,
+        activeQuadrant: null,
+        inStartRadius: false,
+        inDeadzone: false,
+        dragArmed,
+        dragPreview,
+      },
+    };
+  }
+
+  const renderX = fighter.prevX + (fighter.x - fighter.prevX) * clampedAlpha;
+  const renderY = fighter.prevY + (fighter.y - fighter.prevY) * clampedAlpha;
+  const occupiedTile: TileCoord = {
+    x: Math.floor(fighter.x),
+    y: Math.floor(fighter.y),
+  };
+
+  const dx = pointer !== null ? pointer.x - fighter.x : null;
+  const dy = pointer !== null ? pointer.y - fighter.y : null;
+  const distanceTiles = dx !== null && dy !== null ? Math.hypot(dx, dy) : null;
+  const inStartRadius =
+    distanceTiles !== null && distanceTiles <= params.dragStartRadiusTiles;
+  const inDeadzone =
+    distanceTiles !== null && distanceTiles <= params.dragDeadzoneTiles;
+
+  const activeQuadrant: Direction4 =
+    fighter.isMoving && fighter.moveDir !== null
+      ? fighter.moveDir
+      : dx !== null && dy !== null
+        ? resolveQuadrantFacing(dx, dy, fighter.facing, 0.12)
+        : fighter.facing;
+
+  const stateLabel = fighter.isMoving
+    ? `鎖定衝刺(${fighter.moveDir ?? fighter.facing})`
+    : dragArmed
+      ? fighter.isHoldingDeadzone || inDeadzone
+        ? '死區取消/集氣'
+        : '4 方位瞄準落點'
+      : '靜止待命';
+
+  const adjacentWalkable: Record<Direction4, boolean> = {
+    N: isTileWalkable(config.map, occupiedTile.x, occupiedTile.y - 1),
+    S: isTileWalkable(config.map, occupiedTile.x, occupiedTile.y + 1),
+    E: isTileWalkable(config.map, occupiedTile.x + 1, occupiedTile.y),
+    W: isTileWalkable(config.map, occupiedTile.x - 1, occupiedTile.y),
+  };
+
+  const quadrants = computeQuadrantGeometry(
+    renderX,
+    renderY,
+    config.map.width,
+    config.map.height,
+    activeQuadrant,
+  );
+
+  return {
+    sim,
+    actor: {
+      id: fighter.id,
+      team: fighter.team,
+      logicX: fighter.x,
+      logicY: fighter.y,
+      renderX,
+      renderY,
+      occupiedTile,
+      vx: fighter.vx,
+      vy: fighter.vy,
+      speedTilesPerSec: Math.hypot(fighter.vx, fighter.vy),
+      facing: fighter.facing,
+      stateLabel,
+      isMoving: fighter.isMoving,
+      moveDir: fighter.moveDir,
+      moveElapsedTicks: fighter.moveElapsedTicks,
+      moveDurationTicks: fighter.moveDurationTicks,
+      moveStart:
+        fighter.moveStartX !== null && fighter.moveStartY !== null
+          ? { x: fighter.moveStartX, y: fighter.moveStartY }
+          : null,
+      moveTarget:
+        fighter.moveTargetX !== null && fighter.moveTargetY !== null
+          ? { x: fighter.moveTargetX, y: fighter.moveTargetY }
+          : null,
+      isHoldingDeadzone: fighter.isHoldingDeadzone,
+      collisionRadiusTiles: fighter.radius,
+      dragStartRadiusTiles: params.dragStartRadiusTiles,
+      dragDeadzoneTiles: params.dragDeadzoneTiles,
+      adjacentWalkable,
+      quadrants,
+    },
+    input: {
+      pointerWorld: pointer ? { ...pointer } : null,
+      pointerTile: pointer
+        ? { x: Math.floor(pointer.x), y: Math.floor(pointer.y) }
+        : null,
+      dx,
+      dy,
+      distanceTiles,
+      activeQuadrant,
+      inStartRadius,
+      inDeadzone,
+      dragArmed,
+      dragPreview,
+    },
+  };
+}
+
+function formatSigned(value: number): string {
+  const fixed = value.toFixed(2);
+  return value >= 0 ? `+${fixed}` : fixed;
+}
+
+/**
+ * Compact 1-line HUD text shown when F3 Debug overlay is OFF.
+ */
+export function formatCompactHudLine(
+  snapshot: DebugOverlaySnapshot,
+  debugEnabled: boolean,
+): string {
+  const { sim, actor } = snapshot;
+  const tileStr = actor
+    ? `Tile: (${actor.occupiedTile.x}, ${actor.occupiedTile.y}) | Facing: ${actor.facing}`
+    : 'No Actor';
+  const debugTag = debugEnabled ? '[F3] Debug: ON' : '[F3] Debug: OFF';
+  return `Sim: ${sim.simHz.toFixed(1).padStart(5, ' ')} Hz | Render: ${sim.renderFps.toFixed(1).padStart(5, ' ')} FPS | Tick: #${String(sim.tick).padStart(6, '0')} | ${tileStr} | ${debugTag}`;
+}
+
+/**
+ * Multi-line structured telemetry overlay shown when F3 Debug overlay is ON.
+ */
+export function formatDebugTelemetryLines(snapshot: DebugOverlaySnapshot): string[] {
+  const { sim, actor, input } = snapshot;
+
+  const lineSim = `[F3 DEBUG] Sim: ${sim.simHz.toFixed(1).padStart(5, ' ')} Hz | Render: ${sim.renderFps.toFixed(1).padStart(5, ' ')} FPS | Tick: #${String(sim.tick).padStart(6, '0')} | Steps: ${sim.ticksExecuted} | Alpha: ${sim.alpha.toFixed(2)} | Drop: ${sim.droppedMs.toFixed(1)}ms | Hash: 0x${sim.stateHash}`;
+
+  if (!actor) {
+    return [lineSim, '[ACTOR] None'];
+  }
+
+  const lineActor = `[ACTOR] ${actor.id}(${actor.team}) | Tile: (${actor.occupiedTile.x},${actor.occupiedTile.y}) | Logic: (${actor.logicX.toFixed(2)}, ${actor.logicY.toFixed(2)}) | Vel: (${actor.vx.toFixed(1)}, ${actor.vy.toFixed(1)}) [${actor.speedTilesPerSec.toFixed(1)} 格/s] | Face: ${actor.facing} | ${actor.stateLabel}`;
+
+  const adj = actor.adjacentWalkable;
+  const adjStr = `N:${adj.N ? '.' : '#'} S:${adj.S ? '.' : '#'} E:${adj.E ? '.' : '#'} W:${adj.W ? '.' : '#'}`;
+  const dashProgress = actor.isMoving
+    ? `${actor.moveElapsedTicks}/${actor.moveDurationTicks}T`
+    : `0/${sim.dashDurationTicks}T (~${sim.dashDurationMs}ms)`;
+  const lineHitbox = `[HITBOX] Body R=${actor.collisionRadiusTiles.toFixed(2)} | Start R=${actor.dragStartRadiusTiles.toFixed(2)} | Deadzone R=${actor.dragDeadzoneTiles.toFixed(2)} | Dash: ${dashProgress} | 鄰格: ${adjStr}`;
+
+  const ptrStr =
+    input.pointerWorld !== null && input.pointerTile !== null && input.dx !== null && input.dy !== null && input.distanceTiles !== null
+      ? `Ptr: (${input.pointerWorld.x.toFixed(2)}, ${input.pointerWorld.y.toFixed(2)}) T(${input.pointerTile.x},${input.pointerTile.y}) | d=(${formatSigned(input.dx)}, ${formatSigned(input.dy)}) Dist=${input.distanceTiles.toFixed(2)} | Quad: ${input.activeQuadrant ?? '-'}`
+      : 'Ptr: (未進入畫布)';
+  const lineInput = `[INPUT] ${ptrStr} | StartRing: ${input.inStartRadius ? 'IN' : 'OUT'} | Deadzone: ${input.inDeadzone ? 'IN' : 'OUT'} | Drag: ${input.dragArmed ? 'ARMED' : 'OFF'}`;
+
+  let lineRay = '[RAYCAST] 待命中（角色起拖圈內按住左鍵拖曳檢視 4 方位格線截斷）';
+  if (input.dragPreview !== null) {
+    const pv = input.dragPreview;
+    if (pv.inDeadzone) {
+      lineRay = `[RAYCAST] IN DEADZONE（放開取消 / S1.1 長按集氣）| Quad: ${pv.direction}`;
+    } else {
+      const targetStr = pv.targetTile ? `(${pv.targetTile.x},${pv.targetTile.y})` : 'NONE(貼牆)';
+      const blockStr = pv.blocked && pv.blockedTile
+        ? `YES @(${pv.blockedTile.x},${pv.blockedTile.y})`
+        : 'NO';
+      lineRay = `[RAYCAST] Dir: ${pv.direction} | Steps: ${pv.pathTiles.length} | Target: ${targetStr} | CoverBlock: ${blockStr}`;
+    }
+  } else if (actor.isMoving && actor.moveTarget !== null) {
+    lineRay = `[RAYCAST] LOCKED DASH → Dir: ${actor.moveDir ?? actor.facing} | Target: (${Math.floor(actor.moveTarget.x)},${Math.floor(actor.moveTarget.y)}) | Progress: ${actor.moveElapsedTicks}/${actor.moveDurationTicks}T`;
+  }
+
+  return [lineSim, lineActor, lineHitbox, lineInput, lineRay];
+}
