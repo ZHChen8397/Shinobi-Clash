@@ -20,6 +20,15 @@
     "breakStaggerTicks": 14,
     "breakExtraSpPenalty": 15
   },
+  "dashCollision": {
+    "damage": 20,
+    "vanishRespawnTicks": 45,
+    "clashWindowTicks": 1,
+    "clashBounceTiles": 1,
+    "clashBounceDurationTicks": 3,
+    "respawnMinEnemyDistTiles": 3,
+    "respawnInvulnerableTicks": 15
+  },
   "stepCancel": {
     "windowTicks": 6,
     "slideDurationTicks": 6,

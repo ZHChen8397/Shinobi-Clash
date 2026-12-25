@@ -2,6 +2,7 @@ import {
   computeMoveSpBudget,
   type FighterState,
   type GameConfigBundle,
+  type TeamId,
 } from '@shinobi-clash/shared-sim';
 
 /**
@@ -23,6 +24,8 @@ export class ResourceHud {
   private readonly soulFillEl: HTMLElement | null;
   private readonly coinsValEl: HTMLElement | null;
   private readonly statusEl: HTMLElement | null;
+  private readonly redScoreEl: HTMLElement | null;
+  private readonly blueScoreEl: HTMLElement | null;
 
   constructor(config: GameConfigBundle) {
     this.config = config;
@@ -37,6 +40,8 @@ export class ResourceHud {
     this.soulFillEl = hasDocument ? document.getElementById('hud-soul-fill') : null;
     this.coinsValEl = hasDocument ? document.getElementById('hud-coins-val') : null;
     this.statusEl = hasDocument ? document.getElementById('hud-sp-status') : null;
+    this.redScoreEl = hasDocument ? document.getElementById('hud-red-score') : null;
+    this.blueScoreEl = hasDocument ? document.getElementById('hud-blue-score') : null;
 
     if (this.spWarnTickEl) {
       const pct = Math.round(config.balance.fighter.lowSpWarningRatio * 100);
@@ -50,8 +55,21 @@ export class ResourceHud {
     }
   }
 
-  render(fighter: FighterState | undefined, timeMs: number, isDragging = false): void {
+  render(
+    fighter: FighterState | undefined,
+    timeMs: number,
+    isDragging = false,
+    teamKills?: Record<TeamId, number>,
+  ): void {
     this.setDragging(isDragging);
+    if (teamKills) {
+      if (this.redScoreEl) {
+        this.redScoreEl.textContent = String(teamKills.red).padStart(2, '0');
+      }
+      if (this.blueScoreEl) {
+        this.blueScoreEl.textContent = String(teamKills.blue).padStart(2, '0');
+      }
+    }
     if (!fighter || !this.barEl) return;
 
     const fighterCfg = this.config.balance.fighter;
@@ -61,16 +79,19 @@ export class ResourceHud {
     const soulRatio = Math.max(0, Math.min(1, fighter.soul / fighterCfg.maxSoul));
     const budget = computeMoveSpBudget(fighter.sp, fighter.infiniteSpTicks, fighterCfg);
     const pulse = 0.55 + 0.45 * Math.sin(timeMs * 0.014);
-    const isStaggered = fighter.staggerTicks > 0;
-    const isCharging = fighter.chargePhase === 'charging';
-    const isStartup = fighter.chargePhase === 'startup';
+    const isVanished = fighter.respawnTicks > 0;
+    const isBouncing = !isVanished && fighter.isMoving && fighter.moveKind === 'bounce';
+    const isStaggered = !isVanished && fighter.staggerTicks > 0;
+    const isCharging = !isVanished && fighter.chargePhase === 'charging';
+    const isStartup = !isVanished && fighter.chargePhase === 'startup';
 
+    this.barEl.classList.toggle('vanished', isVanished);
     this.barEl.classList.toggle('staggered', isStaggered);
     this.barEl.classList.toggle('charging', !isStaggered && isCharging);
-    this.barEl.classList.toggle('infinite-sp', !isStaggered && fighter.infiniteSpTicks > 0);
+    this.barEl.classList.toggle('infinite-sp', !isVanished && !isStaggered && fighter.infiniteSpTicks > 0);
     this.barEl.classList.toggle(
       'low-sp',
-      !isStaggered && !isCharging && fighter.infiniteSpTicks === 0 && fighter.lowSpWarning,
+      !isVanished && !isStaggered && !isCharging && fighter.infiniteSpTicks === 0 && fighter.lowSpWarning,
     );
 
     if (this.hpValEl) {
@@ -116,7 +137,15 @@ export class ResourceHud {
 
     if (this.statusEl) {
       this.statusEl.className = 'hud-status';
-      if (isStaggered) {
+      if (isVanished) {
+        const sec = (fighter.respawnTicks / this.config.balance.tickRate).toFixed(1);
+        this.statusEl.classList.add('vanished');
+        const label = fighter.respawnReason === 'kill' ? '陣亡退場' : '魂飛魄散';
+        this.statusEl.textContent = `${label} · 隨機重生 ${sec}s`;
+      } else if (isBouncing) {
+        this.statusEl.classList.add('bounce');
+        this.statusEl.textContent = '正面互撞 · 彈回 1 格';
+      } else if (isStaggered) {
         const sec = (fighter.staggerTicks / this.config.balance.tickRate).toFixed(2);
         this.statusEl.classList.add('staggered');
         this.statusEl.textContent = `破氣硬直 · 鎖定 ${fighter.staggerTicks}T (${sec}s)`;

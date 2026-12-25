@@ -1,15 +1,25 @@
-import type { Direction4, GameConfigBundle } from '../types/config.js';
+import type { Direction4, GameConfigBundle, TeamId, TileCoord } from '../types/config.js';
 import {
   IDLE_FIGHTER_INPUT,
   type ApplyHitParams,
   type ApplyHitResult,
   type FighterInput,
   type FighterState,
+  type MoveKind,
+  type SimulationWorldOptions,
   type SpawnFighterParams,
+  type WorldEvent,
   type WorldSnapshot,
 } from '../types/sim.js';
-import { isTileWalkable, traceCardinalGridPath } from './gridCollision.js';
+import {
+  collectWalkableTiles,
+  computeSweptCircleImpactTime,
+  oppositeDirection,
+  selectDeterministicRespawnTile,
+} from './dashCollision.js';
+import { directionToStep, isTileWalkable, traceCardinalGridPath } from './gridCollision.js';
 import { computeWorldStateHash } from './hash.js';
+import { DEFAULT_WORLD_RNG_SEED, normalizePrngSeed } from './prng.js';
 import {
   clampResource,
   computeMoveSpBudget,
@@ -34,11 +44,46 @@ function cloneFighter(fighter: FighterState): FighterState {
   return { ...fighter };
 }
 
+function cloneEvent(event: WorldEvent): WorldEvent {
+  switch (event.type) {
+    case 'dash_hit':
+      return { ...event };
+    case 'dash_clash':
+      return {
+        ...event,
+        bounceTargetA: { ...event.bounceTargetA },
+        bounceTargetB: { ...event.bounceTargetB },
+      };
+    case 'fighter_kill':
+      return {
+        ...event,
+        teamKills: { ...event.teamKills },
+      };
+    case 'fighter_respawn':
+      return {
+        ...event,
+        tile: { ...event.tile },
+      };
+  }
+}
+
+interface TickMotionRecord {
+  kind: MoveKind;
+  dir: Direction4 | null;
+  startTick: number;
+}
+
+interface SweptCollisionCandidate {
+  idA: string;
+  idB: string;
+  toi: number;
+}
+
 /**
  * Deterministic 30Hz simulation world with zero rendering or DOM dependencies.
  * All time progression occurs strictly via discrete integer ticks (`step`).
  * Movement is strictly 4-directional (N / S / E / W) grid drag-and-release
- * executing a snappy fixed-duration dash (`dashDurationTicks`, ~167ms) with quadratic ease-out.
+ * executing a snappy fixed-duration dash (`dashDurationTicks`, ~133ms) with quadratic ease-out.
  */
 export class SimulationWorld {
   readonly config: GameConfigBundle;
@@ -46,16 +91,69 @@ export class SimulationWorld {
   readonly fixedDtSec: number;
 
   private tick = 0;
+  private rngState: number;
+  private readonly initialRngSeed: number;
+  private readonly walkableTiles: readonly TileCoord[];
   private readonly fighters = new Map<string, FighterState>();
+  private readonly teamKills: Record<TeamId, number> = { red: 0, blue: 0 };
+  private tickEvents: WorldEvent[] = [];
 
-  constructor(config: GameConfigBundle) {
+  constructor(config: GameConfigBundle, options?: SimulationWorldOptions) {
     this.config = config;
     this.tickRate = config.balance.tickRate;
     this.fixedDtSec = 1 / this.tickRate;
+    this.initialRngSeed = normalizePrngSeed(options?.rngSeed ?? DEFAULT_WORLD_RNG_SEED);
+    this.rngState = this.initialRngSeed;
+    this.walkableTiles = collectWalkableTiles(config.map);
   }
 
   getTick(): number {
     return this.tick;
+  }
+
+  getRngState(): number {
+    return this.rngState;
+  }
+
+  getTeamKills(): Record<TeamId, number> {
+    return { red: this.teamKills.red, blue: this.teamKills.blue };
+  }
+
+  getLastEvents(): WorldEvent[] {
+    return this.tickEvents.map(cloneEvent);
+  }
+
+  resetMatchScores(resetRng = false): void {
+    this.teamKills.red = 0;
+    this.teamKills.blue = 0;
+    for (const fighter of this.fighters.values()) {
+      fighter.kills = 0;
+      fighter.deaths = 0;
+    }
+    if (resetRng) {
+      this.rngState = this.initialRngSeed;
+    }
+  }
+
+  private clearFighterMotion(fighter: FighterState): void {
+    fighter.isMoving = false;
+    fighter.moveKind = 'none';
+    fighter.moveStartTick = -1;
+    fighter.moveDir = null;
+    fighter.moveStartX = null;
+    fighter.moveStartY = null;
+    fighter.moveTargetX = null;
+    fighter.moveTargetY = null;
+    fighter.moveElapsedTicks = 0;
+    fighter.moveDurationTicks = 0;
+    fighter.moveSpCostTotal = 0;
+    fighter.moveSpSpent = 0;
+  }
+
+  private clearFighterCharge(fighter: FighterState): void {
+    fighter.isHoldingDeadzone = false;
+    fighter.chargePhase = 'none';
+    fighter.chargeHoldTicks = 0;
   }
 
   spawnFighter(params: SpawnFighterParams): FighterState {
@@ -95,6 +193,7 @@ export class SimulationWorld {
     const sp = clampResource(params.sp ?? maxSp, maxSp);
     const soul = clampResource(params.soul ?? 0, maxSoul);
     const infiniteSpTicks = Math.max(0, Math.trunc(params.infiniteSpTicks ?? 0));
+    const invulnerableTicks = Math.max(0, Math.trunc(params.invulnerableTicks ?? 0));
 
     const fighter: FighterState = {
       id: params.id,
@@ -114,6 +213,8 @@ export class SimulationWorld {
       lowSpWarning: isLowSpWarning(sp, maxSp, lowSpWarningRatio),
       infiniteSpTicks,
       isMoving: false,
+      moveKind: 'none',
+      moveStartTick: -1,
       moveDir: null,
       moveStartX: null,
       moveStartY: null,
@@ -127,6 +228,11 @@ export class SimulationWorld {
       chargePhase: 'none',
       chargeHoldTicks: 0,
       staggerTicks: 0,
+      invulnerableTicks,
+      respawnTicks: 0,
+      respawnReason: 'none',
+      kills: 0,
+      deaths: 0,
     };
 
     this.fighters.set(fighter.id, fighter);
@@ -154,20 +260,12 @@ export class SimulationWorld {
     fighter.prevY = y;
     fighter.vx = 0;
     fighter.vy = 0;
-    fighter.isMoving = false;
-    fighter.moveDir = null;
-    fighter.moveStartX = null;
-    fighter.moveStartY = null;
-    fighter.moveTargetX = null;
-    fighter.moveTargetY = null;
-    fighter.moveElapsedTicks = 0;
-    fighter.moveDurationTicks = 0;
-    fighter.moveSpCostTotal = 0;
-    fighter.moveSpSpent = 0;
-    fighter.isHoldingDeadzone = false;
-    fighter.chargePhase = 'none';
-    fighter.chargeHoldTicks = 0;
+    this.clearFighterMotion(fighter);
+    this.clearFighterCharge(fighter);
     fighter.staggerTicks = 0;
+    fighter.invulnerableTicks = 0;
+    fighter.respawnTicks = 0;
+    fighter.respawnReason = 'none';
     if (facing !== undefined) {
       fighter.facing = facing;
     }
@@ -188,15 +286,31 @@ export class SimulationWorld {
     fighter.infiniteSpTicks = Math.max(fighter.infiniteSpTicks, ticks);
   }
 
+  grantInvulnerability(id: string, durationTicks: number): void {
+    const fighter = this.fighters.get(id);
+    if (!fighter) return;
+    const ticks = Math.max(0, Math.trunc(durationTicks));
+    fighter.invulnerableTicks = Math.max(fighter.invulnerableTicks, ticks);
+  }
+
+  restoreFighterSp(id: string): void {
+    const fighter = this.fighters.get(id);
+    if (!fighter) return;
+    const { maxSp, lowSpWarningRatio } = this.config.balance.fighter;
+    fighter.sp = maxSp;
+    fighter.lowSpWarning = isLowSpWarning(fighter.sp, maxSp, lowSpWarningRatio);
+  }
+
   /**
    * Authoritatively applies an incoming hit to a fighter.
-   * If the fighter is actively charging (`chargePhase === 'charging'`) and `canBreakCharge !== false`,
-   * triggers 破氣硬直: cancels charge, locks all actions for `breakStaggerTicks`, and deducts `breakExtraSpPenalty` SP.
-   * Getting hit during `startup` interrupts focus without applying the full 破氣硬直 penalty.
+   * - Respects `invulnerableTicks` (unless `ignoreInvulnerability: true`) and vanished/dead state.
+   * - If actively charging (`chargePhase === 'charging'`) and `canBreakCharge !== false`, triggers 破氣硬直.
+   * - If HP reaches 0: settles kill credit, team score, and enters `match.respawnTicks` death respawn.
+   * - If `vanishOnNonLethalHit: true` and HP > 0: triggers 魂飛魄散 vanish (`dashCollision.vanishRespawnTicks`).
    */
   applyHit(params: ApplyHitParams): ApplyHitResult {
     const fighter = this.fighters.get(params.targetId);
-    if (!fighter) {
+    if (!fighter || fighter.respawnTicks > 0) {
       return {
         applied: false,
         targetId: params.targetId,
@@ -205,8 +319,28 @@ export class SimulationWorld {
         chargeBroken: false,
         extraSpPenalty: 0,
         staggerTicksApplied: 0,
-        remainingHp: 0,
-        remainingSp: 0,
+        killed: false,
+        vanished: false,
+        respawnTicksApplied: 0,
+        remainingHp: fighter?.hp ?? 0,
+        remainingSp: fighter?.sp ?? 0,
+      };
+    }
+
+    if (!params.ignoreInvulnerability && fighter.invulnerableTicks > 0) {
+      return {
+        applied: false,
+        targetId: fighter.id,
+        damageDealt: 0,
+        soulGainedByAttacker: 0,
+        chargeBroken: false,
+        extraSpPenalty: 0,
+        staggerTicksApplied: 0,
+        killed: false,
+        vanished: false,
+        respawnTicksApplied: 0,
+        remainingHp: fighter.hp,
+        remainingSp: fighter.sp,
       };
     }
 
@@ -222,16 +356,14 @@ export class SimulationWorld {
     // Soul is collected strictly by dealing actual damage to an enemy (weapon / dash collision / attack skill)
     let soulGainedByAttacker = 0;
     const grantSoul = params.grantSoulToAttacker ?? true;
-    if (grantSoul && damageDealt > 0 && params.sourceId !== undefined) {
-      const attacker = this.fighters.get(params.sourceId);
-      if (attacker && attacker.id !== fighter.id && attacker.team !== fighter.team) {
-        const prevSoul = attacker.soul;
-        attacker.soul = clampResource(
-          attacker.soul + damageDealt * soulGainPerDamage,
-          maxSoul,
-        );
-        soulGainedByAttacker = normalizeZero(attacker.soul - prevSoul);
-      }
+    const attacker = params.sourceId !== undefined ? this.fighters.get(params.sourceId) : undefined;
+    const isEnemyAttacker =
+      attacker !== undefined && attacker.id !== fighter.id && attacker.team !== fighter.team;
+
+    if (grantSoul && damageDealt > 0 && isEnemyAttacker && attacker) {
+      const prevSoul = attacker.soul;
+      attacker.soul = clampResource(attacker.soul + damageDealt * soulGainPerDamage, maxSoul);
+      soulGainedByAttacker = normalizeZero(attacker.soul - prevSoul);
     }
 
     const canBreakCharge = params.canBreakCharge ?? true;
@@ -242,9 +374,7 @@ export class SimulationWorld {
     if (canBreakCharge && fighter.chargePhase === 'charging') {
       chargeBroken = true;
       staggerTicksApplied = breakStaggerTicks;
-      fighter.chargePhase = 'none';
-      fighter.chargeHoldTicks = 0;
-      fighter.isHoldingDeadzone = false;
+      this.clearFighterCharge(fighter);
       fighter.staggerTicks = Math.max(fighter.staggerTicks, breakStaggerTicks);
 
       const prevSp = fighter.sp;
@@ -253,6 +383,47 @@ export class SimulationWorld {
     } else if (canBreakCharge && fighter.chargePhase === 'startup') {
       fighter.chargePhase = 'none';
       fighter.chargeHoldTicks = 0;
+    }
+
+    let killed = false;
+    let vanished = false;
+    let respawnTicksApplied = 0;
+
+    if (prevHp > 0 && fighter.hp === 0) {
+      killed = true;
+      vanished = true;
+      respawnTicksApplied = this.config.balance.match.respawnTicks;
+      this.clearFighterMotion(fighter);
+      this.clearFighterCharge(fighter);
+      fighter.vx = 0;
+      fighter.vy = 0;
+      fighter.respawnTicks = respawnTicksApplied;
+      fighter.respawnReason = 'kill';
+      fighter.deaths += 1;
+
+      if (isEnemyAttacker && attacker) {
+        attacker.kills += 1;
+        this.teamKills[attacker.team] += 1;
+      }
+
+      this.tickEvents.push({
+        type: 'fighter_kill',
+        tick: this.tick,
+        killerId: isEnemyAttacker && attacker ? attacker.id : null,
+        killerTeam: isEnemyAttacker && attacker ? attacker.team : null,
+        victimId: fighter.id,
+        victimTeam: fighter.team,
+        teamKills: { red: this.teamKills.red, blue: this.teamKills.blue },
+      });
+    } else if (params.vanishOnNonLethalHit && damageDealt > 0) {
+      vanished = true;
+      respawnTicksApplied = this.config.balance.dashCollision.vanishRespawnTicks;
+      this.clearFighterMotion(fighter);
+      this.clearFighterCharge(fighter);
+      fighter.vx = 0;
+      fighter.vy = 0;
+      fighter.respawnTicks = respawnTicksApplied;
+      fighter.respawnReason = 'scatter';
     }
 
     fighter.lowSpWarning = isLowSpWarning(fighter.sp, maxSp, lowSpWarningRatio);
@@ -265,9 +436,217 @@ export class SimulationWorld {
       chargeBroken,
       extraSpPenalty,
       staggerTicksApplied,
+      killed,
+      vanished,
+      respawnTicksApplied,
       remainingHp: fighter.hp,
       remainingSp: fighter.sp,
     };
+  }
+
+  private performDeterministicRespawn(fighter: FighterState, currentTick: number): void {
+    const occupiedTiles: TileCoord[] = [];
+    const enemyPositions: Array<{ x: number; y: number }> = [];
+
+    for (const other of this.fighters.values()) {
+      if (other.id === fighter.id || other.respawnTicks > 0) continue;
+      occupiedTiles.push({ x: Math.floor(other.x), y: Math.floor(other.y) });
+      if (other.isMoving && other.moveTargetX !== null && other.moveTargetY !== null) {
+        occupiedTiles.push({
+          x: Math.floor(other.moveTargetX),
+          y: Math.floor(other.moveTargetY),
+        });
+      }
+      if (other.team !== fighter.team) {
+        enemyPositions.push({ x: other.x, y: other.y });
+      }
+    }
+
+    const { tile, nextRngState } = selectDeterministicRespawnTile({
+      walkableTiles: this.walkableTiles,
+      occupiedTiles,
+      enemyPositions,
+      minEnemyDistTiles: this.config.balance.dashCollision.respawnMinEnemyDistTiles,
+      rngState: this.rngState,
+    });
+    this.rngState = nextRngState;
+
+    const reason: 'scatter' | 'kill' = fighter.respawnReason === 'kill' ? 'kill' : 'scatter';
+    const x = normalizeZero(tile.x + 0.5);
+    const y = normalizeZero(tile.y + 0.5);
+    fighter.x = x;
+    fighter.y = y;
+    fighter.prevX = x;
+    fighter.prevY = y;
+    fighter.vx = 0;
+    fighter.vy = 0;
+    fighter.facing = tile.x < this.config.map.width / 2 ? 'E' : 'W';
+    this.clearFighterMotion(fighter);
+    this.clearFighterCharge(fighter);
+    fighter.staggerTicks = 0;
+    fighter.respawnTicks = 0;
+    fighter.respawnReason = 'none';
+    fighter.invulnerableTicks = this.config.balance.dashCollision.respawnInvulnerableTicks;
+
+    const { maxHp, maxSp, lowSpWarningRatio } = this.config.balance.fighter;
+    if (reason === 'kill') {
+      fighter.hp = maxHp;
+      fighter.sp = maxSp;
+      fighter.soul = 0;
+      fighter.infiniteSpTicks = 0;
+      fighter.coins = Math.max(fighter.coins, this.config.balance.economy.respawnMinCoins);
+    }
+    fighter.lowSpWarning = isLowSpWarning(fighter.sp, maxSp, lowSpWarningRatio);
+
+    this.tickEvents.push({
+      type: 'fighter_respawn',
+      tick: currentTick,
+      fighterId: fighter.id,
+      reason,
+      tile: { ...tile },
+    });
+  }
+
+  private computeSymmetricHeadOnAnchors(
+    midCoord: number,
+    fixedCoord: number,
+    axis: 'x' | 'y',
+    negFighterPrevCoord: number,
+    posFighterPrevCoord: number,
+  ): { negAnchor: TileCoord; posAnchor: TileCoord } {
+    const frac = midCoord - Math.floor(midCoord);
+    let negAxisTile: number;
+    let posAxisTile: number;
+
+    if (frac >= 0.25 && frac <= 0.75) {
+      // Clash occurred inside a tile center: both bounce symmetrically outward from this shared clash tile
+      const centerTile = Math.floor(midCoord);
+      negAxisTile = centerTile;
+      posAxisTile = centerTile;
+    } else {
+      // Clash occurred near a tile seam: negative-side fighter anchors on seam - 1, positive-side on seam
+      const seam = Math.round(midCoord);
+      negAxisTile = seam - 1;
+      posAxisTile = seam;
+    }
+
+    const fixedTile = Math.floor(fixedCoord);
+    let negAnchor: TileCoord =
+      axis === 'x' ? { x: negAxisTile, y: fixedTile } : { x: fixedTile, y: negAxisTile };
+    let posAnchor: TileCoord =
+      axis === 'x' ? { x: posAxisTile, y: fixedTile } : { x: fixedTile, y: posAxisTile };
+
+    if (!isTileWalkable(this.config.map, negAnchor.x, negAnchor.y)) {
+      negAnchor =
+        axis === 'x'
+          ? { x: Math.floor(negFighterPrevCoord), y: fixedTile }
+          : { x: fixedTile, y: Math.floor(negFighterPrevCoord) };
+    }
+    if (!isTileWalkable(this.config.map, posAnchor.x, posAnchor.y)) {
+      posAnchor =
+        axis === 'x'
+          ? { x: Math.floor(posFighterPrevCoord), y: fixedTile }
+          : { x: fixedTile, y: Math.floor(posFighterPrevCoord) };
+    }
+
+    return { negAnchor, posAnchor };
+  }
+
+  private startClashBounce(
+    fighter: FighterState,
+    dashDir: Direction4,
+    contactX: number,
+    contactY: number,
+    currentTick: number,
+    anchorTileOverride?: TileCoord,
+  ): TileCoord {
+    const { clashBounceTiles, clashBounceDurationTicks } = this.config.balance.dashCollision;
+    const minCoordX = 1 + fighter.radius;
+    const maxCoordX = this.config.map.width - 1 - fighter.radius;
+    const minCoordY = 1 + fighter.radius;
+    const maxCoordY = this.config.map.height - 1 - fighter.radius;
+
+    const clampedX = normalizeZero(clamp(contactX, minCoordX, maxCoordX));
+    const clampedY = normalizeZero(clamp(contactY, minCoordY, maxCoordY));
+
+    let anchorTile: TileCoord =
+      anchorTileOverride !== undefined
+        ? { x: anchorTileOverride.x, y: anchorTileOverride.y }
+        : {
+            x: Math.round(clampedX - 0.5),
+            y: Math.round(clampedY - 0.5),
+          };
+    if (!isTileWalkable(this.config.map, anchorTile.x, anchorTile.y)) {
+      anchorTile = {
+        x: Math.floor(fighter.prevX),
+        y: Math.floor(fighter.prevY),
+      };
+    }
+
+    const bounceDir = oppositeDirection(dashDir);
+    const ray = traceCardinalGridPath(
+      this.config.map,
+      anchorTile,
+      bounceDir,
+      clashBounceTiles,
+    );
+    const bounceTarget = ray.targetTile ?? anchorTile;
+
+    fighter.x = clampedX;
+    fighter.y = clampedY;
+    fighter.vx = 0;
+    fighter.vy = 0;
+    fighter.facing = dashDir;
+    this.clearFighterCharge(fighter);
+
+    fighter.isMoving = true;
+    fighter.moveKind = 'bounce';
+    fighter.moveStartTick = currentTick;
+    fighter.moveDir = bounceDir;
+    fighter.moveStartX = clampedX;
+    fighter.moveStartY = clampedY;
+    fighter.moveTargetX = bounceTarget.x + 0.5;
+    fighter.moveTargetY = bounceTarget.y + 0.5;
+    fighter.moveElapsedTicks = 0;
+    fighter.moveDurationTicks = clashBounceDurationTicks;
+    fighter.moveSpCostTotal = 0;
+    fighter.moveSpSpent = 0;
+
+    return { ...bounceTarget };
+  }
+
+  private resolveDashHit(
+    attacker: FighterState,
+    target: FighterState,
+    impactX: number,
+    impactY: number,
+    currentTick: number,
+  ): void {
+    const result = this.applyHit({
+      targetId: target.id,
+      damage: this.config.balance.dashCollision.damage,
+      sourceId: attacker.id,
+      canBreakCharge: true,
+      grantSoulToAttacker: true,
+      vanishOnNonLethalHit: true,
+    });
+    if (!result.applied) return;
+
+    this.tickEvents.push({
+      type: 'dash_hit',
+      tick: currentTick,
+      attackerId: attacker.id,
+      targetId: target.id,
+      damageDealt: result.damageDealt,
+      soulGained: result.soulGainedByAttacker,
+      chargeBroken: result.chargeBroken,
+      extraSpPenalty: result.extraSpPenalty,
+      remainingHp: result.remainingHp,
+      killed: result.killed,
+      respawnTicks: result.respawnTicksApplied,
+      x: normalizeZero(impactX),
+      y: normalizeZero(impactY),
+    });
   }
 
   getFighter(id: string): FighterState | undefined {
@@ -282,8 +661,11 @@ export class SimulationWorld {
   }
 
   step(inputsByFighter: Readonly<Record<string, FighterInput>> = {}): WorldSnapshot {
+    this.tickEvents = [];
+    const currentTick = this.tick;
     const fighterCfg = this.config.balance.fighter;
     const chargeCfg = this.config.balance.charge;
+    const clashWindowTicks = this.config.balance.dashCollision.clashWindowTicks;
     const { maxSp, lowSpWarningRatio } = fighterCfg;
     const minTileX = 1;
     const maxTileX = Math.max(1, this.config.map.width - 2);
@@ -291,37 +673,48 @@ export class SimulationWorld {
     const maxTileY = Math.max(1, this.config.map.height - 2);
     const sortedIds = Array.from(this.fighters.keys()).sort((a, b) => a.localeCompare(b));
 
+    const motionById = new Map<string, TickMotionRecord>();
+    const respawnedThisTick = new Set<string>();
+
+    // Phase A: Per-fighter respawn countdown, stagger lock, movement & charging
     for (const id of sortedIds) {
       const fighter = this.fighters.get(id);
       if (!fighter) continue;
 
-      const input = inputsByFighter[id] ?? IDLE_FIGHTER_INPUT;
       fighter.prevX = fighter.x;
       fighter.prevY = fighter.y;
+
+      // Vanished (魂飛魄散) or dead fighter awaiting deterministic PRNG random respawn
+      if (fighter.respawnTicks > 0) {
+        fighter.vx = 0;
+        fighter.vy = 0;
+        this.clearFighterMotion(fighter);
+        this.clearFighterCharge(fighter);
+        if (fighter.staggerTicks > 0) {
+          fighter.staggerTicks -= 1;
+        }
+        if (fighter.infiniteSpTicks > 0) {
+          fighter.infiniteSpTicks -= 1;
+        }
+        fighter.respawnTicks -= 1;
+        if (fighter.respawnTicks === 0) {
+          this.performDeterministicRespawn(fighter, currentTick);
+          respawnedThisTick.add(fighter.id);
+        }
+        motionById.set(fighter.id, { kind: 'none', dir: null, startTick: -1 });
+        continue;
+      }
+
+      const input = inputsByFighter[id] ?? IDLE_FIGHTER_INPUT;
 
       // Operation lock during 破氣硬直: blocks movement, charging, and facing changes for exact breakStaggerTicks
       if (fighter.staggerTicks > 0) {
         fighter.vx = 0;
         fighter.vy = 0;
-        fighter.isMoving = false;
-        fighter.moveDir = null;
-        fighter.moveStartX = null;
-        fighter.moveStartY = null;
-        fighter.moveTargetX = null;
-        fighter.moveTargetY = null;
-        fighter.moveElapsedTicks = 0;
-        fighter.moveDurationTicks = 0;
-        fighter.moveSpCostTotal = 0;
-        fighter.moveSpSpent = 0;
-        fighter.isHoldingDeadzone = false;
-        fighter.chargePhase = 'none';
-        fighter.chargeHoldTicks = 0;
+        this.clearFighterMotion(fighter);
+        this.clearFighterCharge(fighter);
         fighter.staggerTicks -= 1;
-
-        if (fighter.infiniteSpTicks > 0) {
-          fighter.infiniteSpTicks -= 1;
-        }
-        fighter.lowSpWarning = isLowSpWarning(fighter.sp, maxSp, lowSpWarningRatio);
+        motionById.set(fighter.id, { kind: 'none', dir: null, startTick: -1 });
         continue;
       }
 
@@ -376,6 +769,8 @@ export class SimulationWorld {
                 : Math.min(fighter.sp, actualSteps * budget.spCostPerTile);
 
               fighter.isMoving = true;
+              fighter.moveKind = 'dash';
+              fighter.moveStartTick = currentTick;
               fighter.moveDir = moveDir;
               fighter.moveStartX = fighter.x;
               fighter.moveStartY = fighter.y;
@@ -385,9 +780,7 @@ export class SimulationWorld {
               fighter.moveDurationTicks = budget.dashDurationTicks;
               fighter.moveSpCostTotal = totalSpCost;
               fighter.moveSpSpent = 0;
-              fighter.isHoldingDeadzone = false;
-              fighter.chargePhase = 'none';
-              fighter.chargeHoldTicks = 0;
+              this.clearFighterCharge(fighter);
             }
           }
         }
@@ -401,6 +794,13 @@ export class SimulationWorld {
         fighter.moveTargetY !== null &&
         fighter.moveDurationTicks > 0
       ) {
+        const activeKind: MoveKind = fighter.moveKind === 'bounce' ? 'bounce' : 'dash';
+        motionById.set(fighter.id, {
+          kind: activeKind,
+          dir: fighter.moveDir,
+          startTick: fighter.moveStartTick,
+        });
+
         fighter.moveElapsedTicks += 1;
 
         if (fighter.moveElapsedTicks >= fighter.moveDurationTicks) {
@@ -408,16 +808,7 @@ export class SimulationWorld {
           fighter.y = normalizeZero(fighter.moveTargetY);
           const remainingSpCost = fighter.moveSpCostTotal - fighter.moveSpSpent;
           fighter.sp = clampResource(fighter.sp - remainingSpCost, maxSp);
-          fighter.isMoving = false;
-          fighter.moveDir = null;
-          fighter.moveStartX = null;
-          fighter.moveStartY = null;
-          fighter.moveTargetX = null;
-          fighter.moveTargetY = null;
-          fighter.moveElapsedTicks = 0;
-          fighter.moveDurationTicks = 0;
-          fighter.moveSpCostTotal = 0;
-          fighter.moveSpSpent = 0;
+          this.clearFighterMotion(fighter);
         } else {
           // Quadratic ease-out: bursts rapidly out of origin and snaps crisply into target tile
           const u = fighter.moveElapsedTicks / fighter.moveDurationTicks;
@@ -436,22 +827,12 @@ export class SimulationWorld {
 
         fighter.vx = normalizeZero((fighter.x - fighter.prevX) * this.tickRate);
         fighter.vy = normalizeZero((fighter.y - fighter.prevY) * this.tickRate);
-        fighter.isHoldingDeadzone = false;
-        fighter.chargePhase = 'none';
-        fighter.chargeHoldTicks = 0;
+        this.clearFighterCharge(fighter);
       } else {
+        motionById.set(fighter.id, { kind: 'none', dir: null, startTick: -1 });
         fighter.vx = 0;
         fighter.vy = 0;
-        fighter.isMoving = false;
-        fighter.moveDir = null;
-        fighter.moveStartX = null;
-        fighter.moveStartY = null;
-        fighter.moveTargetX = null;
-        fighter.moveTargetY = null;
-        fighter.moveElapsedTicks = 0;
-        fighter.moveDurationTicks = 0;
-        fighter.moveSpCostTotal = 0;
-        fighter.moveSpSpent = 0;
+        this.clearFighterMotion(fighter);
         fighter.isHoldingDeadzone = input.holdInDeadzone;
         if (input.facingOverride !== null) {
           fighter.facing = input.facingOverride;
@@ -473,9 +854,194 @@ export class SimulationWorld {
           fighter.chargeHoldTicks = 0;
         }
       }
+    }
 
-      if (fighter.infiniteSpTicks > 0) {
-        fighter.infiniteSpTicks -= 1;
+    // Phase B: Continuous swept 4-way dash collision & ≤ 1 Tick head-on clash bounce resolution
+    const candidates: SweptCollisionCandidate[] = [];
+    for (let i = 0; i < sortedIds.length; i += 1) {
+      const idA = sortedIds[i]!;
+      const fighterA = this.fighters.get(idA);
+      if (!fighterA || fighterA.respawnTicks > 0) continue;
+      const motionA = motionById.get(idA);
+
+      for (let j = i + 1; j < sortedIds.length; j += 1) {
+        const idB = sortedIds[j]!;
+        const fighterB = this.fighters.get(idB);
+        if (!fighterB || fighterB.respawnTicks > 0) continue;
+        if (fighterA.team === fighterB.team) continue;
+
+        const motionB = motionById.get(idB);
+        const aDashing = motionA?.kind === 'dash';
+        const bDashing = motionB?.kind === 'dash';
+        if (!aDashing && !bDashing) continue;
+
+        const toi = computeSweptCircleImpactTime(
+          fighterA.prevX,
+          fighterA.prevY,
+          fighterA.x,
+          fighterA.y,
+          fighterB.prevX,
+          fighterB.prevY,
+          fighterB.x,
+          fighterB.y,
+          fighterA.radius + fighterB.radius,
+        );
+        if (toi !== null) {
+          candidates.push({ idA, idB, toi });
+        }
+      }
+    }
+
+    candidates.sort((c1, c2) => {
+      if (Math.abs(c1.toi - c2.toi) > 1e-9) return c1.toi - c2.toi;
+      const cmpA = c1.idA.localeCompare(c2.idA);
+      return cmpA !== 0 ? cmpA : c1.idB.localeCompare(c2.idB);
+    });
+
+    const bouncedIds = new Set<string>();
+    for (const candidate of candidates) {
+      const fighterA = this.fighters.get(candidate.idA);
+      const fighterB = this.fighters.get(candidate.idB);
+      if (!fighterA || !fighterB) continue;
+      if (fighterA.respawnTicks > 0 || fighterB.respawnTicks > 0) continue;
+
+      const motionA = motionById.get(candidate.idA);
+      const motionB = motionById.get(candidate.idB);
+      const aDashing = motionA?.kind === 'dash' && !bouncedIds.has(fighterA.id);
+      const bDashing = motionB?.kind === 'dash' && !bouncedIds.has(fighterB.id);
+      if (!aDashing && !bDashing) continue;
+
+      const contactAx = normalizeZero(
+        fighterA.prevX + (fighterA.x - fighterA.prevX) * candidate.toi,
+      );
+      const contactAy = normalizeZero(
+        fighterA.prevY + (fighterA.y - fighterA.prevY) * candidate.toi,
+      );
+      const contactBx = normalizeZero(
+        fighterB.prevX + (fighterB.x - fighterB.prevX) * candidate.toi,
+      );
+      const contactBy = normalizeZero(
+        fighterB.prevY + (fighterB.y - fighterB.prevY) * candidate.toi,
+      );
+
+      if (aDashing && bDashing && motionA?.dir && motionB?.dir) {
+        // Invulnerability asymmetry: an invulnerable dashing ninja cannot be hurt/clashed by a vulnerable one
+        if (fighterA.invulnerableTicks > 0 && fighterB.invulnerableTicks === 0) {
+          this.resolveDashHit(fighterA, fighterB, contactBx, contactBy, currentTick);
+          continue;
+        }
+        if (fighterB.invulnerableTicks > 0 && fighterA.invulnerableTicks === 0) {
+          this.resolveDashHit(fighterB, fighterA, contactAx, contactAy, currentTick);
+          continue;
+        }
+        if (fighterA.invulnerableTicks > 0 && fighterB.invulnerableTicks > 0) {
+          continue;
+        }
+
+        // Same-direction rear-end chase: the chaser behind strikes the front fighter
+        if (motionA.dir === motionB.dir) {
+          const step = directionToStep(motionA.dir);
+          const proj =
+            (fighterB.prevX - fighterA.prevX) * step.dx +
+            (fighterB.prevY - fighterA.prevY) * step.dy;
+          if (proj > 1e-9) {
+            this.resolveDashHit(fighterA, fighterB, contactBx, contactBy, currentTick);
+            continue;
+          }
+          if (proj < -1e-9) {
+            this.resolveDashHit(fighterB, fighterA, contactAx, contactAy, currentTick);
+            continue;
+          }
+        }
+
+        const tickDiff = Math.abs(motionA.startTick - motionB.startTick);
+        if (tickDiff <= clashWindowTicks) {
+          // Fair 30Hz simultaneous (≤ 1 Tick) clash: neither takes damage, both bounce back 1 tile symmetrically
+          const midX = normalizeZero((contactAx + contactBx) * 0.5);
+          const midY = normalizeZero((contactAy + contactBy) * 0.5);
+
+          let anchorA: TileCoord | undefined;
+          let anchorB: TileCoord | undefined;
+
+          if (oppositeDirection(motionA.dir) === motionB.dir) {
+            if (motionA.dir === 'E' || motionA.dir === 'W') {
+              const aIsNeg = motionA.dir === 'E'; // Moving E -> bounces West (negative X)
+              const anchors = this.computeSymmetricHeadOnAnchors(
+                midX,
+                midY,
+                'x',
+                aIsNeg ? fighterA.prevX : fighterB.prevX,
+                aIsNeg ? fighterB.prevX : fighterA.prevX,
+              );
+              anchorA = aIsNeg ? anchors.negAnchor : anchors.posAnchor;
+              anchorB = aIsNeg ? anchors.posAnchor : anchors.negAnchor;
+            } else {
+              const aIsNeg = motionA.dir === 'S'; // Moving S -> bounces North (negative Y)
+              const anchors = this.computeSymmetricHeadOnAnchors(
+                midY,
+                midX,
+                'y',
+                aIsNeg ? fighterA.prevY : fighterB.prevY,
+                aIsNeg ? fighterB.prevY : fighterA.prevY,
+              );
+              anchorA = aIsNeg ? anchors.negAnchor : anchors.posAnchor;
+              anchorB = aIsNeg ? anchors.posAnchor : anchors.negAnchor;
+            }
+          }
+
+          const bounceTargetA = this.startClashBounce(
+            fighterA,
+            motionA.dir,
+            contactAx,
+            contactAy,
+            currentTick,
+            anchorA,
+          );
+          const bounceTargetB = this.startClashBounce(
+            fighterB,
+            motionB.dir,
+            contactBx,
+            contactBy,
+            currentTick,
+            anchorB,
+          );
+          bouncedIds.add(fighterA.id);
+          bouncedIds.add(fighterB.id);
+
+          this.tickEvents.push({
+            type: 'dash_clash',
+            tick: currentTick,
+            fighterAId: fighterA.id,
+            fighterBId: fighterB.id,
+            contactX: midX,
+            contactY: midY,
+            bounceTargetA,
+            bounceTargetB,
+          });
+        } else if (motionA.startTick < motionB.startTick) {
+          this.resolveDashHit(fighterA, fighterB, contactBx, contactBy, currentTick);
+        } else {
+          this.resolveDashHit(fighterB, fighterA, contactAx, contactAy, currentTick);
+        }
+      } else if (aDashing) {
+        this.resolveDashHit(fighterA, fighterB, contactBx, contactBy, currentTick);
+      } else if (bDashing) {
+        this.resolveDashHit(fighterB, fighterA, contactAx, contactAy, currentTick);
+      }
+    }
+
+    // Phase C: Tick down active status timers & refresh warning flags
+    for (const id of sortedIds) {
+      const fighter = this.fighters.get(id);
+      if (!fighter) continue;
+
+      if (fighter.respawnTicks === 0 && !respawnedThisTick.has(fighter.id)) {
+        if (fighter.invulnerableTicks > 0) {
+          fighter.invulnerableTicks -= 1;
+        }
+        if (fighter.infiniteSpTicks > 0) {
+          fighter.infiniteSpTicks -= 1;
+        }
       }
       fighter.lowSpWarning = isLowSpWarning(fighter.sp, maxSp, lowSpWarningRatio);
     }
@@ -489,7 +1055,10 @@ export class SimulationWorld {
       tick: this.tick,
       tickRate: this.tickRate,
       mapId: this.config.map.id,
+      rngState: this.rngState,
+      teamKills: { red: this.teamKills.red, blue: this.teamKills.blue },
       fighters: this.getFighters(),
+      events: this.tickEvents.map(cloneEvent),
     };
   }
 

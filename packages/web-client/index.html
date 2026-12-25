@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>《忍影亂鬥》Shinobi Clash — S1.1-U2 原地集氣與破氣硬直</title>
+  <title>《忍影亂鬥》Shinobi Clash — S1.1-U3 衝撞、魂飛魄散與互撞彈回</title>
   <style>
     * { box-sizing: border-box; }
     html, body {
@@ -218,6 +218,11 @@
       box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.6), 0 0 24px rgba(153, 27, 27, 0.65);
     }
 
+    .combat-dock.vanished {
+      border-color: #a855f7;
+      box-shadow: 0 0 0 1px rgba(168, 85, 247, 0.45), 0 0 20px rgba(88, 28, 135, 0.5);
+    }
+
     .hud-gauges {
       display: flex;
       align-items: center;
@@ -371,6 +376,18 @@
       border-color: #f87171;
     }
 
+    .hud-status.vanished {
+      background: #4c1d95;
+      color: #ede9fe;
+      border-color: #a78bfa;
+    }
+
+    .hud-status.bounce {
+      background: #713f12;
+      color: #fef08a;
+      border-color: #facc15;
+    }
+
     .hotbar {
       display: flex;
       align-items: center;
@@ -493,7 +510,7 @@
       </div>
 
       <div class="match-right">
-        <span class="stage-pill">M1 / S1.1-U2 集氣與破氣</span>
+        <span class="stage-pill">M1 / S1.1-U3 衝撞與互撞</span>
         <button id="summary-toggle" class="info-btn" type="button" aria-expanded="false">
           設定摘要
         </button>

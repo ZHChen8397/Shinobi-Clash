@@ -30,6 +30,15 @@ export interface BalanceConfig {
     breakStaggerTicks: number;
     breakExtraSpPenalty: number;
   };
+  dashCollision: {
+    damage: number;
+    vanishRespawnTicks: number;
+    clashWindowTicks: number;
+    clashBounceTiles: number;
+    clashBounceDurationTicks: number;
+    respawnMinEnemyDistTiles: number;
+    respawnInvulnerableTicks: number;
+  };
   stepCancel: {
     windowTicks: number;
     slideDurationTicks: number;

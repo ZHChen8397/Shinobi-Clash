@@ -4,6 +4,8 @@ export * from './config/validateConfig.js';
 export * from './config/loadConfig.js';
 export * from './input/InputMapper.js';
 export * from './sim/gridCollision.js';
+export * from './sim/prng.js';
+export * from './sim/dashCollision.js';
 export * from './sim/resources.js';
 export * from './sim/hash.js';
 export * from './sim/SimulationWorld.js';

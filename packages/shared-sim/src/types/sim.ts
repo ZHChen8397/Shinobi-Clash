@@ -1,6 +1,8 @@
 import type { Direction4, TeamId, TileCoord } from './config.js';
 
 export type ChargePhase = 'none' | 'startup' | 'charging';
+export type MoveKind = 'none' | 'dash' | 'bounce';
+export type RespawnReason = 'none' | 'scatter' | 'kill';
 
 export interface FighterInput {
   /** Committed 4-way grid target tile emitted on drag release; ignored while already moving. */
@@ -29,6 +31,8 @@ export interface FighterState {
   lowSpWarning: boolean;
   infiniteSpTicks: number;
   isMoving: boolean;
+  moveKind: MoveKind;
+  moveStartTick: number;
   moveDir: Direction4 | null;
   moveStartX: number | null;
   moveStartY: number | null;
@@ -42,6 +46,11 @@ export interface FighterState {
   chargePhase: ChargePhase;
   chargeHoldTicks: number;
   staggerTicks: number;
+  invulnerableTicks: number;
+  respawnTicks: number;
+  respawnReason: RespawnReason;
+  kills: number;
+  deaths: number;
 }
 
 export interface ApplyHitParams {
@@ -52,6 +61,10 @@ export interface ApplyHitParams {
   canBreakCharge?: boolean;
   /** Whether dealing actual HP damage to an enemy grants Soul to `sourceId` (default: true). */
   grantSoulToAttacker?: boolean;
+  /** Whether a non-lethal hit triggers 魂飛魄散 vanish + deterministic random respawn (default: false; true for dash collision). */
+  vanishOnNonLethalHit?: boolean;
+  /** Ignore target's invulnerableTicks (default: false). */
+  ignoreInvulnerability?: boolean;
 }
 
 export interface ApplyHitResult {
@@ -62,9 +75,63 @@ export interface ApplyHitResult {
   chargeBroken: boolean;
   extraSpPenalty: number;
   staggerTicksApplied: number;
+  killed: boolean;
+  vanished: boolean;
+  respawnTicksApplied: number;
   remainingHp: number;
   remainingSp: number;
 }
+
+export interface DashHitEvent {
+  type: 'dash_hit';
+  tick: number;
+  attackerId: string;
+  targetId: string;
+  damageDealt: number;
+  soulGained: number;
+  chargeBroken: boolean;
+  extraSpPenalty: number;
+  remainingHp: number;
+  killed: boolean;
+  respawnTicks: number;
+  x: number;
+  y: number;
+}
+
+export interface DashClashEvent {
+  type: 'dash_clash';
+  tick: number;
+  fighterAId: string;
+  fighterBId: string;
+  contactX: number;
+  contactY: number;
+  bounceTargetA: TileCoord;
+  bounceTargetB: TileCoord;
+}
+
+export interface FighterKillEvent {
+  type: 'fighter_kill';
+  tick: number;
+  killerId: string | null;
+  killerTeam: TeamId | null;
+  victimId: string;
+  victimTeam: TeamId;
+  teamKills: Record<TeamId, number>;
+}
+
+export interface FighterRespawnEvent {
+  type: 'fighter_respawn';
+  tick: number;
+  fighterId: string;
+  reason: 'scatter' | 'kill';
+  tile: TileCoord;
+}
+
+export type WorldEvent =
+  | DashHitEvent
+  | DashClashEvent
+  | FighterKillEvent
+  | FighterRespawnEvent;
 
 export interface SpawnFighterParams {
   id: string;
@@ -77,13 +144,22 @@ export interface SpawnFighterParams {
   sp?: number;
   soul?: number;
   infiniteSpTicks?: number;
+  invulnerableTicks?: number;
+}
+
+export interface SimulationWorldOptions {
+  /** Deterministic uint32 seed for random respawn & procedural rolls. */
+  rngSeed?: number;
 }
 
 export interface WorldSnapshot {
   tick: number;
   tickRate: number;
   mapId: string;
+  rngState: number;
+  teamKills: Record<TeamId, number>;
   fighters: FighterState[];
+  events: WorldEvent[];
 }
 
 export const IDLE_FIGHTER_INPUT: Readonly<FighterInput> = Object.freeze({

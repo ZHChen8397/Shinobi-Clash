@@ -63,6 +63,18 @@ export function validateBalanceConfig(balance: BalanceConfig): string[] {
   ) {
     errors.push('charge.spRegenPerSec 必須大於 0，breakExtraSpPenalty 不可為負數');
   }
+  if (
+    balance.dashCollision.damage <= 0 ||
+    !isPositiveInt(balance.dashCollision.vanishRespawnTicks) ||
+    !isNonNegativeInt(balance.dashCollision.clashWindowTicks) ||
+    balance.dashCollision.clashWindowTicks > 6 ||
+    !isPositiveInt(balance.dashCollision.clashBounceTiles) ||
+    !isPositiveInt(balance.dashCollision.clashBounceDurationTicks) ||
+    balance.dashCollision.respawnMinEnemyDistTiles < 0 ||
+    !isNonNegativeInt(balance.dashCollision.respawnInvulnerableTicks)
+  ) {
+    errors.push('dashCollision 參數不合法（傷害、重生/彈回 Tick 須為正數，互撞視窗須為 0~6 整數 Tick）');
+  }
   if (!isPositiveInt(balance.stepCancel.windowTicks) || !isPositiveInt(balance.stepCancel.slideDurationTicks)) {
     errors.push('stepCancel.windowTicks 與 slideDurationTicks 必須為正整數 Tick');
   }

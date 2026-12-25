@@ -200,8 +200,29 @@ export class DebugOverlayRenderer {
       }
     }
 
+    // 1b. Other fighters' collision hitboxes & occupied tiles
+    for (const other of snapshot.otherFighters) {
+      if (other.respawnTicks > 0) continue;
+      const ox = other.logicX * tile;
+      const oy = other.logicY * tile;
+      const orPx = other.radius * tile;
+      const boxColor = other.invulnerableTicks > 0 ? 0x67e8f9 : 0x60a5fa;
+      this.underGraphics.lineStyle(1.5, boxColor, 0.7);
+      this.underGraphics.strokeRect(
+        other.occupiedTile.x * tile + 1,
+        other.occupiedTile.y * tile + 1,
+        tile - 2,
+        tile - 2,
+      );
+      this.overGraphics.lineStyle(2, boxColor, 0.95);
+      this.overGraphics.strokeCircle(ox, oy, orPx);
+      this.overGraphics.lineStyle(1.5, boxColor, 0.9);
+      this.overGraphics.lineBetween(ox - 4, oy, ox + 4, oy);
+      this.overGraphics.lineBetween(ox, oy - 4, ox, oy + 4);
+    }
+
     const { actor, input } = snapshot;
-    if (!actor) {
+    if (!actor || actor.respawnTicks > 0) {
       for (const dir of DIRECTIONS) {
         this.quadrantLabels[dir].setVisible(false);
       }

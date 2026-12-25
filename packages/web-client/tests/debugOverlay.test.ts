@@ -273,4 +273,41 @@ describe('[S0.2-U4] web-client — F3 Debug 判定框與即時遙測', () => {
     expect(formatCompactHudLine(staggeredSnap, false)).toContain('[破氣:14T]');
     expect(formatDebugTelemetryLines(staggeredSnap)[4]).toContain('STAGGER LOCKED');
   });
+
+  it('衝撞退場與敵方判定框遙測：應於 F3 快照包含敵方判定框、魂飛魄散倒數與擊殺比分', () => {
+    const config = loadDefaultGameConfig();
+    const world = new SimulationWorld(config);
+    world.spawnFighter({ id: 'player_1', team: 'red', tile: { x: 6, y: 7 }, facing: 'E', sp: 100 });
+    world.spawnFighter({ id: 'dummy_blue', team: 'blue', tile: { x: 8, y: 7 }, facing: 'W', hp: 100 });
+
+    world.step({
+      player_1: { moveCommand: { x: 10, y: 7 }, holdInDeadzone: false, facingOverride: null },
+    });
+
+    const snap = buildDebugOverlaySnapshot({
+      config,
+      fighter: world.getFighter('dummy_blue'),
+      otherFighters: [world.getFighter('player_1')!],
+      teamKills: world.getTeamKills(),
+      alpha: 0,
+      simHz: 30,
+      renderFps: 60,
+      tick: world.getTick(),
+      ticksExecuted: 1,
+      droppedMs: 0,
+      stateHash: world.getStateHash(),
+      pointer: null,
+      dragArmed: false,
+      dragStartRadiusTiles: config.balance.fighter.dragStartRadiusTiles,
+      dragDeadzoneTiles: config.balance.fighter.dragDeadzoneTiles,
+      dragPreview: null,
+    });
+
+    expect(snap.actor?.respawnReason).toBe('scatter');
+    expect(snap.actor?.respawnTicks).toBe(config.balance.dashCollision.vanishRespawnTicks);
+    expect(snap.otherFighters).toHaveLength(1);
+    expect(snap.otherFighters[0]?.id).toBe('player_1');
+    expect(formatCompactHudLine(snap, false)).toContain('[魂飛魄散:');
+    expect(formatDebugTelemetryLines(snap)[4]).toContain('RESPAWNING');
+  });
 });

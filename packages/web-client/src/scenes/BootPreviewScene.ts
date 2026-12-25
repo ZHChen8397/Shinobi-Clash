@@ -1,15 +1,22 @@
 import Phaser from 'phaser';
 import {
   FixedStepLoop,
+  IDLE_FIGHTER_INPUT,
   InputMapper,
   MOUSE_BUTTON_LEFT,
   RateMonitor,
   SimulationWorld,
   computeMoveSpBudget,
+  directionToStep,
+  oppositeDirection,
+  traceCardinalGridPath,
   type Direction4,
+  type FighterInput,
   type FighterState,
   type GameConfigBundle,
   type MovePreviewBudget,
+  type TileCoord,
+  type WorldEvent,
 } from '@shinobi-clash/shared-sim';
 import {
   DebugOverlayController,
@@ -21,6 +28,48 @@ import { DebugOverlayRenderer } from '../debug/DebugOverlayRenderer.js';
 import { ResourceHud } from '../ui/ResourceHud.js';
 
 const LOCAL_PLAYER_ID = 'player_1';
+const DUMMY_BLUE_ID = 'dummy_blue';
+const DUMMY_INITIAL_TILE: TileCoord = { x: 2, y: 3 };
+const CENTER_LANE_RED_TILE: TileCoord = { x: 7, y: 7 };
+const CENTER_LANE_BLUE_TILE: TileCoord = { x: 11, y: 7 };
+
+const BLUE_ATTACK_TELEGRAPH_TICKS = 18; // 0.6s clear telegraph before Blue launches an active dash
+const BLUE_ATTACK_INTERVAL_TICKS = 75; // 2.5s cadence in auto-attack mode
+
+type DummySparringMode = 'idle' | 'clash_0t' | 'late_2t' | 'blue_attack';
+
+interface ActiveBlueTelegraph {
+  startTick: number;
+  fireTick: number;
+  direction: Direction4;
+  target: TileCoord;
+  pathTiles: TileCoord[];
+}
+
+interface VisualRingEffect {
+  xPx: number;
+  yPx: number;
+  startMs: number;
+  durationMs: number;
+  color: number;
+  startRadiusPx: number;
+  endRadiusPx: number;
+  lineWidth: number;
+  kind: 'scatter' | 'clash' | 'respawn';
+}
+
+interface FloatingBannerEffect {
+  textObj: Phaser.GameObjects.Text;
+  originX: number;
+  originY: number;
+  startMs: number;
+  durationMs: number;
+}
+
+interface PendingCounterDash {
+  triggerTick: number;
+  target: TileCoord;
+}
 
 function directionToUnitVector(dir: Direction4): { x: number; y: number } {
   switch (dir) {
@@ -48,6 +97,32 @@ function directionArrowSymbol(dir: Direction4): string {
   }
 }
 
+function sparringModeLabel(mode: DummySparringMode): string {
+  switch (mode) {
+    case 'idle':
+      return '待命';
+    case 'clash_0t':
+      return '0T互撞';
+    case 'late_2t':
+      return '藍慢2T(紅勝)';
+    case 'blue_attack':
+      return '藍主動衝';
+  }
+}
+
+function nextSparringMode(mode: DummySparringMode): DummySparringMode {
+  switch (mode) {
+    case 'idle':
+      return 'clash_0t';
+    case 'clash_0t':
+      return 'late_2t';
+    case 'late_2t':
+      return 'blue_attack';
+    case 'blue_attack':
+      return 'idle';
+  }
+}
+
 export class BootPreviewScene extends Phaser.Scene {
   private readonly gameConfig: GameConfigBundle;
   private world!: SimulationWorld;
@@ -61,15 +136,21 @@ export class BootPreviewScene extends Phaser.Scene {
 
   private previewGraphics!: Phaser.GameObjects.Graphics;
   private actorGraphics!: Phaser.GameObjects.Graphics;
+  private fxGraphics!: Phaser.GameObjects.Graphics;
   private telemetryText!: Phaser.GameObjects.Text;
   private deadzoneLabel!: Phaser.GameObjects.Text;
   private targetDistanceLabel!: Phaser.GameObjects.Text;
-  private hitFeedbackText!: Phaser.GameObjects.Text;
-  private hitFeedbackUntilMs = 0;
-  private hitFeedbackStartMs = 0;
-  private hitFeedbackOriginX = 0;
-  private hitFeedbackOriginY = 0;
-  private hitFlashUntilMs = 0;
+  private dummyTagLabel!: Phaser.GameObjects.Text;
+  private respawnBannerText!: Phaser.GameObjects.Text;
+  private controlsHintText!: Phaser.GameObjects.Text;
+  private hitFlashUntilById = new Map<string, number>();
+  private ringEffects: VisualRingEffect[] = [];
+  private floatingBanners: FloatingBannerEffect[] = [];
+
+  private sparringMode: DummySparringMode = 'idle';
+  private pendingCounterDash: PendingCounterDash | null = null;
+  private blueTelegraph: ActiveBlueTelegraph | null = null;
+  private nextBlueAutoAttackTick = 0;
   private lastAlpha = 0;
   private lastTicksExecuted = 0;
   private lastDroppedMs = 0;
@@ -86,12 +167,18 @@ export class BootPreviewScene extends Phaser.Scene {
 
   create(): void {
     this.world = new SimulationWorld(this.gameConfig);
-    const spawn = this.gameConfig.map.spawns.red[1] ?? { x: 2, y: 7 };
+    const redSpawn = this.gameConfig.map.spawns.red[1] ?? { x: 2, y: 7 };
     this.world.spawnFighter({
       id: LOCAL_PLAYER_ID,
       team: 'red',
-      tile: spawn,
+      tile: redSpawn,
       facing: 'E',
+    });
+    this.world.spawnFighter({
+      id: DUMMY_BLUE_ID,
+      team: 'blue',
+      tile: DUMMY_INITIAL_TILE,
+      facing: 'S',
     });
 
     this.fixedLoop = new FixedStepLoop({
@@ -115,6 +202,7 @@ export class BootPreviewScene extends Phaser.Scene {
 
     this.previewGraphics = this.add.graphics().setDepth(15);
     this.actorGraphics = this.add.graphics().setDepth(20);
+    this.fxGraphics = this.add.graphics().setDepth(24);
 
     this.deadzoneLabel = this.add
       .text(0, 0, '死區：放開取消 / 持續按住集氣', {
@@ -124,7 +212,7 @@ export class BootPreviewScene extends Phaser.Scene {
         padding: { x: 6, y: 2 },
       })
       .setOrigin(0.5, 1)
-      .setDepth(25)
+      .setDepth(26)
       .setVisible(false);
 
     this.targetDistanceLabel = this.add
@@ -136,19 +224,36 @@ export class BootPreviewScene extends Phaser.Scene {
         padding: { x: 6, y: 2 },
       })
       .setOrigin(0.5, 1)
-      .setDepth(25)
+      .setDepth(26)
       .setVisible(false);
 
-    this.hitFeedbackText = this.add
+    this.dummyTagLabel = this.add
       .text(0, 0, '', {
-        fontSize: '13px',
+        fontSize: '11px',
         fontStyle: 'bold',
-        color: '#fecaca',
-        backgroundColor: '#7f1d1df2',
-        padding: { x: 7, y: 3 },
+        color: '#bfdbfe',
+        backgroundColor: '#1e3a8ae6',
+        padding: { x: 5, y: 2 },
       })
       .setOrigin(0.5, 1)
-      .setDepth(30)
+      .setDepth(26)
+      .setVisible(false);
+
+    this.respawnBannerText = this.add
+      .text(
+        (this.gameConfig.map.width * this.gameConfig.map.tileSizePx) / 2,
+        46,
+        '',
+        {
+          fontSize: '12px',
+          fontStyle: 'bold',
+          color: '#e9d5ff',
+          backgroundColor: '#3b0764ee',
+          padding: { x: 10, y: 4 },
+        },
+      )
+      .setOrigin(0.5, 0)
+      .setDepth(34)
       .setVisible(false);
 
     this.telemetryText = this.add
@@ -161,13 +266,11 @@ export class BootPreviewScene extends Phaser.Scene {
       })
       .setDepth(35);
 
-    const spPerTile = this.gameConfig.balance.fighter.moveSpCostPerTile;
-    const chargeCfg = this.gameConfig.balance.charge;
-    this.add
+    this.controlsHintText = this.add
       .text(
         16,
         this.gameConfig.map.height * this.gameConfig.map.tileSizePx - 36,
-        `左鍵拖曳衝刺（${spPerTile} SP/格）| 死區長按集氣（${chargeCfg.startupTicks}T起手 +${chargeCfg.spRegenPerSec}技/s，不回魂）| [H] 模擬受擊測破氣 | [T] 5s無限技 | [F3] Debug | [R] 重置`,
+        '',
         {
           fontSize: '12px',
           color: '#cbd5e1',
@@ -176,28 +279,387 @@ export class BootPreviewScene extends Phaser.Scene {
         },
       )
       .setDepth(35);
+    this.refreshControlsHint();
 
     this.bindInputEvents();
     this.renderFrame(0, 0, 0);
   }
 
+  private refreshControlsHint(): void {
+    const modeName = sparringModeLabel(this.sparringMode);
+    const dmg = this.gameConfig.balance.dashCollision.damage;
+    this.controlsHintText.setText(
+      `左鍵衝撞(-${dmg}HP/+${dmg}魂) | [C] 藍忍:${modeName} | [B] 藍主動衝刺 | [V] 中路對位 | [H] 破氣 | [T] 無限技 | [F3] Debug | [R] 重置`,
+    );
+  }
+
+  private planBlueDashTowardPlayer(
+    dummy: FighterState,
+    player: FighterState,
+  ): ActiveBlueTelegraph | null {
+    if (dummy.respawnTicks > 0 || dummy.staggerTicks > 0 || dummy.isMoving) return null;
+    const budget = computeMoveSpBudget(
+      dummy.sp,
+      dummy.infiniteSpTicks,
+      this.gameConfig.balance.fighter,
+    );
+    if (!budget.canMove) return null;
+
+    const dTile: TileCoord = { x: Math.floor(dummy.x), y: Math.floor(dummy.y) };
+    const pTile: TileCoord = { x: Math.floor(player.x), y: Math.floor(player.y) };
+    const diffX = pTile.x - dTile.x;
+    const diffY = pTile.y - dTile.y;
+    if (diffX === 0 && diffY === 0) return null;
+
+    const primaryDir: Direction4 =
+      Math.abs(diffX) >= Math.abs(diffY)
+        ? diffX > 0
+          ? 'E'
+          : 'W'
+        : diffY > 0
+          ? 'S'
+          : 'N';
+    const primaryDist =
+      primaryDir === 'E' || primaryDir === 'W' ? Math.abs(diffX) : Math.abs(diffY);
+    // Overshoot 1 tile past player when aligned so Blue dashes cleanly through player
+    const desiredSteps = Math.min(
+      Number.isFinite(budget.maxTiles) ? budget.maxTiles : primaryDist + 1,
+      primaryDist + 1,
+    );
+    const ray = traceCardinalGridPath(this.gameConfig.map, dTile, primaryDir, desiredSteps);
+    if (!ray.targetTile) return null;
+
+    const nowTick = this.world.getTick();
+    return {
+      startTick: nowTick,
+      fireTick: nowTick + BLUE_ATTACK_TELEGRAPH_TICKS,
+      direction: primaryDir,
+      target: ray.targetTile,
+      pathTiles: ray.pathTiles,
+    };
+  }
+
+  private computeMatchedCounterTarget(
+    player: FighterState,
+    playerMoveCmd: TileCoord,
+    dummy: FighterState,
+  ): TileCoord | null {
+    const pTileX = Math.floor(player.x);
+    const pTileY = Math.floor(player.y);
+    const dTileX = Math.floor(dummy.x);
+    const dTileY = Math.floor(dummy.y);
+    const diffX = playerMoveCmd.x - pTileX;
+    const diffY = playerMoveCmd.y - pTileY;
+    if (diffX === 0 && diffY === 0) return null;
+
+    const playerDir: Direction4 =
+      Math.abs(diffX) >= Math.abs(diffY)
+        ? diffX > 0
+          ? 'E'
+          : 'W'
+        : diffY > 0
+          ? 'S'
+          : 'N';
+
+    if ((playerDir === 'E' || playerDir === 'W') && pTileY !== dTileY) return null;
+    if ((playerDir === 'N' || playerDir === 'S') && pTileX !== dTileX) return null;
+
+    const distToDummy =
+      playerDir === 'E'
+        ? dTileX - pTileX
+        : playerDir === 'W'
+          ? pTileX - dTileX
+          : playerDir === 'S'
+            ? dTileY - pTileY
+            : pTileY - dTileY;
+    if (distToDummy <= 0) return null;
+
+    // Verify clear cardinal corridor without cover blocking between them
+    const corridorRay = traceCardinalGridPath(
+      this.gameConfig.map,
+      { x: pTileX, y: pTileY },
+      playerDir,
+      distToDummy,
+    );
+    if (corridorRay.blocked || corridorRay.pathTiles.length < distToDummy) return null;
+
+    // Match player's actual dash step length so 0T head-on clashes happen symmetrically at the midpoint
+    const playerBudget = computeMoveSpBudget(
+      player.sp,
+      player.infiniteSpTicks,
+      this.gameConfig.balance.fighter,
+    );
+    const requestedSteps =
+      playerDir === 'E' || playerDir === 'W' ? Math.abs(diffX) : Math.abs(diffY);
+    const playerEffectiveSteps = Math.min(
+      requestedSteps,
+      Number.isFinite(playerBudget.maxTiles) ? playerBudget.maxTiles : requestedSteps,
+    );
+    const playerRay = traceCardinalGridPath(
+      this.gameConfig.map,
+      { x: pTileX, y: pTileY },
+      playerDir,
+      playerEffectiveSteps,
+    );
+    const matchedSteps = Math.max(distToDummy, playerRay.pathTiles.length);
+    const counterDir = oppositeDirection(playerDir);
+    const stepVec = directionToStep(counterDir);
+
+    return {
+      x: dTileX + stepVec.dx * matchedSteps,
+      y: dTileY + stepVec.dy * matchedSteps,
+    };
+  }
+
+  private computeDummyInput(
+    player: FighterState,
+    playerInput: FighterInput,
+    dummy: FighterState | undefined,
+  ): FighterInput {
+    if (!dummy || dummy.respawnTicks > 0 || dummy.staggerTicks > 0 || dummy.isMoving) {
+      if (!dummy || dummy.respawnTicks > 0 || dummy.staggerTicks > 0) {
+        this.blueTelegraph = null;
+      }
+      return IDLE_FIGHTER_INPUT;
+    }
+
+    const currentTick = this.world.getTick();
+
+    // Active telegraphed Blue dash (triggered by [B] or blue_attack mode)
+    if (this.blueTelegraph) {
+      if (currentTick >= this.blueTelegraph.fireTick) {
+        const target = this.blueTelegraph.target;
+        this.blueTelegraph = null;
+        this.nextBlueAutoAttackTick = currentTick + BLUE_ATTACK_INTERVAL_TICKS;
+        return {
+          moveCommand: target,
+          holdInDeadzone: false,
+          facingOverride: null,
+        };
+      }
+      return {
+        moveCommand: null,
+        holdInDeadzone: false,
+        facingOverride: this.blueTelegraph.direction,
+      };
+    }
+
+    // Auto-start telegraphed Blue dash in 'blue_attack' mode when ready
+    if (
+      this.sparringMode === 'blue_attack' &&
+      player.respawnTicks === 0 &&
+      currentTick >= this.nextBlueAutoAttackTick &&
+      dummy.sp >= 32
+    ) {
+      const planned = this.planBlueDashTowardPlayer(dummy, player);
+      if (planned) {
+        this.blueTelegraph = planned;
+        return {
+          moveCommand: null,
+          holdInDeadzone: false,
+          facingOverride: planned.direction,
+        };
+      }
+    }
+
+    // Execute scheduled 2-tick late counter-dash if due
+    if (this.pendingCounterDash && currentTick >= this.pendingCounterDash.triggerTick) {
+      const target = this.pendingCounterDash.target;
+      this.pendingCounterDash = null;
+      return {
+        moveCommand: target,
+        holdInDeadzone: false,
+        facingOverride: null,
+      };
+    }
+
+    // Check if player just launched a dash toward dummy on this tick (clash_0t / late_2t)
+    if (
+      (this.sparringMode === 'clash_0t' || this.sparringMode === 'late_2t') &&
+      player.respawnTicks === 0 &&
+      player.staggerTicks === 0 &&
+      !player.isMoving &&
+      playerInput.moveCommand !== null
+    ) {
+      const counterTarget = this.computeMatchedCounterTarget(
+        player,
+        playerInput.moveCommand,
+        dummy,
+      );
+      if (counterTarget !== null) {
+        if (this.sparringMode === 'clash_0t') {
+          return {
+            moveCommand: counterTarget,
+            holdInDeadzone: false,
+            facingOverride: null,
+          };
+        }
+        if (this.sparringMode === 'late_2t') {
+          this.pendingCounterDash = {
+            triggerTick: currentTick + this.gameConfig.balance.dashCollision.clashWindowTicks + 1,
+            target: counterTarget,
+          };
+        }
+      }
+    }
+
+    // Face toward player when stationary; recharge SP in deadzone if running low
+    const dx = player.x - dummy.x;
+    const dy = player.y - dummy.y;
+    const faceDir: Direction4 =
+      Math.abs(dx) >= Math.abs(dy) ? (dx >= 0 ? 'E' : 'W') : dy >= 0 ? 'S' : 'N';
+    const shouldCharge = dummy.sp < 48;
+
+    return {
+      moveCommand: null,
+      holdInDeadzone: shouldCharge,
+      facingOverride: faceDir,
+    };
+  }
+
+  private spawnFloatingBanner(
+    worldX: number,
+    worldY: number,
+    label: string,
+    color: string,
+    bgColor: string,
+    durationMs = 850,
+  ): void {
+    const tile = this.gameConfig.map.tileSizePx;
+    const originX = worldX * tile;
+    const originY = worldY * tile - 22;
+    const textObj = this.add
+      .text(originX, originY, label, {
+        fontSize: '13px',
+        fontStyle: 'bold',
+        color,
+        backgroundColor: bgColor,
+        padding: { x: 7, y: 3 },
+      })
+      .setOrigin(0.5, 1)
+      .setDepth(31);
+
+    this.floatingBanners.push({
+      textObj,
+      originX,
+      originY,
+      startMs: this.lastTimeMs,
+      durationMs,
+    });
+  }
+
+  private handleWorldEvents(events: readonly WorldEvent[]): void {
+    const tile = this.gameConfig.map.tileSizePx;
+    const now = this.lastTimeMs;
+
+    for (const ev of events) {
+      if (ev.type === 'dash_hit') {
+        this.hitFlashUntilById.set(ev.targetId, now + 220);
+        this.ringEffects.push({
+          xPx: ev.x * tile,
+          yPx: ev.y * tile,
+          startMs: now,
+          durationMs: 480,
+          color: ev.killed ? 0xef4444 : 0xc084fc,
+          startRadiusPx: 10,
+          endRadiusPx: ev.killed ? 56 : 44,
+          lineWidth: ev.killed ? 4 : 3,
+          kind: 'scatter',
+        });
+
+        const soulTag = ev.soulGained > 0 ? ` +${Math.round(ev.soulGained)}魂` : '';
+        const label = ev.killed
+          ? `擊殺！-${Math.round(ev.damageDealt)} HP${soulTag}`
+          : ev.chargeBroken
+            ? `破氣衝撞！-${Math.round(ev.damageDealt)} HP / -${Math.round(ev.extraSpPenalty)} SP`
+            : `魂飛魄散！-${Math.round(ev.damageDealt)} HP${soulTag}`;
+        this.spawnFloatingBanner(
+          ev.x,
+          ev.y,
+          label,
+          ev.killed ? '#fef08a' : '#f5d0fe',
+          ev.killed ? '#991b1bf2' : '#581c87ee',
+          ev.killed ? 1100 : 880,
+        );
+      } else if (ev.type === 'dash_clash') {
+        this.hitFlashUntilById.set(ev.fighterAId, now + 180);
+        this.hitFlashUntilById.set(ev.fighterBId, now + 180);
+        this.ringEffects.push({
+          xPx: ev.contactX * tile,
+          yPx: ev.contactY * tile,
+          startMs: now,
+          durationMs: 420,
+          color: 0xfacc15,
+          startRadiusPx: 6,
+          endRadiusPx: 50,
+          lineWidth: 3.5,
+          kind: 'clash',
+        });
+        this.spawnFloatingBanner(
+          ev.contactX,
+          ev.contactY,
+          '正面互撞！雙方彈回 1 格',
+          '#fef9c3',
+          '#854d0ef2',
+          950,
+        );
+      } else if (ev.type === 'fighter_respawn') {
+        const rx = ev.tile.x + 0.5;
+        const ry = ev.tile.y + 0.5;
+        this.ringEffects.push({
+          xPx: rx * tile,
+          yPx: ry * tile,
+          startMs: now,
+          durationMs: 460,
+          color: ev.reason === 'kill' ? 0x34d399 : 0x38bdf8,
+          startRadiusPx: 42,
+          endRadiusPx: 14,
+          lineWidth: 3,
+          kind: 'respawn',
+        });
+        const label = ev.reason === 'kill' ? '復活重生！' : '隨機重生！';
+        this.spawnFloatingBanner(
+          rx,
+          ry,
+          label,
+          '#e0f2fe',
+          '#0369a1e8',
+          720,
+        );
+      }
+    }
+  }
+
   update(time: number, delta: number): void {
+    this.lastTimeMs = time;
+
     const stepResult = this.fixedLoop.advance(delta, () => {
       const player = this.world.getFighter(LOCAL_PLAYER_ID);
       if (!player) return;
-      if (player.staggerTicks > 0 && this.inputMapper.isDragArmed()) {
+      const dummy = this.world.getFighter(DUMMY_BLUE_ID);
+
+      const playerLocked =
+        player.isMoving || player.staggerTicks > 0 || player.respawnTicks > 0;
+      if ((player.staggerTicks > 0 || player.respawnTicks > 0) && this.inputMapper.isDragArmed()) {
         this.inputMapper.resetInput();
       }
-      const input = this.inputMapper.sampleInput(
+      const playerInput = this.inputMapper.sampleInput(
         player.x,
         player.y,
         player.facing,
-        player.isMoving || player.staggerTicks > 0,
+        playerLocked,
       );
-      this.world.step({ [LOCAL_PLAYER_ID]: input });
+      const dummyInput = this.computeDummyInput(player, playerInput, dummy);
+
+      const snapshot = this.world.step({
+        [LOCAL_PLAYER_ID]: playerInput,
+        [DUMMY_BLUE_ID]: dummyInput,
+      });
+      if (snapshot.events.length > 0) {
+        this.handleWorldEvents(snapshot.events);
+      }
     });
 
-    this.lastTimeMs = time;
     this.lastAlpha = stepResult.alpha;
     this.lastTicksExecuted = stepResult.ticksExecuted;
     this.lastDroppedMs = stepResult.droppedMs;
@@ -233,7 +695,7 @@ export class BootPreviewScene extends Phaser.Scene {
 
   private bindInputEvents(): void {
     const tile = this.gameConfig.map.tileSizePx;
-    const spawn = this.gameConfig.map.spawns.red[1] ?? { x: 2, y: 7 };
+    const redSpawn = this.gameConfig.map.spawns.red[1] ?? { x: 2, y: 7 };
 
     this.input.on('pointermove', (pointer: Phaser.Input.Pointer) => {
       this.inputMapper.setPointerWorldPosition(pointer.x / tile, pointer.y / tile);
@@ -247,7 +709,7 @@ export class BootPreviewScene extends Phaser.Scene {
         pointer.button,
         player.x,
         player.y,
-        !player.isMoving && player.staggerTicks === 0,
+        !player.isMoving && player.staggerTicks === 0 && player.respawnTicks === 0,
       );
     });
 
@@ -297,45 +759,121 @@ export class BootPreviewScene extends Phaser.Scene {
       }
       if (!event.repeat && event.code === 'KeyR') {
         this.inputMapper.resetInput();
-        this.world.resetFighterPosition(LOCAL_PLAYER_ID, spawn.x, spawn.y, 'E', true);
-        this.hitFeedbackUntilMs = 0;
-        this.hitFlashUntilMs = 0;
+        this.pendingCounterDash = null;
+        this.blueTelegraph = null;
+        this.nextBlueAutoAttackTick = 0;
+        this.world.resetFighterPosition(LOCAL_PLAYER_ID, redSpawn.x, redSpawn.y, 'E', true);
+        this.world.resetFighterPosition(
+          DUMMY_BLUE_ID,
+          DUMMY_INITIAL_TILE.x,
+          DUMMY_INITIAL_TILE.y,
+          'S',
+          true,
+        );
+        this.world.resetMatchScores(true);
+        this.hitFlashUntilById.clear();
+        return;
+      }
+      if (!event.repeat && event.code === 'KeyC') {
+        this.sparringMode = nextSparringMode(this.sparringMode);
+        this.pendingCounterDash = null;
+        this.blueTelegraph = null;
+        this.nextBlueAutoAttackTick = this.world.getTick() + 15;
+        this.refreshControlsHint();
+        const dummy = this.world.getFighter(DUMMY_BLUE_ID);
+        if (dummy && dummy.respawnTicks === 0) {
+          this.spawnFloatingBanner(
+            dummy.x,
+            dummy.y,
+            `藍忍模式：${sparringModeLabel(this.sparringMode)}`,
+            '#bfdbfe',
+            '#1e3a8af0',
+            850,
+          );
+        }
+        return;
+      }
+      if (!event.repeat && event.code === 'KeyB') {
+        // Trigger an immediate telegraphed Blue active dash toward player (test Blue winning / player getting hit)
+        const player = this.world.getFighter(LOCAL_PLAYER_ID);
+        const dummy = this.world.getFighter(DUMMY_BLUE_ID);
+        if (player && dummy && player.respawnTicks === 0 && dummy.respawnTicks === 0) {
+          this.world.restoreFighterSp(DUMMY_BLUE_ID);
+          const refreshedDummy = this.world.getFighter(DUMMY_BLUE_ID)!;
+          const planned = this.planBlueDashTowardPlayer(refreshedDummy, player);
+          if (planned) {
+            this.blueTelegraph = planned;
+            this.spawnFloatingBanner(
+              refreshedDummy.x,
+              refreshedDummy.y,
+              '藍忍蓄勢衝刺！(0.6s)',
+              '#fef08a',
+              '#7c2d12f2',
+              600,
+            );
+          }
+        }
+        return;
+      }
+      if (!event.repeat && event.code === 'KeyV') {
+        // Quick center-lane face-off setup (7,7) vs (11,7) for clash & collision testing
+        this.inputMapper.resetInput();
+        this.pendingCounterDash = null;
+        this.blueTelegraph = null;
+        this.world.resetFighterPosition(
+          LOCAL_PLAYER_ID,
+          CENTER_LANE_RED_TILE.x,
+          CENTER_LANE_RED_TILE.y,
+          'E',
+          false,
+        );
+        this.world.resetFighterPosition(
+          DUMMY_BLUE_ID,
+          CENTER_LANE_BLUE_TILE.x,
+          CENTER_LANE_BLUE_TILE.y,
+          'W',
+          false,
+        );
+        // Refill SP while preserving HP, Soul, and scoreboard kills
+        this.world.restoreFighterSp(LOCAL_PLAYER_ID);
+        this.world.restoreFighterSp(DUMMY_BLUE_ID);
+        this.spawnFloatingBanner(9.5, 6.6, '中路對位完成！', '#fef08a', '#1e293bf0', 750);
         return;
       }
       if (!event.repeat && event.code === 'KeyT') {
-        // S1.1-U1 sandbox test key: grant 5 seconds (150 ticks) of infinite SP (神水 preview)
         this.world.grantInfiniteSp(LOCAL_PLAYER_ID, this.gameConfig.balance.tickRate * 5);
         return;
       }
       if (!event.repeat && event.code === 'KeyH') {
-        // S1.1-U2 sandbox test key: simulate incoming hit (15 dmg) to test 破氣硬直 during charging
+        // S1.1-U2 sandbox test key: simulate incoming hit (15 dmg) to test 破氣硬直 / lethal respawn
         const before = this.world.getFighter(LOCAL_PLAYER_ID);
-        if (!before) return;
+        if (!before || before.respawnTicks > 0) return;
         const wasStartup = before.chargePhase === 'startup';
         const hit = this.world.applyHit({
           targetId: LOCAL_PLAYER_ID,
           damage: 15,
-          sourceId: 'sandbox_dummy',
+          sourceId: DUMMY_BLUE_ID,
         });
         if (hit.applied) {
-          if (hit.chargeBroken) {
+          if (hit.chargeBroken || hit.killed) {
             this.inputMapper.resetInput();
           }
-          const now = this.lastTimeMs;
-          this.hitFeedbackStartMs = now;
-          this.hitFeedbackUntilMs = now + (hit.chargeBroken ? 850 : 600);
-          this.hitFlashUntilMs = now + (hit.chargeBroken ? 260 : 140);
-          this.hitFeedbackOriginX = before.x * tile;
-          this.hitFeedbackOriginY = before.y * tile - before.radius * tile - 14;
-          const label = hit.chargeBroken
-            ? `破氣！-${Math.round(hit.damageDealt)} HP / -${Math.round(hit.extraSpPenalty)} SP（硬直 ${hit.staggerTicksApplied}T）`
-            : wasStartup
-              ? `-${Math.round(hit.damageDealt)} HP（起手中斷）`
-              : `-${Math.round(hit.damageDealt)} HP`;
-          this.hitFeedbackText
-            .setText(label)
-            .setColor(hit.chargeBroken ? '#fef08a' : '#fecaca')
-            .setBackgroundColor(hit.chargeBroken ? '#991b1bf5' : '#7f1d1de6');
+          this.hitFlashUntilById.set(LOCAL_PLAYER_ID, this.lastTimeMs + (hit.chargeBroken ? 260 : 140));
+          const label = hit.killed
+            ? `陣亡！-${Math.round(hit.damageDealt)} HP`
+            : hit.chargeBroken
+              ? `破氣！-${Math.round(hit.damageDealt)} HP / -${Math.round(hit.extraSpPenalty)} SP（硬直 ${hit.staggerTicksApplied}T）`
+              : wasStartup
+                ? `-${Math.round(hit.damageDealt)} HP（起手中斷）`
+                : `-${Math.round(hit.damageDealt)} HP`;
+          this.spawnFloatingBanner(
+            before.x,
+            before.y,
+            label,
+            hit.chargeBroken || hit.killed ? '#fef08a' : '#fecaca',
+            hit.chargeBroken || hit.killed ? '#991b1bf5' : '#7f1d1de6',
+            hit.chargeBroken || hit.killed ? 950 : 650,
+          );
         }
       }
     };
@@ -351,6 +889,10 @@ export class BootPreviewScene extends Phaser.Scene {
 
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
       this.resourceHud.setDragging(false);
+      for (const banner of this.floatingBanners) {
+        banner.textObj.destroy();
+      }
+      this.floatingBanners = [];
       if (this.onWindowPointerMove) {
         window.removeEventListener('pointermove', this.onWindowPointerMove);
       }
@@ -431,9 +973,217 @@ export class BootPreviewScene extends Phaser.Scene {
     }
   }
 
+  private renderFighterTrail(fighter: FighterState, interpX: number, interpY: number, alpha: number): void {
+    const tile = this.gameConfig.map.tileSizePx;
+    const radiusPx = fighter.radius * tile;
+    if (!fighter.isMoving || fighter.moveTargetX === null || fighter.moveTargetY === null) return;
+
+    const isBounce = fighter.moveKind === 'bounce';
+    const targetTileX = Math.floor(fighter.moveTargetX);
+    const targetTileY = Math.floor(fighter.moveTargetY);
+    const txPx = fighter.moveTargetX * tile;
+    const tyPx = fighter.moveTargetY * tile;
+
+    const trailOuterColor = isBounce
+      ? 0xfacc15
+      : fighter.team === 'red'
+        ? 0x38bdf8
+        : 0x60a5fa;
+    const trailCoreColor = isBounce
+      ? 0xfef9c3
+      : fighter.team === 'red'
+        ? 0xf97316
+        : 0x38bdf8;
+
+    this.previewGraphics.fillStyle(trailOuterColor, isBounce ? 0.2 : 0.22);
+    this.previewGraphics.fillRect(targetTileX * tile + 2, targetTileY * tile + 2, tile - 4, tile - 4);
+    this.previewGraphics.lineStyle(2, trailOuterColor, 0.9);
+    this.previewGraphics.strokeRect(targetTileX * tile + 2, targetTileY * tile + 2, tile - 4, tile - 4);
+
+    if (fighter.moveStartX !== null && fighter.moveStartY !== null) {
+      const sxPx = fighter.moveStartX * tile;
+      const syPx = fighter.moveStartY * tile;
+      const fadeRatio =
+        fighter.moveDurationTicks > 0
+          ? Math.max(0.15, 1 - (fighter.moveElapsedTicks - 1 + alpha) / fighter.moveDurationTicks)
+          : 0.5;
+      const tailX = sxPx + (interpX - sxPx) * (1 - fadeRatio);
+      const tailY = syPx + (interpY - syPx) * (1 - fadeRatio);
+      this.previewGraphics.lineStyle(radiusPx * 1.15, trailOuterColor, 0.35 * fadeRatio);
+      this.previewGraphics.lineBetween(tailX, tailY, interpX, interpY);
+      this.previewGraphics.lineStyle(4, trailCoreColor, 0.8 * fadeRatio);
+      this.previewGraphics.lineBetween(tailX, tailY, interpX, interpY);
+    }
+
+    this.previewGraphics.lineStyle(1.5, trailOuterColor, 0.45);
+    this.previewGraphics.lineBetween(interpX, interpY, txPx, tyPx);
+  }
+
+  private renderDummyFighter(dummy: FighterState, alpha: number): void {
+    const tile = this.gameConfig.map.tileSizePx;
+    if (dummy.respawnTicks > 0) {
+      this.dummyTagLabel.setVisible(false);
+      return;
+    }
+
+    const interpX = (dummy.prevX + (dummy.x - dummy.prevX) * alpha) * tile;
+    const interpY = (dummy.prevY + (dummy.y - dummy.prevY) * alpha) * tile;
+    const radiusPx = dummy.radius * tile;
+
+    this.renderFighterTrail(dummy, interpX, interpY, alpha);
+
+    // Draw clear red-amber telegraph lane & countdown arc when Blue is about to launch an active dash
+    if (this.blueTelegraph) {
+      const totalTicks = Math.max(1, this.blueTelegraph.fireTick - this.blueTelegraph.startTick);
+      const elapsedTicks = Math.max(0, this.world.getTick() - this.blueTelegraph.startTick);
+      const progress = Math.min(1, elapsedTicks / totalTicks);
+
+      for (const cell of this.blueTelegraph.pathTiles) {
+        this.previewGraphics.fillStyle(0xf97316, 0.14 + 0.14 * progress);
+        this.previewGraphics.fillRect(cell.x * tile + 3, cell.y * tile + 3, tile - 6, tile - 6);
+        this.previewGraphics.lineStyle(1.5, 0xfb923c, 0.75);
+        this.previewGraphics.strokeRect(cell.x * tile + 3, cell.y * tile + 3, tile - 6, tile - 6);
+      }
+
+      this.actorGraphics.lineStyle(3.5, 0xf97316, 0.95);
+      this.actorGraphics.beginPath();
+      this.actorGraphics.arc(
+        interpX,
+        interpY,
+        radiusPx + 8,
+        -Math.PI / 2,
+        -Math.PI / 2 + Math.PI * 2 * progress,
+        false,
+      );
+      this.actorGraphics.strokePath();
+    }
+
+    // Charging aura or invulnerability shimmer on dummy
+    if (dummy.invulnerableTicks > 0) {
+      const blink = 0.45 + 0.55 * Math.sin(this.lastTimeMs * 0.03);
+      this.actorGraphics.lineStyle(3, 0x67e8f9, blink);
+      this.actorGraphics.strokeCircle(interpX, interpY, radiusPx + 5);
+    } else if (dummy.chargePhase === 'charging') {
+      const pulse = 0.55 + 0.45 * Math.sin(this.lastTimeMs * 0.018);
+      this.actorGraphics.fillStyle(0xf59e0b, 0.16 * pulse);
+      this.actorGraphics.fillCircle(interpX, interpY, radiusPx + 8);
+      this.actorGraphics.lineStyle(2.5, 0xfbbf24, 0.9);
+      this.actorGraphics.strokeCircle(interpX, interpY, radiusPx + 5);
+    } else if (dummy.staggerTicks > 0) {
+      this.actorGraphics.lineStyle(3, 0xf87171, 0.95);
+      this.actorGraphics.strokeCircle(interpX, interpY, radiusPx + 5);
+    }
+
+    const isFlashingHit = this.lastTimeMs < (this.hitFlashUntilById.get(dummy.id) ?? 0);
+    const bodyColor = isFlashingHit
+      ? 0xfef08a
+      : dummy.moveKind === 'bounce'
+        ? 0x93c5fd
+        : dummy.isMoving
+          ? 0x0ea5e9
+          : 0x3b82f6;
+    this.actorGraphics.fillStyle(bodyColor, 0.95);
+    this.actorGraphics.fillCircle(interpX, interpY, radiusPx);
+    this.actorGraphics.lineStyle(2, 0xeff6ff, 1);
+    this.actorGraphics.strokeCircle(interpX, interpY, radiusPx);
+
+    // Facing chevron
+    const dir = directionToUnitVector(dummy.facing);
+    const perpX = -dir.y;
+    const perpY = dir.x;
+    const tipX = interpX + dir.x * (radiusPx + 8);
+    const tipY = interpY + dir.y * (radiusPx + 8);
+    const baseX = interpX + dir.x * (radiusPx * 0.55);
+    const baseY = interpY + dir.y * (radiusPx * 0.55);
+    this.actorGraphics.fillStyle(0xe0f2fe, 1);
+    this.actorGraphics.fillTriangle(
+      tipX,
+      tipY,
+      baseX + perpX * 6,
+      baseY + perpY * 6,
+      baseX - perpX * 6,
+      baseY - perpY * 6,
+    );
+
+    // Compact dual HP + SP bars directly under dummy
+    const barW = 38;
+    const barX = interpX - barW / 2;
+    const hpBarY = interpY + radiusPx + 5;
+    const spBarY = hpBarY + 6;
+    const hpRatio = Math.max(0, Math.min(1, dummy.hp / this.gameConfig.balance.fighter.maxHp));
+    const spRatio = Math.max(0, Math.min(1, dummy.sp / this.gameConfig.balance.fighter.maxSp));
+
+    this.actorGraphics.fillStyle(0x020617, 0.9);
+    this.actorGraphics.fillRect(barX - 1, hpBarY - 1, barW + 2, 11);
+    if (hpRatio > 0) {
+      const hpColor = hpRatio > 0.5 ? 0x22c55e : hpRatio > 0.25 ? 0xf59e0b : 0xef4444;
+      this.actorGraphics.fillStyle(hpColor, 1);
+      this.actorGraphics.fillRect(barX, hpBarY, Math.round(barW * hpRatio), 4);
+    }
+    if (spRatio > 0) {
+      this.actorGraphics.fillStyle(0x38bdf8, 1);
+      this.actorGraphics.fillRect(barX, spBarY, Math.round(barW * spRatio), 3);
+    }
+
+    const invulnTag = dummy.invulnerableTicks > 0 ? ' 無敵' : '';
+    const chargeTag = dummy.chargePhase === 'charging' ? ' 集氣' : '';
+    this.dummyTagLabel
+      .setText(`藍忍[${sparringModeLabel(this.sparringMode)}] ${Math.round(dummy.hp)}HP${chargeTag}${invulnTag}`)
+      .setPosition(interpX, interpY - radiusPx - 6)
+      .setVisible(true);
+  }
+
+  private renderEffects(): void {
+    const now = this.lastTimeMs;
+    this.fxGraphics.clear();
+
+    const activeRings: VisualRingEffect[] = [];
+    for (const fx of this.ringEffects) {
+      const elapsed = now - fx.startMs;
+      if (elapsed >= fx.durationMs) continue;
+      activeRings.push(fx);
+
+      const t = Math.max(0, Math.min(1, elapsed / fx.durationMs));
+      const radius = fx.startRadiusPx + (fx.endRadiusPx - fx.startRadiusPx) * (1 - (1 - t) * (1 - t));
+      const alpha = 1 - t;
+      this.fxGraphics.lineStyle(fx.lineWidth, fx.color, alpha);
+      this.fxGraphics.strokeCircle(fx.xPx, fx.yPx, radius);
+
+      if (fx.kind === 'clash') {
+        // 4 diagonal spark rays on head-on clash
+        const inner = radius * 0.55;
+        const outer = radius * 1.25;
+        const diag = Math.SQRT1_2;
+        this.fxGraphics.lineStyle(2, 0xfef9c3, alpha);
+        this.fxGraphics.lineBetween(fx.xPx - inner * diag, fx.yPx - inner * diag, fx.xPx - outer * diag, fx.yPx - outer * diag);
+        this.fxGraphics.lineBetween(fx.xPx + inner * diag, fx.yPx - inner * diag, fx.xPx + outer * diag, fx.yPx - outer * diag);
+        this.fxGraphics.lineBetween(fx.xPx - inner * diag, fx.yPx + inner * diag, fx.xPx - outer * diag, fx.yPx + outer * diag);
+        this.fxGraphics.lineBetween(fx.xPx + inner * diag, fx.yPx + inner * diag, fx.xPx + outer * diag, fx.yPx + outer * diag);
+      }
+    }
+    this.ringEffects = activeRings;
+
+    const activeBanners: FloatingBannerEffect[] = [];
+    for (const banner of this.floatingBanners) {
+      const elapsed = now - banner.startMs;
+      if (elapsed >= banner.durationMs) {
+        banner.textObj.destroy();
+        continue;
+      }
+      activeBanners.push(banner);
+      const t = Math.max(0, Math.min(1, elapsed / banner.durationMs));
+      banner.textObj
+        .setPosition(banner.originX, banner.originY - t * 28)
+        .setAlpha(1 - t * 0.7);
+    }
+    this.floatingBanners = activeBanners;
+  }
+
   private renderFrame(simHz: number, renderFps: number, alpha: number): void {
     const tile = this.gameConfig.map.tileSizePx;
     const player = this.world.getFighter(LOCAL_PLAYER_ID);
+    const dummy = this.world.getFighter(DUMMY_BLUE_ID);
+    const teamKills = this.world.getTeamKills();
     const pointer = this.inputMapper.getPointerWorldPosition();
     const startRadiusTiles = this.inputMapper.getDragStartRadiusTiles();
     const deadzoneTiles = this.inputMapper.getDragDeadzoneTiles();
@@ -444,8 +1194,15 @@ export class BootPreviewScene extends Phaser.Scene {
     this.deadzoneLabel.setVisible(false);
     this.targetDistanceLabel.setVisible(false);
 
+    // Render enemy sparring dummy first
+    if (dummy) {
+      this.renderDummyFighter(dummy, alpha);
+    } else {
+      this.dummyTagLabel.setVisible(false);
+    }
+
     const dragPreview =
-      player && !player.isMoving && player.staggerTicks === 0
+      player && !player.isMoving && player.staggerTicks === 0 && player.respawnTicks === 0
         ? this.inputMapper.getDragPreview(
             player.x,
             player.y,
@@ -454,44 +1211,15 @@ export class BootPreviewScene extends Phaser.Scene {
           )
         : null;
 
-    if (player) {
+    if (player && player.respawnTicks === 0) {
       const interpX = (player.prevX + (player.x - player.prevX) * alpha) * tile;
       const interpY = (player.prevY + (player.y - player.prevY) * alpha) * tile;
       const radiusPx = player.radius * tile;
       const startRadiusPx = startRadiusTiles * tile;
       const deadzonePx = deadzoneTiles * tile;
 
-      // 1. Committed locked dash trail & target indicator while moving (~133ms cyan/orange speed streak)
-      if (player.isMoving && player.moveTargetX !== null && player.moveTargetY !== null) {
-        const targetTileX = Math.floor(player.moveTargetX);
-        const targetTileY = Math.floor(player.moveTargetY);
-        const txPx = player.moveTargetX * tile;
-        const tyPx = player.moveTargetY * tile;
-
-        this.previewGraphics.fillStyle(0x38bdf8, 0.22);
-        this.previewGraphics.fillRect(targetTileX * tile + 2, targetTileY * tile + 2, tile - 4, tile - 4);
-        this.previewGraphics.lineStyle(2, 0x7dd3fc, 0.9);
-        this.previewGraphics.strokeRect(targetTileX * tile + 2, targetTileY * tile + 2, tile - 4, tile - 4);
-
-        if (player.moveStartX !== null && player.moveStartY !== null) {
-          const sxPx = player.moveStartX * tile;
-          const syPx = player.moveStartY * tile;
-          const fadeRatio =
-            player.moveDurationTicks > 0
-              ? Math.max(0.15, 1 - (player.moveElapsedTicks - 1 + alpha) / player.moveDurationTicks)
-              : 0.5;
-          // Contracting tail from origin toward ninja body (cyan aura + orange speed core)
-          const tailX = sxPx + (interpX - sxPx) * (1 - fadeRatio);
-          const tailY = syPx + (interpY - syPx) * (1 - fadeRatio);
-          this.previewGraphics.lineStyle(radiusPx * 1.15, 0x38bdf8, 0.35 * fadeRatio);
-          this.previewGraphics.lineBetween(tailX, tailY, interpX, interpY);
-          this.previewGraphics.lineStyle(4, 0xf97316, 0.8 * fadeRatio);
-          this.previewGraphics.lineBetween(tailX, tailY, interpX, interpY);
-        }
-
-        this.previewGraphics.lineStyle(1.5, 0x7dd3fc, 0.45);
-        this.previewGraphics.lineBetween(interpX, interpY, txPx, tyPx);
-      }
+      // 1. Committed locked dash or clash bounce trail
+      this.renderFighterTrail(player, interpX, interpY, alpha);
 
       // 2. Live 4-way cardinal grid drag preview (before release)
       if (dragPreview && !dragPreview.inDeadzone && dragPreview.targetTile !== null) {
@@ -575,18 +1303,15 @@ export class BootPreviewScene extends Phaser.Scene {
       }
 
       // 3. Generous drag-start ring (1.0 tile), deadzone ring (0.5 tile), charge aura & stagger lock
-      // (When F3 Debug is ON, DebugOverlayRenderer draws full annotated rings instead)
       const chargeCfg = this.gameConfig.balance.charge;
       if (player.staggerTicks > 0) {
         const staggerRatio = player.staggerTicks / chargeCfg.breakStaggerTicks;
         const flash = 0.55 + 0.45 * Math.sin(this.lastTimeMs * 0.032);
-        // Crimson shockwave ring around body
         this.actorGraphics.fillStyle(0xef4444, 0.2 * flash);
         this.actorGraphics.fillCircle(interpX, interpY, deadzonePx + 6);
         this.actorGraphics.lineStyle(3, 0xf87171, 0.95);
         this.actorGraphics.strokeCircle(interpX, interpY, deadzonePx + 4 + (1 - staggerRatio) * 6);
 
-        // Overhead stagger countdown bar
         const barW = 44;
         const barH = 5;
         const barX = interpX - barW / 2;
@@ -620,7 +1345,6 @@ export class BootPreviewScene extends Phaser.Scene {
         }
 
         if (player.chargePhase === 'charging') {
-          // Active charging aura: pulsing golden-cyan SP recovery energy rings
           const wave = (this.lastTimeMs * 0.004) % 1;
           const pulse = 0.6 + 0.4 * Math.sin(this.lastTimeMs * 0.018);
           this.actorGraphics.fillStyle(0xf59e0b, 0.2 * pulse);
@@ -637,7 +1361,6 @@ export class BootPreviewScene extends Phaser.Scene {
             .setPosition(interpX, interpY - startRadiusPx - 6)
             .setVisible(true);
         } else if (player.chargePhase === 'startup') {
-          // Charge startup progress arc (1..startupTicks)
           const ratio = Math.min(1, player.chargeHoldTicks / chargeCfg.startupTicks);
           if (!debugEnabled) {
             this.actorGraphics.fillStyle(0xf59e0b, 0.18);
@@ -690,7 +1413,11 @@ export class BootPreviewScene extends Phaser.Scene {
       }
 
       // 5. Ninja body
-      if (player.staggerTicks > 0) {
+      if (player.invulnerableTicks > 0) {
+        const blink = 0.45 + 0.55 * Math.sin(this.lastTimeMs * 0.03);
+        this.actorGraphics.lineStyle(3, 0x67e8f9, blink);
+        this.actorGraphics.strokeCircle(interpX, interpY, radiusPx + 5);
+      } else if (player.staggerTicks > 0) {
         this.actorGraphics.lineStyle(3, 0xf87171, 0.95);
         this.actorGraphics.strokeCircle(interpX, interpY, radiusPx + 4);
       } else if (player.chargePhase === 'charging') {
@@ -704,22 +1431,24 @@ export class BootPreviewScene extends Phaser.Scene {
         this.actorGraphics.lineStyle(2.5, 0xef4444, pulse);
         this.actorGraphics.strokeCircle(interpX, interpY, radiusPx + 4);
       }
-      const isFlashingHit = this.lastTimeMs < this.hitFlashUntilMs;
+      const isFlashingHit = this.lastTimeMs < (this.hitFlashUntilById.get(LOCAL_PLAYER_ID) ?? 0);
       const bodyColor = isFlashingHit
         ? 0xfef08a
         : player.staggerTicks > 0
           ? 0x991b1b
-          : player.chargePhase === 'charging'
-            ? 0xf59e0b
-            : player.isMoving
-              ? 0xf97316
-              : 0xef4444;
+          : player.moveKind === 'bounce'
+            ? 0xfde047
+            : player.chargePhase === 'charging'
+              ? 0xf59e0b
+              : player.isMoving
+                ? 0xf97316
+                : 0xef4444;
       this.actorGraphics.fillStyle(bodyColor, 0.95);
       this.actorGraphics.fillCircle(interpX, interpY, radiusPx);
       this.actorGraphics.lineStyle(2, player.staggerTicks > 0 ? 0xfca5a5 : 0xfef2f2, 1);
       this.actorGraphics.strokeCircle(interpX, interpY, radiusPx);
 
-      // 5b. Compact overhead/underfoot SP gauge directly below the ninja
+      // 5b. Compact underfoot SP gauge directly below the ninja
       const miniBarW = 34;
       const miniBarH = 4;
       const miniBarX = interpX - miniBarW / 2;
@@ -759,23 +1488,35 @@ export class BootPreviewScene extends Phaser.Scene {
         baseX - perpX * halfWidth,
         baseY - perpY * halfWidth,
       );
-
-      // 7. Floating hit / charge-break popup feedback
-      if (this.lastTimeMs < this.hitFeedbackUntilMs) {
-        const total = Math.max(1, this.hitFeedbackUntilMs - this.hitFeedbackStartMs);
-        const progress = Math.min(1, Math.max(0, (this.lastTimeMs - this.hitFeedbackStartMs) / total));
-        this.hitFeedbackText
-          .setPosition(this.hitFeedbackOriginX, this.hitFeedbackOriginY - progress * 26)
-          .setAlpha(1 - progress * 0.65)
-          .setVisible(true);
-      } else {
-        this.hitFeedbackText.setVisible(false);
-      }
     }
+
+    // 7. Respawn countdown banner when either fighter is currently vanished / dead
+    const respawnNotices: string[] = [];
+    if (player && player.respawnTicks > 0) {
+      const sec = (player.respawnTicks / this.gameConfig.balance.tickRate).toFixed(1);
+      respawnNotices.push(
+        `紅忍 ${player.respawnReason === 'kill' ? '陣亡復活' : '魂飛魄散隨機重生'}：${sec}s (${player.respawnTicks}T)`,
+      );
+    }
+    if (dummy && dummy.respawnTicks > 0) {
+      const sec = (dummy.respawnTicks / this.gameConfig.balance.tickRate).toFixed(1);
+      respawnNotices.push(
+        `藍忍 ${dummy.respawnReason === 'kill' ? '陣亡復活' : '魂飛魄散隨機重生'}：${sec}s (${dummy.respawnTicks}T)`,
+      );
+    }
+    if (respawnNotices.length > 0) {
+      this.respawnBannerText.setText(respawnNotices.join('  |  ')).setVisible(true);
+    } else {
+      this.respawnBannerText.setVisible(false);
+    }
+
+    this.renderEffects();
 
     const snapshot = buildDebugOverlaySnapshot({
       config: this.gameConfig,
       fighter: player,
+      otherFighters: dummy ? [dummy] : [],
+      teamKills,
       alpha,
       simHz,
       renderFps,
@@ -791,7 +1532,7 @@ export class BootPreviewScene extends Phaser.Scene {
     });
 
     this.debugOverlay.render(debugEnabled, snapshot);
-    this.resourceHud.render(player, this.lastTimeMs, this.inputMapper.isDragArmed());
+    this.resourceHud.render(player, this.lastTimeMs, this.inputMapper.isDragArmed(), teamKills);
     this.telemetryText.setText(
       debugEnabled
         ? formatDebugTelemetryLines(snapshot).join('\n')

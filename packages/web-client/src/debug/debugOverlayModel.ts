@@ -8,7 +8,10 @@ import {
   type FighterState,
   type GameConfigBundle,
   type GridMapView,
+  type MoveKind,
   type PointerPosition,
+  type RespawnReason,
+  type TeamId,
   type TileCoord,
 } from '@shinobi-clash/shared-sim';
 
@@ -84,6 +87,22 @@ export interface QuadrantGeometry {
   labelPositions: Record<Direction4, { x: number; y: number }>;
 }
 
+export interface DebugOtherFighterBox {
+  id: string;
+  team: TeamId;
+  logicX: number;
+  logicY: number;
+  renderX: number;
+  renderY: number;
+  occupiedTile: TileCoord;
+  radius: number;
+  hp: number;
+  maxHp: number;
+  respawnTicks: number;
+  invulnerableTicks: number;
+  moveKind: MoveKind;
+}
+
 export interface DebugActorTelemetry {
   id: string;
   team: FighterState['team'];
@@ -107,6 +126,7 @@ export interface DebugActorTelemetry {
   infiniteSpTicks: number;
   maxSpTiles: number;
   isMoving: boolean;
+  moveKind: MoveKind;
   moveDir: Direction4 | null;
   moveElapsedTicks: number;
   moveDurationTicks: number;
@@ -118,6 +138,11 @@ export interface DebugActorTelemetry {
   chargeStartupTicks: number;
   staggerTicks: number;
   breakStaggerTicks: number;
+  invulnerableTicks: number;
+  respawnTicks: number;
+  respawnReason: RespawnReason;
+  kills: number;
+  deaths: number;
   collisionRadiusTiles: number;
   dragStartRadiusTiles: number;
   dragDeadzoneTiles: number;
@@ -154,12 +179,16 @@ export interface DebugSimTelemetry {
 export interface DebugOverlaySnapshot {
   sim: DebugSimTelemetry;
   actor: DebugActorTelemetry | null;
+  otherFighters: DebugOtherFighterBox[];
+  teamKills: Record<TeamId, number>;
   input: DebugInputTelemetry;
 }
 
 export interface BuildDebugOverlaySnapshotParams {
   config: GameConfigBundle;
   fighter: FighterState | undefined;
+  otherFighters?: readonly FighterState[];
+  teamKills?: Record<TeamId, number>;
   alpha: number;
   simHz: number;
   renderFps: number;
@@ -291,10 +320,31 @@ export function buildDebugOverlaySnapshot(
     dashDurationMs,
   };
 
+  const otherFighters: DebugOtherFighterBox[] = (params.otherFighters ?? []).map((other) => ({
+    id: other.id,
+    team: other.team,
+    logicX: other.x,
+    logicY: other.y,
+    renderX: other.prevX + (other.x - other.prevX) * clampedAlpha,
+    renderY: other.prevY + (other.y - other.prevY) * clampedAlpha,
+    occupiedTile: { x: Math.floor(other.x), y: Math.floor(other.y) },
+    radius: other.radius,
+    hp: other.hp,
+    maxHp: config.balance.fighter.maxHp,
+    respawnTicks: other.respawnTicks,
+    invulnerableTicks: other.invulnerableTicks,
+    moveKind: other.moveKind,
+  }));
+  const teamKills: Record<TeamId, number> = params.teamKills
+    ? { red: params.teamKills.red, blue: params.teamKills.blue }
+    : { red: 0, blue: 0 };
+
   if (!fighter) {
     return {
       sim,
       actor: null,
+      otherFighters,
+      teamKills,
       input: {
         pointerWorld: pointer ? { ...pointer } : null,
         pointerTile: pointer
@@ -338,19 +388,23 @@ export function buildDebugOverlaySnapshot(
   const breakStaggerTicks = config.balance.charge.breakStaggerTicks;
 
   const stateLabel =
-    fighter.staggerTicks > 0
-      ? `破氣硬直(${fighter.staggerTicks}/${breakStaggerTicks}T)`
-      : fighter.isMoving
-        ? `鎖定衝刺(${fighter.moveDir ?? fighter.facing})`
-        : fighter.chargePhase === 'charging'
-          ? `原地集氣中(${fighter.chargeHoldTicks}T)`
-          : fighter.chargePhase === 'startup'
-            ? `聚氣起手(${fighter.chargeHoldTicks}/${chargeStartupTicks}T)`
-            : dragArmed
-              ? fighter.isHoldingDeadzone || inDeadzone
-                ? '死區取消/集氣'
-                : '4 方位瞄準落點'
-              : '靜止待命';
+    fighter.respawnTicks > 0
+      ? `${fighter.respawnReason === 'kill' ? '陣亡重生' : '魂飛魄散'}(${fighter.respawnTicks}T)`
+      : fighter.staggerTicks > 0
+        ? `破氣硬直(${fighter.staggerTicks}/${breakStaggerTicks}T)`
+        : fighter.isMoving
+          ? fighter.moveKind === 'bounce'
+            ? `互撞彈回(${fighter.moveDir ?? fighter.facing})`
+            : `鎖定衝刺(${fighter.moveDir ?? fighter.facing})`
+          : fighter.chargePhase === 'charging'
+            ? `原地集氣中(${fighter.chargeHoldTicks}T)`
+            : fighter.chargePhase === 'startup'
+              ? `聚氣起手(${fighter.chargeHoldTicks}/${chargeStartupTicks}T)`
+              : dragArmed
+                ? fighter.isHoldingDeadzone || inDeadzone
+                  ? '死區取消/集氣'
+                  : '4 方位瞄準落點'
+                : '靜止待命';
 
   const adjacentWalkable: Record<Direction4, boolean> = {
     N: isTileWalkable(config.map, occupiedTile.x, occupiedTile.y - 1),
@@ -397,6 +451,7 @@ export function buildDebugOverlaySnapshot(
       infiniteSpTicks: fighter.infiniteSpTicks,
       maxSpTiles: spBudget.maxTiles,
       isMoving: fighter.isMoving,
+      moveKind: fighter.moveKind,
       moveDir: fighter.moveDir,
       moveElapsedTicks: fighter.moveElapsedTicks,
       moveDurationTicks: fighter.moveDurationTicks,
@@ -414,12 +469,19 @@ export function buildDebugOverlaySnapshot(
       chargeStartupTicks,
       staggerTicks: fighter.staggerTicks,
       breakStaggerTicks,
+      invulnerableTicks: fighter.invulnerableTicks,
+      respawnTicks: fighter.respawnTicks,
+      respawnReason: fighter.respawnReason,
+      kills: fighter.kills,
+      deaths: fighter.deaths,
       collisionRadiusTiles: fighter.radius,
       dragStartRadiusTiles: params.dragStartRadiusTiles,
       dragDeadzoneTiles: params.dragDeadzoneTiles,
       adjacentWalkable,
       quadrants,
     },
+    otherFighters,
+    teamKills,
     input: {
       pointerWorld: pointer ? { ...pointer } : null,
       pointerTile: pointer
@@ -451,13 +513,17 @@ export function formatCompactHudLine(
 ): string {
   const { sim, actor } = snapshot;
   const statusTag =
-    actor && actor.staggerTicks > 0
-      ? ` [破氣:${actor.staggerTicks}T]`
-      : actor && actor.chargePhase === 'charging'
-        ? ' [集氣中]'
-        : actor && actor.chargePhase === 'startup'
-          ? ` [起手:${actor.chargeHoldTicks}/${actor.chargeStartupTicks}T]`
-          : '';
+    actor && actor.respawnTicks > 0
+      ? ` [${actor.respawnReason === 'kill' ? '陣亡' : '魂飛魄散'}:${actor.respawnTicks}T]`
+      : actor && actor.staggerTicks > 0
+        ? ` [破氣:${actor.staggerTicks}T]`
+        : actor && actor.moveKind === 'bounce'
+          ? ' [互撞彈回]'
+          : actor && actor.chargePhase === 'charging'
+            ? ' [集氣中]'
+            : actor && actor.chargePhase === 'startup'
+              ? ` [起手:${actor.chargeHoldTicks}/${actor.chargeStartupTicks}T]`
+              : '';
   const tileStr = actor
     ? `Tile: (${actor.occupiedTile.x}, ${actor.occupiedTile.y}) | Face: ${actor.facing} | HP:${Math.round(actor.hp)} SP:${Math.round(actor.sp)} 魂:${Math.round(actor.soul)}${statusTag}`
     : 'No Actor';
@@ -479,7 +545,8 @@ export function formatDebugTelemetryLines(snapshot: DebugOverlaySnapshot): strin
 
   const spCapLabel = Number.isFinite(actor.maxSpTiles) ? `${actor.maxSpTiles}` : 'INF';
   const spTag = actor.infiniteSpTicks > 0 ? '[INF]' : actor.lowSpWarning ? '[LOW]' : '';
-  const lineActor = `[ACTOR] ${actor.id}(${actor.team}) | HP:${actor.hp.toFixed(0)}/${actor.maxHp} SP:${actor.sp.toFixed(1)}/${actor.maxSp}${spTag}(≤${spCapLabel}格) 魂:${actor.soul.toFixed(0)} | Tile:(${actor.occupiedTile.x},${actor.occupiedTile.y}) Logic:(${actor.logicX.toFixed(2)},${actor.logicY.toFixed(2)}) | Face:${actor.facing} | ${actor.stateLabel}`;
+  const invulnTag = actor.invulnerableTicks > 0 ? ` INVULN:${actor.invulnerableTicks}T` : '';
+  const lineActor = `[ACTOR] ${actor.id}(${actor.team}) | HP:${actor.hp.toFixed(0)}/${actor.maxHp} SP:${actor.sp.toFixed(1)}/${actor.maxSp}${spTag}(≤${spCapLabel}格) 魂:${actor.soul.toFixed(0)} | K/D:${actor.kills}/${actor.deaths}${invulnTag} | Tile:(${actor.occupiedTile.x},${actor.occupiedTile.y}) Logic:(${actor.logicX.toFixed(2)},${actor.logicY.toFixed(2)}) | Face:${actor.facing} | ${actor.stateLabel}`;
 
   const adj = actor.adjacentWalkable;
   const adjStr = `N:${adj.N ? '.' : '#'} S:${adj.S ? '.' : '#'} E:${adj.E ? '.' : '#'} W:${adj.W ? '.' : '#'}`;
@@ -495,7 +562,9 @@ export function formatDebugTelemetryLines(snapshot: DebugOverlaySnapshot): strin
   const lineInput = `[INPUT] ${ptrStr} | StartRing: ${input.inStartRadius ? 'IN' : 'OUT'} | Deadzone: ${input.inDeadzone ? 'IN' : 'OUT'} | Drag: ${input.dragArmed ? 'ARMED' : 'OFF'}`;
 
   let lineRay = '[RAYCAST] 待命中（角色起拖圈內按住左鍵拖曳檢視 4 方位格線截斷）';
-  if (actor.staggerTicks > 0) {
+  if (actor.respawnTicks > 0) {
+    lineRay = `[RAYCAST] RESPAWNING (${actor.respawnReason.toUpperCase()} · ${actor.respawnTicks}T) — 隨機重生倒數中`;
+  } else if (actor.staggerTicks > 0) {
     lineRay = `[RAYCAST] STAGGER LOCKED (${actor.staggerTicks}/${actor.breakStaggerTicks}T) — 破氣硬直操作鎖定中`;
   } else if (input.dragPreview !== null) {
     const pv = input.dragPreview;
@@ -524,7 +593,8 @@ export function formatDebugTelemetryLines(snapshot: DebugOverlaySnapshot): strin
       lineRay = `[RAYCAST] Dir: ${pv.direction} | Steps: ${pv.pathTiles.length} | Target: ${targetStr} | CoverBlock: ${blockStr} | SP: ${spStr}`;
     }
   } else if (actor.isMoving && actor.moveTarget !== null) {
-    lineRay = `[RAYCAST] LOCKED DASH → Dir: ${actor.moveDir ?? actor.facing} | Target: (${Math.floor(actor.moveTarget.x)},${Math.floor(actor.moveTarget.y)}) | Progress: ${actor.moveElapsedTicks}/${actor.moveDurationTicks}T`;
+    const moveTag = actor.moveKind === 'bounce' ? 'CLASH BOUNCE' : 'LOCKED DASH';
+    lineRay = `[RAYCAST] ${moveTag} → Dir: ${actor.moveDir ?? actor.facing} | Target: (${Math.floor(actor.moveTarget.x)},${Math.floor(actor.moveTarget.y)}) | Progress: ${actor.moveElapsedTicks}/${actor.moveDurationTicks}T`;
   }
 
   return [lineSim, lineActor, lineHitbox, lineInput, lineRay];

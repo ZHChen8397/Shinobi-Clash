@@ -58,6 +58,9 @@ export function computeWorldStateHash(snapshot: WorldSnapshot): string {
   hasher.writeInt32(snapshot.tick);
   hasher.writeInt32(snapshot.tickRate);
   hasher.writeString(snapshot.mapId);
+  hasher.writeInt32(snapshot.rngState | 0);
+  hasher.writeInt32(snapshot.teamKills.red);
+  hasher.writeInt32(snapshot.teamKills.blue);
 
   const sortedFighters = [...snapshot.fighters].sort((a, b) => a.id.localeCompare(b.id));
   hasher.writeInt32(sortedFighters.length);
@@ -78,6 +81,8 @@ export function computeWorldStateHash(snapshot: WorldSnapshot): string {
     hasher.writeBool(f.lowSpWarning);
     hasher.writeInt32(f.infiniteSpTicks);
     hasher.writeBool(f.isMoving);
+    hasher.writeString(f.moveKind);
+    hasher.writeInt32(f.moveStartTick);
     hasher.writeString(f.moveDir ?? '');
     hasher.writeBool(f.moveStartX !== null);
     hasher.writeFloat64(f.moveStartX ?? 0);
@@ -95,6 +100,11 @@ export function computeWorldStateHash(snapshot: WorldSnapshot): string {
     hasher.writeString(f.chargePhase);
     hasher.writeInt32(f.chargeHoldTicks);
     hasher.writeInt32(f.staggerTicks);
+    hasher.writeInt32(f.invulnerableTicks);
+    hasher.writeInt32(f.respawnTicks);
+    hasher.writeString(f.respawnReason);
+    hasher.writeInt32(f.kills);
+    hasher.writeInt32(f.deaths);
   }
 
   return hasher.digestHex();
