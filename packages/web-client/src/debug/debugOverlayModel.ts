@@ -13,6 +13,7 @@ import {
   type MoveKind,
   type PointerPosition,
   type RespawnReason,
+  type StaggerReason,
   type TeamId,
   type TileCoord,
   type WeaponAttackPhase,
@@ -104,6 +105,9 @@ export interface DebugOtherFighterBox {
   maxHp: number;
   respawnTicks: number;
   invulnerableTicks: number;
+  staggerTicks: number;
+  staggerReason: StaggerReason;
+  attackPhase: WeaponAttackPhase;
   moveKind: MoveKind;
 }
 
@@ -138,6 +142,7 @@ export interface DebugActorTelemetry {
   attackPhaseTick: number;
   attackPhaseTotalTicks: number;
   attackSpPaid: number;
+  attackRefunded: boolean;
   attackStepCancelOpen: boolean;
   attackCooldownTicks: number;
   attackCooldownTotalTicks: number;
@@ -155,7 +160,9 @@ export interface DebugActorTelemetry {
   chargeHoldTicks: number;
   chargeStartupTicks: number;
   staggerTicks: number;
+  staggerReason: StaggerReason;
   breakStaggerTicks: number;
+  interceptStaggerTicks: number;
   invulnerableTicks: number;
   respawnTicks: number;
   respawnReason: RespawnReason;
@@ -351,6 +358,9 @@ export function buildDebugOverlaySnapshot(
     maxHp: config.balance.fighter.maxHp,
     respawnTicks: other.respawnTicks,
     invulnerableTicks: other.invulnerableTicks,
+    staggerTicks: other.staggerTicks,
+    staggerReason: other.staggerReason,
+    attackPhase: other.attackPhase,
     moveKind: other.moveKind,
   }));
   const teamKills: Record<TeamId, number> = params.teamKills
@@ -406,6 +416,7 @@ export function buildDebugOverlaySnapshot(
 
   const chargeStartupTicks = config.balance.charge.startupTicks;
   const breakStaggerTicks = config.balance.charge.breakStaggerTicks;
+  const interceptStaggerTicks = config.balance.weaponCombat.interceptStaggerTicks;
   const equippedWeapon = config.weapons[fighter.weaponId];
   const activeWeapon =
     fighter.attackWeaponId !== null ? config.weapons[fighter.attackWeaponId] : equippedWeapon;
@@ -422,7 +433,9 @@ export function buildDebugOverlaySnapshot(
     fighter.respawnTicks > 0
       ? `${fighter.respawnReason === 'kill' ? '陣亡重生' : '魂飛魄散'}(${fighter.respawnTicks}T)`
       : fighter.staggerTicks > 0
-        ? `破氣硬直(${fighter.staggerTicks}/${breakStaggerTicks}T)`
+        ? fighter.staggerReason === 'intercept'
+          ? `攔截僵直(${fighter.staggerTicks}/${interceptStaggerTicks}T)`
+          : `破氣硬直(${fighter.staggerTicks}/${breakStaggerTicks}T)`
         : fighter.attackPhase !== 'none' && attackFrame !== null
           ? `${activeWeapon.name}${
               attackFrame.phase === 'startup'
@@ -500,6 +513,7 @@ export function buildDebugOverlaySnapshot(
       attackPhaseTick: attackFrame?.phaseTick ?? 0,
       attackPhaseTotalTicks: attackFrame?.phaseTotalTicks ?? 0,
       attackSpPaid: fighter.attackSpPaid,
+      attackRefunded: fighter.attackRefunded,
       attackStepCancelOpen: fighter.attackStepCancelOpen,
       attackCooldownTicks: fighter.attackCooldownTicks,
       attackCooldownTotalTicks: fighter.attackCooldownTotalTicks,
@@ -523,7 +537,9 @@ export function buildDebugOverlaySnapshot(
       chargeHoldTicks: fighter.chargeHoldTicks,
       chargeStartupTicks,
       staggerTicks: fighter.staggerTicks,
+      staggerReason: fighter.staggerReason,
       breakStaggerTicks,
+      interceptStaggerTicks,
       invulnerableTicks: fighter.invulnerableTicks,
       respawnTicks: fighter.respawnTicks,
       respawnReason: fighter.respawnReason,
@@ -571,7 +587,7 @@ export function formatCompactHudLine(
     actor && actor.respawnTicks > 0
       ? ` [${actor.respawnReason === 'kill' ? '陣亡' : '魂飛魄散'}:${actor.respawnTicks}T]`
       : actor && actor.staggerTicks > 0
-        ? ` [破氣:${actor.staggerTicks}T]`
+        ? ` [${actor.staggerReason === 'intercept' ? '攔截' : '破氣'}:${actor.staggerTicks}T]`
         : actor && actor.attackPhase !== 'none'
           ? ` [${actor.weaponName}:${actor.attackPhase.toUpperCase()} ${actor.attackPhaseTick}/${actor.attackPhaseTotalTicks}T${actor.attackStepCancelOpen ? '|SC' : ''}]`
           : actor && actor.moveKind === 'bounce'
@@ -622,7 +638,9 @@ export function formatDebugTelemetryLines(snapshot: DebugOverlaySnapshot): strin
   if (actor.respawnTicks > 0) {
     lineRay = `[RAYCAST] RESPAWNING (${actor.respawnReason.toUpperCase()} · ${actor.respawnTicks}T) — 隨機重生倒數中`;
   } else if (actor.staggerTicks > 0) {
-    lineRay = `[RAYCAST] STAGGER LOCKED (${actor.staggerTicks}/${actor.breakStaggerTicks}T) — 破氣硬直操作鎖定中`;
+    const isIntercept = actor.staggerReason === 'intercept';
+    const maxStagger = isIntercept ? actor.interceptStaggerTicks : actor.breakStaggerTicks;
+    lineRay = `[RAYCAST] STAGGER LOCKED (${actor.staggerTicks}/${maxStagger}T) — ${isIntercept ? '正面攔截僵直鎖定中' : '破氣硬直操作鎖定中'}`;
   } else if (input.dragPreview !== null) {
     const pv = input.dragPreview;
     if (pv.inDeadzone) {
@@ -655,10 +673,11 @@ export function formatDebugTelemetryLines(snapshot: DebugOverlaySnapshot): strin
   }
 
   const weaponStepCancelTag = actor.attackStepCancelOpen ? 'OPEN' : 'CLOSED';
+  const refundTag = actor.attackRefunded ? 'YES' : 'NO';
   const totalHitCells = actor.attackActiveTiles.length + actor.attackBlockedTiles.length;
   const lineWeapon =
     actor.attackPhase !== 'none'
-      ? `[WEAPON] ${actor.weaponName}(${actor.weaponId}) | Phase: ${actor.attackPhase.toUpperCase()} (${actor.attackPhaseTick}/${actor.attackPhaseTotalTicks}T, Total ${actor.attackTick}/${actor.attackTotalTicks}T) | Dir: ${actor.attackDir ?? actor.facing} | Cells: ${actor.attackActiveTiles.length}/${totalHitCells} | Paid: ${actor.attackSpPaid}SP | StepCancel: ${weaponStepCancelTag}`
+      ? `[WEAPON] ${actor.weaponName}(${actor.weaponId}) | Phase: ${actor.attackPhase.toUpperCase()} (${actor.attackPhaseTick}/${actor.attackPhaseTotalTicks}T, Total ${actor.attackTick}/${actor.attackTotalTicks}T) | Dir: ${actor.attackDir ?? actor.facing} | Cells: ${actor.attackActiveTiles.length}/${totalHitCells} | Paid: ${actor.attackSpPaid}SP (Refund:${refundTag}) | StepCancel: ${weaponStepCancelTag}`
       : actor.attackCooldownTicks > 0
         ? `[WEAPON] ${actor.weaponName}(${actor.weaponId}) | Phase: COOLDOWN (${actor.attackCooldownTicks}/${actor.attackCooldownTotalTicks}T) | StepCancel: CLOSED`
         : `[WEAPON] ${actor.weaponName}(${actor.weaponId}) | Phase: IDLE | StepCancel: CLOSED`;

@@ -210,13 +210,14 @@ export class ResourceHud {
         this.statusEl.classList.add('vanished');
         const label = fighter.respawnReason === 'kill' ? '陣亡退場' : '魂飛魄散';
         this.statusEl.textContent = `${label} · 隨機重生 ${sec}s`;
-      } else if (isBouncing) {
-        this.statusEl.classList.add('bounce');
-        this.statusEl.textContent = '正面互撞 · 彈回 1 格';
       } else if (isStaggered) {
         const sec = (fighter.staggerTicks / this.config.balance.tickRate).toFixed(2);
         this.statusEl.classList.add('staggered');
-        this.statusEl.textContent = `破氣硬直 · 鎖定 ${fighter.staggerTicks}T (${sec}s)`;
+        const staggerName = fighter.staggerReason === 'intercept' ? '攔截僵直' : '破氣硬直';
+        this.statusEl.textContent = `${staggerName} · 鎖定 ${fighter.staggerTicks}T (${sec}s)`;
+      } else if (isBouncing) {
+        this.statusEl.classList.add('bounce');
+        this.statusEl.textContent = '正面互撞 · 彈回 1 格';
       } else if (attackFrame && attackFrame.phase !== 'none') {
         if (attackFrame.phase === 'startup') {
           this.statusEl.classList.add('attack-startup');

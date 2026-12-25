@@ -28,9 +28,12 @@ import {
 } from './resources.js';
 import {
   canAffordWeaponAttack,
+  computeSweptCircleTilesUnionImpact,
   computeWeaponAttackSpCost,
+  computeWeaponDamage,
   getWeaponTotalTicks,
   resolveWeaponAttackFrame,
+  resolveWeaponHitTiles,
 } from './weaponAttack.js';
 
 function clamp(value: number, min: number, max: number): number {
@@ -47,7 +50,10 @@ function clampInt(value: number, min: number, max: number): number {
 }
 
 function cloneFighter(fighter: FighterState): FighterState {
-  return { ...fighter };
+  return {
+    ...fighter,
+    attackHitTargetIds: [...fighter.attackHitTargetIds],
+  };
 }
 
 function cloneEvent(event: WorldEvent): WorldEvent {
@@ -74,7 +80,47 @@ function cloneEvent(event: WorldEvent): WorldEvent {
       return { ...event };
     case 'weapon_attack_denied':
       return { ...event };
+    case 'weapon_hit':
+      return {
+        ...event,
+        hitTile: { ...event.hitTile },
+        interceptStopTile: event.interceptStopTile ? { ...event.interceptStopTile } : null,
+      };
+    case 'weapon_wall_hit':
+      return {
+        ...event,
+        blockedTiles: event.blockedTiles.map((t) => ({ ...t })),
+      };
   }
+}
+
+function isSameCardinalAxis(
+  attacker: FighterState,
+  target: FighterState,
+  attackDir: Direction4,
+): boolean {
+  if (attackDir === 'E' || attackDir === 'W') {
+    return Math.floor(attacker.y) === Math.floor(target.prevY);
+  }
+  return Math.floor(attacker.x) === Math.floor(target.prevX);
+}
+
+interface WeaponHitCandidate {
+  attackerId: string;
+  targetId: string;
+  weaponId: WeaponId;
+  attackDir: Direction4;
+  toi: number;
+  hitTile: TileCoord;
+  impactX: number;
+  impactY: number;
+  damage: number;
+  isBackstab: boolean;
+  isHeadOnIntercept: boolean;
+  isFlankGraze: boolean;
+  contactTile: TileCoord | null;
+  stopTile: TileCoord | null;
+  alreadyHitInterceptOnly: boolean;
 }
 
 interface TickMotionRecord {
@@ -175,6 +221,7 @@ export class SimulationWorld {
     fighter.attackSpPaid = 0;
     fighter.attackRefunded = false;
     fighter.attackStepCancelOpen = false;
+    fighter.attackHitTargetIds = [];
   }
 
   spawnFighter(params: SpawnFighterParams): FighterState {
@@ -246,6 +293,7 @@ export class SimulationWorld {
       attackSpPaid: 0,
       attackRefunded: false,
       attackStepCancelOpen: false,
+      attackHitTargetIds: [],
       attackCooldownTicks: 0,
       attackCooldownTotalTicks: 0,
       isMoving: false,
@@ -264,6 +312,7 @@ export class SimulationWorld {
       chargePhase: 'none',
       chargeHoldTicks: 0,
       staggerTicks: 0,
+      staggerReason: 'none',
       invulnerableTicks,
       respawnTicks: 0,
       respawnReason: 'none',
@@ -302,6 +351,7 @@ export class SimulationWorld {
     fighter.attackCooldownTicks = 0;
     fighter.attackCooldownTotalTicks = 0;
     fighter.staggerTicks = 0;
+    fighter.staggerReason = 'none';
     fighter.invulnerableTicks = 0;
     fighter.respawnTicks = 0;
     fighter.respawnReason = 'none';
@@ -377,6 +427,7 @@ export class SimulationWorld {
         damageDealt: 0,
         soulGainedByAttacker: 0,
         chargeBroken: false,
+        chargeInterrupted: false,
         extraSpPenalty: 0,
         staggerTicksApplied: 0,
         killed: false,
@@ -394,6 +445,7 @@ export class SimulationWorld {
         damageDealt: 0,
         soulGainedByAttacker: 0,
         chargeBroken: false,
+        chargeInterrupted: false,
         extraSpPenalty: 0,
         staggerTicksApplied: 0,
         killed: false,
@@ -427,21 +479,29 @@ export class SimulationWorld {
     }
 
     const canBreakCharge = params.canBreakCharge ?? true;
+    const interruptChargeOnHit = params.interruptChargeOnHit ?? true;
     let chargeBroken = false;
+    let chargeInterrupted = false;
     let extraSpPenalty = 0;
     let staggerTicksApplied = 0;
 
     if (canBreakCharge && fighter.chargePhase === 'charging') {
       chargeBroken = true;
+      chargeInterrupted = true;
       staggerTicksApplied = breakStaggerTicks;
       this.clearFighterCharge(fighter);
       this.clearFighterAttack(fighter);
       fighter.staggerTicks = Math.max(fighter.staggerTicks, breakStaggerTicks);
+      fighter.staggerReason = 'charge_break';
 
       const prevSp = fighter.sp;
       fighter.sp = clampResource(fighter.sp - breakExtraSpPenalty, maxSp);
       extraSpPenalty = normalizeZero(prevSp - fighter.sp);
-    } else if (canBreakCharge && fighter.chargePhase === 'startup') {
+    } else if (
+      interruptChargeOnHit &&
+      (fighter.chargePhase === 'charging' || fighter.chargePhase === 'startup')
+    ) {
+      chargeInterrupted = fighter.chargePhase === 'charging';
       fighter.chargePhase = 'none';
       fighter.chargeHoldTicks = 0;
     }
@@ -497,6 +557,7 @@ export class SimulationWorld {
       damageDealt,
       soulGainedByAttacker,
       chargeBroken,
+      chargeInterrupted,
       extraSpPenalty,
       staggerTicksApplied,
       killed,
@@ -550,6 +611,7 @@ export class SimulationWorld {
     fighter.attackCooldownTicks = 0;
     fighter.attackCooldownTotalTicks = 0;
     fighter.staggerTicks = 0;
+    fighter.staggerReason = 'none';
     fighter.respawnTicks = 0;
     fighter.respawnReason = 'none';
     fighter.invulnerableTicks = this.config.balance.dashCollision.respawnInvulnerableTicks;
@@ -689,6 +751,8 @@ export class SimulationWorld {
     impactY: number,
     currentTick: number,
   ): void {
+    const interruptedAttackPhase = target.attackPhase;
+    const interruptedWeaponId = target.attackWeaponId;
     const result = this.applyHit({
       targetId: target.id,
       damage: this.config.balance.dashCollision.damage,
@@ -708,6 +772,8 @@ export class SimulationWorld {
       soulGained: result.soulGainedByAttacker,
       chargeBroken: result.chargeBroken,
       extraSpPenalty: result.extraSpPenalty,
+      interruptedAttackPhase,
+      interruptedWeaponId,
       remainingHp: result.remainingHp,
       killed: result.killed,
       respawnTicks: result.respawnTicksApplied,
@@ -760,6 +826,9 @@ export class SimulationWorld {
         this.clearFighterAttack(fighter);
         if (fighter.staggerTicks > 0) {
           fighter.staggerTicks -= 1;
+          if (fighter.staggerTicks === 0) {
+            fighter.staggerReason = 'none';
+          }
         }
         if (fighter.infiniteSpTicks > 0) {
           fighter.infiniteSpTicks -= 1;
@@ -775,15 +844,52 @@ export class SimulationWorld {
 
       const input = inputsByFighter[id] ?? IDLE_FIGHTER_INPUT;
 
-      // Operation lock during 破氣硬直: blocks movement, attack, charging, and facing changes for exact breakStaggerTicks
+      // Operation lock during 破氣硬直 or 正面攔截僵直: blocks movement, attack, charging, and facing changes.
+      // Allows an active knockback bounce slide (moveKind === 'bounce') to finish smoothly while locked.
       if (fighter.staggerTicks > 0) {
-        fighter.vx = 0;
-        fighter.vy = 0;
-        this.clearFighterMotion(fighter);
         this.clearFighterCharge(fighter);
         this.clearFighterAttack(fighter);
+        if (
+          fighter.isMoving &&
+          fighter.moveKind === 'bounce' &&
+          fighter.moveStartX !== null &&
+          fighter.moveStartY !== null &&
+          fighter.moveTargetX !== null &&
+          fighter.moveTargetY !== null &&
+          fighter.moveDurationTicks > 0
+        ) {
+          motionById.set(fighter.id, {
+            kind: 'bounce',
+            dir: fighter.moveDir,
+            startTick: fighter.moveStartTick,
+          });
+          fighter.moveElapsedTicks += 1;
+          if (fighter.moveElapsedTicks >= fighter.moveDurationTicks) {
+            fighter.x = normalizeZero(fighter.moveTargetX);
+            fighter.y = normalizeZero(fighter.moveTargetY);
+            this.clearFighterMotion(fighter);
+          } else {
+            const u = fighter.moveElapsedTicks / fighter.moveDurationTicks;
+            const eased = 1 - (1 - u) * (1 - u);
+            fighter.x = normalizeZero(
+              fighter.moveStartX + (fighter.moveTargetX - fighter.moveStartX) * eased,
+            );
+            fighter.y = normalizeZero(
+              fighter.moveStartY + (fighter.moveTargetY - fighter.moveStartY) * eased,
+            );
+          }
+          fighter.vx = normalizeZero((fighter.x - fighter.prevX) * this.tickRate);
+          fighter.vy = normalizeZero((fighter.y - fighter.prevY) * this.tickRate);
+        } else {
+          fighter.vx = 0;
+          fighter.vy = 0;
+          this.clearFighterMotion(fighter);
+          motionById.set(fighter.id, { kind: 'none', dir: null, startTick: -1 });
+        }
         fighter.staggerTicks -= 1;
-        motionById.set(fighter.id, { kind: 'none', dir: null, startTick: -1 });
+        if (fighter.staggerTicks === 0) {
+          fighter.staggerReason = 'none';
+        }
         continue;
       }
 
@@ -847,6 +953,7 @@ export class SimulationWorld {
           fighter.attackSpPaid = spCost;
           fighter.attackRefunded = false;
           fighter.attackStepCancelOpen = firstFrame.stepCancelOpen;
+          fighter.attackHitTargetIds = [];
           fighter.vx = 0;
           fighter.vy = 0;
 
@@ -1014,7 +1121,289 @@ export class SimulationWorld {
       }
     }
 
-    // Phase B: Continuous swept 4-way dash collision & ≤ 1 Tick head-on clash bounce resolution
+    // Phase B1: 9-grid union × continuous swept circle (R=0.38) weapon active hits,
+    // cover occlusion wall-sparks, head-on dash intercept (6T stagger) vs flank graze, backstab (1.25x), & SP refund.
+    const weaponCombatCfg = this.config.balance.weaponCombat;
+    const weaponHitCandidates: WeaponHitCandidate[] = [];
+
+    for (const attackerId of sortedIds) {
+      const attacker = this.fighters.get(attackerId);
+      if (
+        !attacker ||
+        attacker.respawnTicks > 0 ||
+        attacker.staggerTicks > 0 ||
+        attacker.attackPhase !== 'active' ||
+        attacker.attackWeaponId === null ||
+        attacker.attackDir === null
+      ) {
+        continue;
+      }
+
+      const weapon = this.config.weapons[attacker.attackWeaponId];
+      const originTile: TileCoord = {
+        x: Math.floor(attacker.x),
+        y: Math.floor(attacker.y),
+      };
+      const hitRes = resolveWeaponHitTiles(originTile, attacker.attackDir, weapon, this.config.map);
+
+      // Emit wall-spark event once on the first active tick whenever '#' cover / border occludes hit cells
+      if (attacker.attackTick === weapon.startupTicks + 1 && hitRes.blockedTiles.length > 0) {
+        this.tickEvents.push({
+          type: 'weapon_wall_hit',
+          tick: currentTick,
+          fighterId: attacker.id,
+          weaponId: weapon.id,
+          dir: attacker.attackDir,
+          blockedTiles: hitRes.blockedTiles.map((t) => ({ ...t })),
+        });
+      }
+
+      if (hitRes.activeTiles.length === 0) continue;
+
+      const { dx: fx, dy: fy } = directionToStep(attacker.attackDir);
+      const frontTile: TileCoord = { x: originTile.x + fx, y: originTile.y + fy };
+      const frontTileWalkable = isTileWalkable(this.config.map, frontTile.x, frontTile.y);
+      const knockbackStopTile = frontTileWalkable
+        ? (traceCardinalGridPath(
+            this.config.map,
+            originTile,
+            attacker.attackDir,
+            weaponCombatCfg.interceptKnockbackTiles,
+          ).targetTile ?? frontTile)
+        : null;
+
+      for (const targetId of sortedIds) {
+        if (targetId === attackerId) continue;
+        const target = this.fighters.get(targetId);
+        if (
+          !target ||
+          target.team === attacker.team ||
+          target.respawnTicks > 0 ||
+          target.invulnerableTicks > 0
+        ) {
+          continue;
+        }
+        const alreadyHitBySwing = attacker.attackHitTargetIds.includes(target.id);
+
+        const sweep = computeSweptCircleTilesUnionImpact(
+          target.prevX,
+          target.prevY,
+          target.x,
+          target.y,
+          target.radius,
+          hitRes.activeTiles,
+        );
+        if (!sweep) continue;
+
+        const motionT = motionById.get(target.id);
+        const targetDashing = motionT?.kind === 'dash' && motionT.dir !== null;
+
+        // Rear-ambush causality guard: if a dashing enemy strikes the attacker's body strictly before
+        // reaching the front blade cells (e.g., ramming from behind), dash collision takes precedence.
+        if (targetDashing) {
+          const bodyToi = computeSweptCircleImpactTime(
+            attacker.prevX,
+            attacker.prevY,
+            attacker.x,
+            attacker.y,
+            target.prevX,
+            target.prevY,
+            target.x,
+            target.y,
+            attacker.radius + target.radius,
+          );
+          if (bodyToi !== null && bodyToi < sweep.toi - 1e-9) {
+            continue;
+          }
+        }
+
+        const isHeadOnIntercept =
+          targetDashing &&
+          frontTileWalkable &&
+          motionT.dir !== null &&
+          oppositeDirection(attacker.attackDir) === motionT.dir &&
+          isSameCardinalAxis(attacker, target, attacker.attackDir);
+
+        // Already struck by this swing: skip duplicate hits, EXCEPT keep head-on active blade barrier
+        // so an enemy hit on active tick 1 cannot phase straight through active tick 2/3.
+        if (alreadyHitBySwing && !isHeadOnIntercept) continue;
+
+        const isFlankGraze = targetDashing && !isHeadOnIntercept;
+
+        const { damage, isBackstab } = alreadyHitBySwing
+          ? { damage: 0, isBackstab: false }
+          : computeWeaponDamage(
+              weapon.damage,
+              attacker.attackDir,
+              target.facing,
+              weaponCombatCfg.backstabMultiplier,
+            );
+
+        weaponHitCandidates.push({
+          attackerId: attacker.id,
+          targetId: target.id,
+          weaponId: weapon.id,
+          attackDir: attacker.attackDir,
+          toi: sweep.toi,
+          hitTile: sweep.hitTile,
+          impactX: sweep.impactX,
+          impactY: sweep.impactY,
+          damage,
+          isBackstab,
+          isHeadOnIntercept,
+          isFlankGraze,
+          contactTile: isHeadOnIntercept ? frontTile : null,
+          stopTile: isHeadOnIntercept ? knockbackStopTile : null,
+          alreadyHitInterceptOnly: alreadyHitBySwing,
+        });
+      }
+    }
+
+    weaponHitCandidates.sort((c1, c2) => {
+      if (Math.abs(c1.toi - c2.toi) > 1e-9) return c1.toi - c2.toi;
+      const cmpAttacker = c1.attackerId.localeCompare(c2.attackerId);
+      return cmpAttacker !== 0 ? cmpAttacker : c1.targetId.localeCompare(c2.targetId);
+    });
+
+    const interceptedDashToiByTarget = new Map<string, number>();
+
+    for (const cand of weaponHitCandidates) {
+      const attacker = this.fighters.get(cand.attackerId);
+      const target = this.fighters.get(cand.targetId);
+      if (!attacker || !target || target.respawnTicks > 0) continue;
+
+      const existingInterceptToi = interceptedDashToiByTarget.get(target.id);
+      if (existingInterceptToi !== undefined && cand.toi > existingInterceptToi + 1e-9) {
+        continue;
+      }
+
+      if (!attacker.attackHitTargetIds.includes(target.id)) {
+        attacker.attackHitTargetIds.push(target.id);
+      }
+
+      let damageDealt = 0;
+      let soulGained = 0;
+      let chargeBroken = false;
+      let chargeInterrupted = false;
+      let extraSpPenalty = 0;
+      let remainingHp = target.hp;
+      let killed = false;
+      let spRefunded = 0;
+
+      if (!cand.alreadyHitInterceptOnly) {
+        // Weapon melee hits cleanly interrupt active charging (resetting startup) without triggering
+        // full 14T / -15 SP 破氣硬直 (reserved for dash collision & attack skills) to prevent zero-SP lock loops.
+        const hitResult = this.applyHit({
+          targetId: target.id,
+          damage: cand.damage,
+          sourceId: attacker.id,
+          canBreakCharge: false,
+          interruptChargeOnHit: true,
+          grantSoulToAttacker: true,
+          vanishOnNonLethalHit: false,
+        });
+        if (!hitResult.applied) continue;
+
+        damageDealt = hitResult.damageDealt;
+        soulGained = hitResult.soulGainedByAttacker;
+        chargeBroken = hitResult.chargeBroken;
+        chargeInterrupted = hitResult.chargeInterrupted;
+        extraSpPenalty = hitResult.extraSpPenalty;
+        remainingHp = hitResult.remainingHp;
+        killed = hitResult.killed;
+
+        // Full SP refund for this swing on hitting an enemy (once per swing even on Katana multi-hit)
+        const weaponCfg = this.config.weapons[cand.weaponId];
+        if (weaponCfg.spRefundOnHit && !attacker.attackRefunded) {
+          if (attacker.attackSpPaid > 0 && attacker.respawnTicks === 0) {
+            const prevSp = attacker.sp;
+            attacker.sp = clampResource(attacker.sp + attacker.attackSpPaid, maxSp);
+            spRefunded = normalizeZero(attacker.sp - prevSp);
+          }
+          attacker.attackRefunded = true;
+        }
+      }
+
+      // Head-on dash intercept (Option A): blade wins, knocks enemy back to stopTile (default 2 tiles ahead,
+      // clamped at '#' cover) with smooth bounce slide + brief intercept stagger so Kunai cannot free-combo.
+      let interceptStaggerTicks = 0;
+      let interceptStopTile: TileCoord | null = null;
+      if (cand.isHeadOnIntercept && !killed && cand.stopTile !== null) {
+        interceptStopTile = { x: cand.stopTile.x, y: cand.stopTile.y };
+        interceptStaggerTicks = weaponCombatCfg.interceptStaggerTicks;
+        const contactTile = cand.contactTile ?? cand.stopTile;
+        const contactX = normalizeZero(contactTile.x + 0.5);
+        const contactY = normalizeZero(contactTile.y + 0.5);
+        const targetStopX = normalizeZero(cand.stopTile.x + 0.5);
+        const targetStopY = normalizeZero(cand.stopTile.y + 0.5);
+        const needsKnockbackSlide =
+          weaponCombatCfg.interceptKnockbackDurationTicks > 0 &&
+          (contactTile.x !== cand.stopTile.x || contactTile.y !== cand.stopTile.y);
+
+        this.clearFighterCharge(target);
+        this.clearFighterAttack(target);
+        target.facing = oppositeDirection(cand.attackDir);
+
+        if (needsKnockbackSlide) {
+          target.x = contactX;
+          target.y = contactY;
+          target.vx = 0;
+          target.vy = 0;
+          target.isMoving = true;
+          target.moveKind = 'bounce';
+          target.moveStartTick = currentTick;
+          target.moveDir = cand.attackDir;
+          target.moveStartX = contactX;
+          target.moveStartY = contactY;
+          target.moveTargetX = targetStopX;
+          target.moveTargetY = targetStopY;
+          target.moveElapsedTicks = 0;
+          target.moveDurationTicks = weaponCombatCfg.interceptKnockbackDurationTicks;
+          target.moveSpCostTotal = 0;
+          target.moveSpSpent = 0;
+        } else {
+          target.x = targetStopX;
+          target.y = targetStopY;
+          target.vx = 0;
+          target.vy = 0;
+          this.clearFighterMotion(target);
+        }
+
+        if (interceptStaggerTicks >= target.staggerTicks) {
+          target.staggerTicks = interceptStaggerTicks;
+          target.staggerReason = 'intercept';
+        }
+        interceptedDashToiByTarget.set(target.id, cand.toi);
+        motionById.set(target.id, { kind: 'none', dir: null, startTick: -1 });
+      }
+
+      this.tickEvents.push({
+        type: 'weapon_hit',
+        tick: currentTick,
+        attackerId: attacker.id,
+        targetId: target.id,
+        weaponId: cand.weaponId,
+        dir: cand.attackDir,
+        hitTile: { ...cand.hitTile },
+        damageDealt,
+        soulGained,
+        spRefunded,
+        isBackstab: cand.isBackstab,
+        interceptedDash: cand.isHeadOnIntercept,
+        flankGraze: cand.isFlankGraze,
+        interceptStopTile,
+        interceptStaggerTicks,
+        chargeBroken,
+        chargeInterrupted,
+        extraSpPenalty,
+        remainingHp,
+        killed,
+        x: normalizeZero(cand.contactTile ? cand.contactTile.x + 0.5 : cand.impactX),
+        y: normalizeZero(cand.contactTile ? cand.contactTile.y + 0.5 : cand.impactY),
+      });
+    }
+
+    // Phase B2: Continuous swept 4-way dash collision & ≤ 1 Tick head-on clash bounce resolution
     const candidates: SweptCollisionCandidate[] = [];
     for (let i = 0; i < sortedIds.length; i += 1) {
       const idA = sortedIds[i]!;

@@ -40,7 +40,11 @@ export interface BalanceConfig {
     respawnInvulnerableTicks: number;
   };
   weaponCombat: {
-    /** Brief stagger applied when a head-on dash is intercepted by an active melee blade. */
+    /** Tiles ahead of the slashing fighter where an intercepted head-on dasher is knocked back (e.g., 2 = outside 1-tile melee range; clamps to 1 against cover). */
+    interceptKnockbackTiles: number;
+    /** Smooth bounce duration in ticks for the intercept knockback slide (0 = instant snap). */
+    interceptKnockbackDurationTicks: number;
+    /** Total action-lock stagger ticks applied when a head-on dash is intercepted by an active melee blade (includes knockback bounce ticks). */
     interceptStaggerTicks: number;
     /** Damage multiplier for weapon backstab (`attackDir === target.facing`); set 1.0 to disable. */
     backstabMultiplier: number;

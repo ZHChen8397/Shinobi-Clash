@@ -374,4 +374,65 @@ describe('[S0.2-U4] web-client — F3 Debug 判定框與即時遙測', () => {
     expect(formatCompactHudLine(recoverySnap, false)).toContain('|SC]');
     expect(formatDebugTelemetryLines(recoverySnap)[5]).toContain('StepCancel: OPEN');
   });
+
+  it('正面攔截僵直與武器命中返還 SP 遙測：應區分攔截僵直與破氣硬直，並於 F3 武器列顯示 Refund:YES', () => {
+    const config = loadDefaultGameConfig();
+    const world = new SimulationWorld(config);
+    world.spawnFighter({ id: 'player_1', team: 'red', tile: { x: 7, y: 7 }, facing: 'E', sp: 50, weaponId: 'kunai' });
+    world.spawnFighter({ id: 'dummy_blue', team: 'blue', tile: { x: 11, y: 7 }, facing: 'W', sp: 100 });
+
+    world.step({
+      player_1: { moveCommand: null, holdInDeadzone: false, facingOverride: 'E', attackCommand: true },
+    });
+    world.step({});
+    world.step({
+      dummy_blue: { moveCommand: { x: 5, y: 7 }, holdInDeadzone: false, facingOverride: 'W' },
+    });
+
+    // Attacker perspective: Refund:YES during active tick
+    const redSnap = buildDebugOverlaySnapshot({
+      config,
+      fighter: world.getFighter('player_1'),
+      otherFighters: [world.getFighter('dummy_blue')!],
+      alpha: 0,
+      simHz: 30,
+      renderFps: 60,
+      tick: world.getTick(),
+      ticksExecuted: 1,
+      droppedMs: 0,
+      stateHash: world.getStateHash(),
+      pointer: null,
+      dragArmed: false,
+      dragStartRadiusTiles: config.balance.fighter.dragStartRadiusTiles,
+      dragDeadzoneTiles: config.balance.fighter.dragDeadzoneTiles,
+      dragPreview: null,
+    });
+    expect(redSnap.actor?.attackRefunded).toBe(true);
+    expect(redSnap.otherFighters[0]?.staggerReason).toBe('intercept');
+    expect(redSnap.otherFighters[0]?.staggerTicks).toBe(config.balance.weaponCombat.interceptStaggerTicks);
+    expect(formatDebugTelemetryLines(redSnap)[5]).toContain('Refund:YES');
+
+    // Intercepted defender perspective: 攔截僵直(6/6T) instead of 破氣硬直
+    const blueSnap = buildDebugOverlaySnapshot({
+      config,
+      fighter: world.getFighter('dummy_blue'),
+      alpha: 0,
+      simHz: 30,
+      renderFps: 60,
+      tick: world.getTick(),
+      ticksExecuted: 1,
+      droppedMs: 0,
+      stateHash: world.getStateHash(),
+      pointer: null,
+      dragArmed: false,
+      dragStartRadiusTiles: config.balance.fighter.dragStartRadiusTiles,
+      dragDeadzoneTiles: config.balance.fighter.dragDeadzoneTiles,
+      dragPreview: null,
+    });
+    const expectedInterceptTicks = config.balance.weaponCombat.interceptStaggerTicks;
+    expect(blueSnap.actor?.staggerReason).toBe('intercept');
+    expect(blueSnap.actor?.stateLabel).toContain(`攔截僵直(${expectedInterceptTicks}/${expectedInterceptTicks}T)`);
+    expect(formatCompactHudLine(blueSnap, false)).toContain(`[攔截:${expectedInterceptTicks}T]`);
+    expect(formatDebugTelemetryLines(blueSnap)[4]).toContain('正面攔截僵直鎖定中');
+  });
 });

@@ -30,7 +30,9 @@
     "respawnInvulnerableTicks": 15
   },
   "weaponCombat": {
-    "interceptStaggerTicks": 6,
+    "interceptKnockbackTiles": 2,
+    "interceptKnockbackDurationTicks": 3,
+    "interceptStaggerTicks": 7,
     "backstabMultiplier": 1.25
   },
   "stepCancel": {

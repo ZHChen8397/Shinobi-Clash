@@ -89,6 +89,10 @@ export function computeWorldStateHash(snapshot: WorldSnapshot): string {
     hasher.writeFloat64(f.attackSpPaid);
     hasher.writeBool(f.attackRefunded);
     hasher.writeBool(f.attackStepCancelOpen);
+    hasher.writeInt32(f.attackHitTargetIds.length);
+    for (const hitId of f.attackHitTargetIds) {
+      hasher.writeString(hitId);
+    }
     hasher.writeInt32(f.attackCooldownTicks);
     hasher.writeInt32(f.attackCooldownTotalTicks);
     hasher.writeBool(f.isMoving);
@@ -111,6 +115,7 @@ export function computeWorldStateHash(snapshot: WorldSnapshot): string {
     hasher.writeString(f.chargePhase);
     hasher.writeInt32(f.chargeHoldTicks);
     hasher.writeInt32(f.staggerTicks);
+    hasher.writeString(f.staggerReason);
     hasher.writeInt32(f.invulnerableTicks);
     hasher.writeInt32(f.respawnTicks);
     hasher.writeString(f.respawnReason);

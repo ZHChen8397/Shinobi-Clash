@@ -1,3 +1,4 @@
+/// <reference types="vite/client" />
 import Phaser from 'phaser';
 import { loadDefaultGameConfig } from '@shinobi-clash/shared-sim';
 import { buildBootSummary } from './bootSummary.js';
@@ -21,9 +22,10 @@ if (matchTimerEl) {
   matchTimerEl.textContent = `${mins}:${secs}`;
 }
 
-// Populate collapsible S0.1 config summary drawer
+// Populate collapsible S0.1 config summary drawer (clear first for clean HMR remounts)
 const summaryPanel = document.getElementById('summary-panel');
 if (summaryPanel) {
+  summaryPanel.innerHTML = '';
   for (const item of buildBootSummary(config)) {
     const card = document.createElement('div');
     card.className = 'stat-card';
@@ -58,16 +60,22 @@ summaryToggle?.addEventListener('click', () => {
 
 summaryClose?.addEventListener('click', () => setDrawerOpen(false));
 
-window.addEventListener('keydown', (event: KeyboardEvent) => {
+const onEscapeKeyDown = (event: KeyboardEvent) => {
   if (event.code === 'Escape' && summaryDrawer?.classList.contains('open')) {
     setDrawerOpen(false);
   }
-});
+};
+window.addEventListener('keydown', onEscapeKeyDown);
+
+const gameContainer = document.getElementById('game-container');
+if (gameContainer) {
+  gameContainer.innerHTML = '';
+}
 
 const logicalWidth = config.map.width * config.map.tileSizePx;
 const logicalHeight = config.map.height * config.map.tileSizePx;
 
-new Phaser.Game({
+const game = new Phaser.Game({
   type: Phaser.AUTO,
   parent: 'game-container',
   width: logicalWidth,
@@ -81,3 +89,10 @@ new Phaser.Game({
   },
   scene: [new BootPreviewScene(config)],
 });
+
+if (import.meta.hot) {
+  import.meta.hot.dispose(() => {
+    window.removeEventListener('keydown', onEscapeKeyDown);
+    game.destroy(true);
+  });
+}

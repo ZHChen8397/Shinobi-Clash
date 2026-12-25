@@ -3,6 +3,7 @@ import type { Direction4, TeamId, TileCoord, WeaponId } from './config.js';
 export type ChargePhase = 'none' | 'startup' | 'charging';
 export type MoveKind = 'none' | 'dash' | 'bounce';
 export type RespawnReason = 'none' | 'scatter' | 'kill';
+export type StaggerReason = 'none' | 'charge_break' | 'intercept';
 export type WeaponAttackPhase = 'none' | 'startup' | 'active' | 'recovery';
 
 export interface FighterInput {
@@ -44,6 +45,8 @@ export interface FighterState {
   attackSpPaid: number;
   attackRefunded: boolean;
   attackStepCancelOpen: boolean;
+  /** Target IDs already struck during the current swing (prevents multi-tick duplicate hits on the same target). */
+  attackHitTargetIds: string[];
   /** Remaining ticks before the fighter can initiate another weapon swing (counts down after recovery while free to move). */
   attackCooldownTicks: number;
   /** Initial cooldown ticks of the last completed swing (used for smooth HUD/arc ratio display). */
@@ -64,6 +67,7 @@ export interface FighterState {
   chargePhase: ChargePhase;
   chargeHoldTicks: number;
   staggerTicks: number;
+  staggerReason: StaggerReason;
   invulnerableTicks: number;
   respawnTicks: number;
   respawnReason: RespawnReason;
@@ -75,8 +79,10 @@ export interface ApplyHitParams {
   targetId: string;
   damage: number;
   sourceId?: string;
-  /** Whether hitting an actively charging target triggers 破氣硬直 (default: true). */
+  /** Whether hitting an actively charging target triggers full 破氣硬直 (14T + extra SP penalty) (default: true). */
   canBreakCharge?: boolean;
+  /** When `canBreakCharge` is false, whether hitting a charging/startup target still cleanly interrupts charge (default: true). */
+  interruptChargeOnHit?: boolean;
   /** Whether dealing actual HP damage to an enemy grants Soul to `sourceId` (default: true). */
   grantSoulToAttacker?: boolean;
   /** Whether a non-lethal hit triggers 魂飛魄散 vanish + deterministic random respawn (default: false; true for dash collision). */
@@ -91,6 +97,7 @@ export interface ApplyHitResult {
   damageDealt: number;
   soulGainedByAttacker: number;
   chargeBroken: boolean;
+  chargeInterrupted: boolean;
   extraSpPenalty: number;
   staggerTicksApplied: number;
   killed: boolean;
@@ -109,6 +116,9 @@ export interface DashHitEvent {
   soulGained: number;
   chargeBroken: boolean;
   extraSpPenalty: number;
+  /** Non-'none' when the dash broke an enemy caught in weapon startup/recovery (阻擋失敗破招). */
+  interruptedAttackPhase: WeaponAttackPhase;
+  interruptedWeaponId: WeaponId | null;
   remainingHp: number;
   killed: boolean;
   respawnTicks: number;
@@ -167,13 +177,49 @@ export interface WeaponAttackDeniedEvent {
   currentSp: number;
 }
 
+export interface WeaponHitEvent {
+  type: 'weapon_hit';
+  tick: number;
+  attackerId: string;
+  targetId: string;
+  weaponId: WeaponId;
+  dir: Direction4;
+  hitTile: TileCoord;
+  damageDealt: number;
+  soulGained: number;
+  spRefunded: number;
+  isBackstab: boolean;
+  interceptedDash: boolean;
+  flankGraze: boolean;
+  interceptStopTile: TileCoord | null;
+  interceptStaggerTicks: number;
+  chargeBroken: boolean;
+  chargeInterrupted: boolean;
+  extraSpPenalty: number;
+  remainingHp: number;
+  killed: boolean;
+  x: number;
+  y: number;
+}
+
+export interface WeaponWallHitEvent {
+  type: 'weapon_wall_hit';
+  tick: number;
+  fighterId: string;
+  weaponId: WeaponId;
+  dir: Direction4;
+  blockedTiles: TileCoord[];
+}
+
 export type WorldEvent =
   | DashHitEvent
   | DashClashEvent
   | FighterKillEvent
   | FighterRespawnEvent
   | WeaponAttackStartEvent
-  | WeaponAttackDeniedEvent;
+  | WeaponAttackDeniedEvent
+  | WeaponHitEvent
+  | WeaponWallHitEvent;
 
 export interface SpawnFighterParams {
   id: string;

@@ -206,7 +206,14 @@ export class DebugOverlayRenderer {
       const ox = other.logicX * tile;
       const oy = other.logicY * tile;
       const orPx = other.radius * tile;
-      const boxColor = other.invulnerableTicks > 0 ? 0x67e8f9 : 0x60a5fa;
+      const boxColor =
+        other.staggerTicks > 0
+          ? other.staggerReason === 'intercept'
+            ? 0xf59e0b
+            : 0xf87171
+          : other.invulnerableTicks > 0
+            ? 0x67e8f9
+            : 0x60a5fa;
       this.underGraphics.lineStyle(1.5, boxColor, 0.7);
       this.underGraphics.strokeRect(
         other.occupiedTile.x * tile + 1,
@@ -216,6 +223,10 @@ export class DebugOverlayRenderer {
       );
       this.overGraphics.lineStyle(2, boxColor, 0.95);
       this.overGraphics.strokeCircle(ox, oy, orPx);
+      if (other.staggerTicks > 0) {
+        this.overGraphics.lineStyle(2, boxColor, 0.85);
+        this.overGraphics.strokeCircle(ox, oy, orPx + 5);
+      }
       this.overGraphics.lineStyle(1.5, boxColor, 0.9);
       this.overGraphics.lineBetween(ox - 4, oy, ox + 4, oy);
       this.overGraphics.lineBetween(ox, oy - 4, ox, oy + 4);

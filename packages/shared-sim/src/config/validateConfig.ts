@@ -76,13 +76,17 @@ export function validateBalanceConfig(balance: BalanceConfig): string[] {
     errors.push('dashCollision 參數不合法（傷害、重生/彈回 Tick 須為正數，互撞視窗須為 0~6 整數 Tick）');
   }
   if (
+    !isPositiveInt(balance.weaponCombat.interceptKnockbackTiles) ||
+    balance.weaponCombat.interceptKnockbackTiles > 4 ||
+    !isNonNegativeInt(balance.weaponCombat.interceptKnockbackDurationTicks) ||
+    balance.weaponCombat.interceptKnockbackDurationTicks > balance.weaponCombat.interceptStaggerTicks ||
     !isPositiveInt(balance.weaponCombat.interceptStaggerTicks) ||
     balance.weaponCombat.interceptStaggerTicks > 30 ||
     !Number.isFinite(balance.weaponCombat.backstabMultiplier) ||
     balance.weaponCombat.backstabMultiplier < 1 ||
     balance.weaponCombat.backstabMultiplier > 3
   ) {
-    errors.push('weaponCombat 參數不合法（interceptStaggerTicks 須為 1~30 整數 Tick，backstabMultiplier 須介於 1~3）');
+    errors.push('weaponCombat 參數不合法（interceptKnockbackTiles 須為 1~4 格、彈退時長不得大於截停僵直、interceptStaggerTicks 須為 1~30 整數 Tick，backstabMultiplier 須介於 1~3）');
   }
   if (!isPositiveInt(balance.stepCancel.windowTicks) || !isPositiveInt(balance.stepCancel.slideDurationTicks)) {
     errors.push('stepCancel.windowTicks 與 slideDurationTicks 必須為正整數 Tick');

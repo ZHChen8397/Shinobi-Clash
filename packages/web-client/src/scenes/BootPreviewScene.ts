@@ -40,8 +40,16 @@ const CENTER_LANE_BLUE_TILE: TileCoord = { x: 11, y: 7 };
 const BLUE_ATTACK_TELEGRAPH_TICKS = 18; // 0.6s clear telegraph before Blue launches an active dash
 const BLUE_ATTACK_INTERVAL_TICKS = 75; // 2.5s cadence in auto-attack mode
 const ATTACK_RETRIGGER_BUFFER_TICKS = 3; // 100ms micro-buffer at the end of recovery/cooldown for crisp consecutive swings
+const HIT_STOP_NORMAL_MS = 48; // Render-only tactile freeze on regular melee hit
+const HIT_STOP_HEAVY_MS = 72; // Render-only tactile freeze on backstab / head-on intercept / kill
 
-type DummySparringMode = 'idle' | 'clash_0t' | 'late_2t' | 'blue_attack';
+type DummySparringMode =
+  | 'idle'
+  | 'clash_0t'
+  | 'late_2t'
+  | 'blue_attack'
+  | 'blue_slash_kunai'
+  | 'blue_slash_katana';
 
 interface ActiveBlueTelegraph {
   startTick: number;
@@ -60,7 +68,42 @@ interface VisualRingEffect {
   startRadiusPx: number;
   endRadiusPx: number;
   lineWidth: number;
-  kind: 'scatter' | 'clash' | 'respawn';
+  kind: 'scatter' | 'clash' | 'respawn' | 'weapon_hit' | 'backstab' | 'intercept';
+}
+
+interface HitShakeEffect {
+  startMs: number;
+  durationMs: number;
+  amplitudePx: number;
+  dirX: number;
+  dirY: number;
+}
+
+interface ImpactMarkEffect {
+  textObj: Phaser.GameObjects.Text;
+  originX: number;
+  originY: number;
+  startMs: number;
+  durationMs: number;
+}
+
+interface WallSparkBurst {
+  xPx: number;
+  yPx: number;
+  normalX: number;
+  normalY: number;
+  startMs: number;
+  durationMs: number;
+  angles: number[];
+  lengths: number[];
+}
+
+interface HitStopSlashGhost {
+  xPx: number;
+  yPx: number;
+  weaponId: WeaponId;
+  dir: Direction4;
+  untilMs: number;
 }
 
 interface FloatingBannerEffect {
@@ -112,6 +155,10 @@ function sparringModeLabel(mode: DummySparringMode): string {
       return '藍慢2T(紅勝)';
     case 'blue_attack':
       return '藍主動衝';
+    case 'blue_slash_kunai':
+      return '藍連揮·苦無';
+    case 'blue_slash_katana':
+      return '藍連揮·太刀';
   }
 }
 
@@ -124,6 +171,10 @@ function nextSparringMode(mode: DummySparringMode): DummySparringMode {
     case 'late_2t':
       return 'blue_attack';
     case 'blue_attack':
+      return 'blue_slash_kunai';
+    case 'blue_slash_kunai':
+      return 'blue_slash_katana';
+    case 'blue_slash_katana':
       return 'idle';
   }
 }
@@ -149,10 +200,17 @@ export class BootPreviewScene extends Phaser.Scene {
   private respawnBannerText!: Phaser.GameObjects.Text;
   private controlsHintText!: Phaser.GameObjects.Text;
   private hitFlashUntilById = new Map<string, number>();
+  private hitShakeById = new Map<string, HitShakeEffect>();
   private ringEffects: VisualRingEffect[] = [];
   private floatingBanners: FloatingBannerEffect[] = [];
+  private impactMarks: ImpactMarkEffect[] = [];
+  private wallSparks: WallSparkBurst[] = [];
+  private hitStopUntilMs = 0;
+  private hitStopFrozenAlpha = 0;
+  private hitStopSlashGhost: HitStopSlashGhost | null = null;
 
   private sparringMode: DummySparringMode = 'idle';
+  private dummyFacingLock: Direction4 | null = null;
   private pendingCounterDash: PendingCounterDash | null = null;
   private blueTelegraph: ActiveBlueTelegraph | null = null;
   private nextBlueAutoAttackTick = 0;
@@ -293,8 +351,9 @@ export class BootPreviewScene extends Phaser.Scene {
 
   private refreshControlsHint(): void {
     const modeName = sparringModeLabel(this.sparringMode);
+    const faceTag = this.dummyFacingLock ? `鎖定${directionArrowSymbol(this.dummyFacingLock)}` : '追蹤';
     this.controlsHintText.setText(
-      `左鍵拖曳/死區集氣 | 右鍵/Space 揮砍 | [Tab] 切換苦無/太刀 | [C] 藍忍:${modeName} | [B] 藍衝 | [V] 對位 | [H] 破氣 | [T] 無限技 | [F3] Debug | [R] 重置`,
+      `左鍵拖曳/集氣 | 右鍵/Space 揮砍 | [Tab] 切武 | [C] 藍忍:${modeName} | [F] 藍朝向:${faceTag} | [B] 藍衝 | [V] 對位 | [H] 破氣 | [T] 無限技 | [F3] Debug | [R] 重置`,
     );
   }
 
@@ -531,11 +590,35 @@ export class BootPreviewScene extends Phaser.Scene {
       }
     }
 
-    // Face toward player when stationary; recharge SP in deadzone if running low
+    // Face toward player when stationary (or hold locked facing for sandbox backstab testing); recharge SP if low
     const dx = player.x - dummy.x;
     const dy = player.y - dummy.y;
-    const faceDir: Direction4 =
+    const autoFaceDir: Direction4 =
       Math.abs(dx) >= Math.abs(dy) ? (dx >= 0 ? 'E' : 'W') : dy >= 0 ? 'S' : 'N';
+    const faceDir: Direction4 = this.dummyFacingLock ?? autoFaceDir;
+
+    // Continuous weapon slash modes for testing player getting head-on intercepted (6T) / flank-grazed
+    if (
+      this.sparringMode === 'blue_slash_kunai' ||
+      this.sparringMode === 'blue_slash_katana'
+    ) {
+      const desiredWeapon: WeaponId =
+        this.sparringMode === 'blue_slash_katana' ? 'katana' : 'kunai';
+      const weaponCfg = this.gameConfig.weapons[desiredWeapon];
+      const needCharge = dummy.sp < weaponCfg.spCost && dummy.infiniteSpTicks === 0;
+      return {
+        moveCommand: null,
+        holdInDeadzone: needCharge,
+        facingOverride: faceDir,
+        attackCommand:
+          !needCharge && dummy.attackPhase === 'none' && dummy.attackCooldownTicks === 0,
+        weaponSwitch:
+          dummy.attackPhase === 'none' && dummy.weaponId !== desiredWeapon
+            ? desiredWeapon
+            : null,
+      };
+    }
+
     const shouldCharge = dummy.sp < 48;
 
     return {
@@ -543,6 +626,10 @@ export class BootPreviewScene extends Phaser.Scene {
       holdInDeadzone: shouldCharge,
       facingOverride: faceDir,
     };
+  }
+
+  private fighterSideLabel(fighterId: string): string {
+    return fighterId === LOCAL_PLAYER_ID ? '紅忍' : '藍忍';
   }
 
   private spawnFloatingBanner(
@@ -556,6 +643,25 @@ export class BootPreviewScene extends Phaser.Scene {
     const tile = this.gameConfig.map.tileSizePx;
     const originX = worldX * tile;
     const originY = worldY * tile - 22;
+
+    // Deduplicate identical banner text emitted within 260ms near the same spot,
+    // and nudge distinct overlapping banners upward so rapid events stay crisp.
+    for (let i = this.floatingBanners.length - 1; i >= 0; i -= 1) {
+      const existing = this.floatingBanners[i]!;
+      const nearSameSpot =
+        Math.abs(existing.originX - originX) < 140 && Math.abs(existing.originY - originY) < 42;
+      if (
+        existing.textObj.text === label &&
+        this.lastTimeMs - existing.startMs < 260 &&
+        nearSameSpot
+      ) {
+        existing.textObj.destroy();
+        this.floatingBanners.splice(i, 1);
+      } else if (nearSameSpot && Math.abs(existing.originY - originY) < 30) {
+        existing.originY -= 26;
+      }
+    }
+
     const textObj = this.add
       .text(originX, originY, label, {
         fontSize: '13px',
@@ -576,38 +682,251 @@ export class BootPreviewScene extends Phaser.Scene {
     });
   }
 
+  private spawnImpactMark(
+    worldX: number,
+    worldY: number,
+    symbol: string,
+    color: string,
+    strokeColor = '#020617',
+    durationMs = 340,
+  ): void {
+    const tile = this.gameConfig.map.tileSizePx;
+    const originX = worldX * tile;
+    const originY = worldY * tile - 14;
+    const textObj = this.add
+      .text(originX, originY, symbol, {
+        fontFamily: 'Impact, "Arial Black", sans-serif',
+        fontSize: symbol.length > 1 ? '26px' : '28px',
+        fontStyle: 'bold',
+        color,
+        stroke: strokeColor,
+        strokeThickness: 5,
+      })
+      .setOrigin(0.5, 0.5)
+      .setDepth(33);
+
+    this.impactMarks.push({
+      textObj,
+      originX,
+      originY,
+      startMs: this.lastTimeMs,
+      durationMs,
+    });
+  }
+
+  private triggerHitShake(
+    fighterId: string,
+    dir: Direction4,
+    amplitudePx: number,
+    durationMs: number,
+  ): void {
+    const vec = directionToUnitVector(dir);
+    this.hitShakeById.set(fighterId, {
+      startMs: this.lastTimeMs,
+      durationMs,
+      amplitudePx,
+      dirX: vec.x,
+      dirY: vec.y,
+    });
+  }
+
+  private getHitShakeOffset(fighterId: string): { dx: number; dy: number } {
+    const shake = this.hitShakeById.get(fighterId);
+    if (!shake) return { dx: 0, dy: 0 };
+    const elapsed = this.lastTimeMs - shake.startMs;
+    if (elapsed < 0 || elapsed >= shake.durationMs) {
+      this.hitShakeById.delete(fighterId);
+      return { dx: 0, dy: 0 };
+    }
+    const t = elapsed / shake.durationMs;
+    const damp = (1 - t) * (1 - t);
+    const wave = Math.sin(t * Math.PI * 6);
+    const primary = wave * damp * shake.amplitudePx;
+    const perp = Math.cos(t * Math.PI * 5) * damp * (shake.amplitudePx * 0.35);
+    return {
+      dx: shake.dirX * primary - shake.dirY * perp,
+      dy: shake.dirY * primary + shake.dirX * perp,
+    };
+  }
+
+  private spawnWallSparks(dir: Direction4, blockedTiles: readonly TileCoord[]): void {
+    const tile = this.gameConfig.map.tileSizePx;
+    const vec = directionToUnitVector(dir);
+    const normalX = -vec.x;
+    const normalY = -vec.y;
+    const baseAngle = Math.atan2(normalY, normalX);
+    const offsets = [-1.05, -0.72, -0.38, 0, 0.38, 0.72, 1.05];
+    const lengths = [12, 17, 14, 20, 15, 18, 12];
+
+    for (const cell of blockedTiles) {
+      const edgeX = (cell.x + 0.5 + normalX * 0.48) * tile;
+      const edgeY = (cell.y + 0.5 + normalY * 0.48) * tile;
+      this.wallSparks.push({
+        xPx: edgeX,
+        yPx: edgeY,
+        normalX,
+        normalY,
+        startMs: this.lastTimeMs,
+        durationMs: 220,
+        angles: offsets.map((o) => baseAngle + o),
+        lengths,
+      });
+    }
+  }
+
   private handleWorldEvents(events: readonly WorldEvent[]): void {
     const tile = this.gameConfig.map.tileSizePx;
     const now = this.lastTimeMs;
 
     for (const ev of events) {
-      if (ev.type === 'dash_hit') {
+      if (ev.type === 'weapon_hit') {
+        const isHeavy = ev.isBackstab || ev.interceptedDash || ev.killed || ev.chargeBroken;
+        const hitStopMs = isHeavy ? HIT_STOP_HEAVY_MS : HIT_STOP_NORMAL_MS;
+        this.hitStopUntilMs = Math.max(this.hitStopUntilMs, now + hitStopMs);
+        this.hitStopFrozenAlpha = this.lastAlpha;
+
+        const attacker = this.world.getFighter(ev.attackerId);
+        if (attacker) {
+          this.hitStopSlashGhost = {
+            xPx: attacker.x * tile,
+            yPx: attacker.y * tile,
+            weaponId: ev.weaponId,
+            dir: ev.dir,
+            untilMs: now + hitStopMs + 45,
+          };
+        }
+
+        this.hitFlashUntilById.set(ev.targetId, now + (isHeavy ? 230 : 160));
+        this.triggerHitShake(ev.targetId, ev.dir, isHeavy ? 6.5 : 4.5, isHeavy ? 210 : 150);
+
+        const ringKind = ev.interceptedDash
+          ? 'intercept'
+          : ev.isBackstab
+            ? 'backstab'
+            : 'weapon_hit';
+        const ringColor = ev.killed
+          ? 0xef4444
+          : ev.interceptedDash
+            ? 0x22d3ee
+            : ev.isBackstab
+              ? 0xf97316
+              : 0xfef08a;
+        this.ringEffects.push({
+          xPx: ev.x * tile,
+          yPx: ev.y * tile,
+          startMs: now,
+          durationMs: isHeavy ? 380 : 280,
+          color: ringColor,
+          startRadiusPx: 8,
+          endRadiusPx: isHeavy ? 46 : 34,
+          lineWidth: isHeavy ? 3.5 : 2.5,
+          kind: ringKind,
+        });
+
+        // Classic Shinobi Clash '!' / '!!' impact mark
+        const markSymbol = ev.isBackstab ? '!!' : '!';
+        const markColor = ev.interceptedDash
+          ? '#67e8f9'
+          : ev.isBackstab
+            ? '#fb923c'
+            : '#fef08a';
+        this.spawnImpactMark(ev.x, ev.y, markSymbol, markColor, '#020617', isHeavy ? 400 : 310);
+
+        const attackerLabel = this.fighterSideLabel(ev.attackerId);
+        const refundTag = ev.spRefunded > 0 ? ` +${Math.round(ev.spRefunded)}技` : '';
+        const soulTag = ev.soulGained > 0 ? ` +${Math.round(ev.soulGained)}魂` : '';
+        const dmg = Math.round(ev.damageDealt);
+
+        let label: string;
+        let textColor = '#fef9c3';
+        let bgColor = '#1e293bf2';
+
+        if (ev.killed) {
+          label = `${attackerLabel}${ev.isBackstab ? '背刺斬殺！' : '斬殺！'}-${dmg} HP${refundTag}${soulTag}`;
+          textColor = '#fef08a';
+          bgColor = '#991b1bf5';
+        } else if (ev.interceptedDash) {
+          const dmgText = dmg > 0 ? ` -${dmg} HP` : ' 彈退阻斷';
+          label = `${attackerLabel}正面攔截！彈退截停 ${ev.interceptStaggerTicks}T${dmgText}${refundTag}`;
+          textColor = '#cffafe';
+          bgColor = '#155e75f5';
+        } else if (ev.chargeBroken) {
+          label = `${attackerLabel}破氣斬！-${dmg} HP / -${Math.round(ev.extraSpPenalty)} SP${refundTag}`;
+          textColor = '#fef08a';
+          bgColor = '#9a3412f5';
+        } else if (ev.chargeInterrupted) {
+          label = `${attackerLabel}打斷集氣！-${dmg} HP${refundTag}${soulTag}`;
+          textColor = '#fef3c7';
+          bgColor = '#78350ff2';
+        } else if (ev.isBackstab) {
+          label = `${attackerLabel}背刺 1.25x！-${dmg} HP${refundTag}${soulTag}`;
+          textColor = '#ffedd5';
+          bgColor = '#c2410cf5';
+        } else if (ev.flankGraze) {
+          label = `${attackerLabel}側翼擦過！-${dmg} HP（未中斷衝刺）${refundTag}`;
+          textColor = '#e0f2fe';
+          bgColor = '#075985f2';
+        } else {
+          label = `${attackerLabel}命中！-${dmg} HP${refundTag}${soulTag}`;
+          textColor = '#fef9c3';
+          bgColor = '#3f3f46f0';
+        }
+
+        this.spawnFloatingBanner(ev.x, ev.y, label, textColor, bgColor, isHeavy ? 960 : 780);
+      } else if (ev.type === 'weapon_wall_hit') {
+        this.spawnWallSparks(ev.dir, ev.blockedTiles);
+        if (ev.fighterId === LOCAL_PLAYER_ID) {
+          const firstBlocked = ev.blockedTiles[0];
+          if (firstBlocked) {
+            this.spawnFloatingBanner(
+              firstBlocked.x + 0.5,
+              firstBlocked.y + 0.35,
+              '鏘！掩體遮蔽',
+              '#fde68a',
+              '#451a03eb',
+              520,
+            );
+          }
+        }
+      } else if (ev.type === 'dash_hit') {
         this.hitFlashUntilById.set(ev.targetId, now + 220);
+        const isCounterBreak =
+          ev.interruptedAttackPhase === 'startup' || ev.interruptedAttackPhase === 'recovery';
+        if (isCounterBreak) {
+          this.hitStopUntilMs = Math.max(this.hitStopUntilMs, now + HIT_STOP_HEAVY_MS);
+          this.hitStopFrozenAlpha = this.lastAlpha;
+          this.spawnImpactMark(ev.x, ev.y, '!', '#f87171', '#020617', 420);
+        }
         this.ringEffects.push({
           xPx: ev.x * tile,
           yPx: ev.y * tile,
           startMs: now,
           durationMs: 480,
-          color: ev.killed ? 0xef4444 : 0xc084fc,
+          color: ev.killed ? 0xef4444 : isCounterBreak ? 0xf97316 : 0xc084fc,
           startRadiusPx: 10,
-          endRadiusPx: ev.killed ? 56 : 44,
-          lineWidth: ev.killed ? 4 : 3,
+          endRadiusPx: ev.killed ? 56 : isCounterBreak ? 52 : 44,
+          lineWidth: ev.killed || isCounterBreak ? 4 : 3,
           kind: 'scatter',
         });
 
+        const targetLabel = this.fighterSideLabel(ev.targetId);
         const soulTag = ev.soulGained > 0 ? ` +${Math.round(ev.soulGained)}魂` : '';
         const label = ev.killed
           ? `擊殺！-${Math.round(ev.damageDealt)} HP${soulTag}`
-          : ev.chargeBroken
-            ? `破氣衝撞！-${Math.round(ev.damageDealt)} HP / -${Math.round(ev.extraSpPenalty)} SP`
-            : `魂飛魄散！-${Math.round(ev.damageDealt)} HP${soulTag}`;
+          : ev.interruptedAttackPhase === 'startup'
+            ? `${targetLabel}出手太慢！揮刀阻擋失敗 -${Math.round(ev.damageDealt)} HP`
+            : ev.interruptedAttackPhase === 'recovery'
+              ? `${targetLabel}收刀破綻！揮刀遭破招 -${Math.round(ev.damageDealt)} HP`
+              : ev.chargeBroken
+                ? `${targetLabel}破氣衝撞！-${Math.round(ev.damageDealt)} HP / -${Math.round(ev.extraSpPenalty)} SP`
+                : `${targetLabel}魂飛魄散！-${Math.round(ev.damageDealt)} HP${soulTag}`;
         this.spawnFloatingBanner(
           ev.x,
           ev.y,
           label,
-          ev.killed ? '#fef08a' : '#f5d0fe',
-          ev.killed ? '#991b1bf2' : '#581c87ee',
-          ev.killed ? 1100 : 880,
+          ev.killed || isCounterBreak ? '#fef08a' : '#f5d0fe',
+          ev.killed ? '#991b1bf2' : isCounterBreak ? '#9a3412f5' : '#581c87ee',
+          ev.killed || isCounterBreak ? 1100 : 880,
         );
       } else if (ev.type === 'dash_clash') {
         this.hitFlashUntilById.set(ev.fighterAId, now + 180);
@@ -855,6 +1174,7 @@ export class BootPreviewScene extends Phaser.Scene {
         this.inputMapper.resetInput();
         this.pendingCounterDash = null;
         this.blueTelegraph = null;
+        this.dummyFacingLock = null;
         this.nextBlueAutoAttackTick = 0;
         this.world.resetFighterPosition(LOCAL_PLAYER_ID, redSpawn.x, redSpawn.y, 'E', true);
         this.world.resetFighterPosition(
@@ -866,6 +1186,47 @@ export class BootPreviewScene extends Phaser.Scene {
         );
         this.world.resetMatchScores(true);
         this.hitFlashUntilById.clear();
+        this.hitShakeById.clear();
+        this.hitStopUntilMs = 0;
+        this.hitStopSlashGhost = null;
+        this.refreshControlsHint();
+        return;
+      }
+      if (!event.repeat && event.code === 'KeyF') {
+        // Toggle Blue dummy facing lock (away from player for easy backstab testing vs auto-track)
+        const player = this.world.getFighter(LOCAL_PLAYER_ID);
+        const dummy = this.world.getFighter(DUMMY_BLUE_ID);
+        if (this.dummyFacingLock === null && player && dummy) {
+          const dx = dummy.x - player.x;
+          const dy = dummy.y - player.y;
+          const awayDir: Direction4 =
+            Math.abs(dx) >= Math.abs(dy) ? (dx >= 0 ? 'E' : 'W') : dy >= 0 ? 'S' : 'N';
+          this.dummyFacingLock = awayDir;
+          this.refreshControlsHint();
+          if (dummy.respawnTicks === 0) {
+            this.spawnFloatingBanner(
+              dummy.x,
+              dummy.y,
+              `藍忍鎖定背對 (${directionArrowSymbol(awayDir)}) · 可測背刺 1.25x`,
+              '#ffedd5',
+              '#9a3412f2',
+              920,
+            );
+          }
+        } else {
+          this.dummyFacingLock = null;
+          this.refreshControlsHint();
+          if (dummy && dummy.respawnTicks === 0) {
+            this.spawnFloatingBanner(
+              dummy.x,
+              dummy.y,
+              '藍忍恢復自動面向玩家',
+              '#bfdbfe',
+              '#1e3a8af0',
+              720,
+            );
+          }
+        }
         return;
       }
       if (!event.repeat && event.code === 'KeyC') {
@@ -873,6 +1234,12 @@ export class BootPreviewScene extends Phaser.Scene {
         this.pendingCounterDash = null;
         this.blueTelegraph = null;
         this.nextBlueAutoAttackTick = this.world.getTick() + 15;
+        if (
+          this.sparringMode === 'blue_slash_kunai' ||
+          this.sparringMode === 'blue_slash_katana'
+        ) {
+          this.world.restoreFighterSp(DUMMY_BLUE_ID);
+        }
         this.refreshControlsHint();
         const dummy = this.world.getFighter(DUMMY_BLUE_ID);
         if (dummy && dummy.respawnTicks === 0) {
@@ -991,6 +1358,10 @@ export class BootPreviewScene extends Phaser.Scene {
         banner.textObj.destroy();
       }
       this.floatingBanners = [];
+      for (const mark of this.impactMarks) {
+        mark.textObj.destroy();
+      }
+      this.impactMarks = [];
       if (this.onWindowPointerMove) {
         window.removeEventListener('pointermove', this.onWindowPointerMove);
       }
@@ -1293,8 +1664,11 @@ export class BootPreviewScene extends Phaser.Scene {
       return;
     }
 
-    const interpX = (dummy.prevX + (dummy.x - dummy.prevX) * alpha) * tile;
-    const interpY = (dummy.prevY + (dummy.y - dummy.prevY) * alpha) * tile;
+    const rawInterpX = (dummy.prevX + (dummy.x - dummy.prevX) * alpha) * tile;
+    const rawInterpY = (dummy.prevY + (dummy.y - dummy.prevY) * alpha) * tile;
+    const shake = this.getHitShakeOffset(dummy.id);
+    const interpX = rawInterpX + shake.dx;
+    const interpY = rawInterpY + shake.dy;
     const radiusPx = dummy.radius * tile;
 
     this.renderFighterTrail(dummy, interpX, interpY, alpha);
@@ -1337,8 +1711,21 @@ export class BootPreviewScene extends Phaser.Scene {
       this.actorGraphics.lineStyle(2.5, 0xfbbf24, 0.9);
       this.actorGraphics.strokeCircle(interpX, interpY, radiusPx + 5);
     } else if (dummy.staggerTicks > 0) {
-      this.actorGraphics.lineStyle(3, 0xf87171, 0.95);
+      const isIntercept = dummy.staggerReason === 'intercept';
+      const maxStagger = isIntercept
+        ? this.gameConfig.balance.weaponCombat.interceptStaggerTicks
+        : this.gameConfig.balance.charge.breakStaggerTicks;
+      const staggerRatio = Math.max(0, Math.min(1, dummy.staggerTicks / Math.max(1, maxStagger)));
+      const ringColor = isIntercept ? 0x22d3ee : 0xf87171;
+      this.actorGraphics.lineStyle(3, ringColor, 0.95);
       this.actorGraphics.strokeCircle(interpX, interpY, radiusPx + 5);
+      const sBarW = 38;
+      const sBarX = interpX - sBarW / 2;
+      const sBarY = interpY - radiusPx - 14;
+      this.actorGraphics.fillStyle(0x020617, 0.9);
+      this.actorGraphics.fillRect(sBarX - 1, sBarY - 1, sBarW + 2, 6);
+      this.actorGraphics.fillStyle(ringColor, 1);
+      this.actorGraphics.fillRect(sBarX, sBarY, Math.round(sBarW * staggerRatio), 4);
     }
 
     const isFlashingHit = this.lastTimeMs < (this.hitFlashUntilById.get(dummy.id) ?? 0);
@@ -1393,10 +1780,17 @@ export class BootPreviewScene extends Phaser.Scene {
     }
 
     const invulnTag = dummy.invulnerableTicks > 0 ? ' 無敵' : '';
+    const staggerTag =
+      dummy.staggerTicks > 0
+        ? dummy.staggerReason === 'intercept'
+          ? ` 攔截${dummy.staggerTicks}T`
+          : ` 破氣${dummy.staggerTicks}T`
+        : '';
     const chargeTag = dummy.chargePhase === 'charging' ? ' 集氣' : '';
+    const lockTag = this.dummyFacingLock ? ' 背對' : '';
     this.dummyTagLabel
-      .setText(`藍忍[${sparringModeLabel(this.sparringMode)}] ${Math.round(dummy.hp)}HP${chargeTag}${invulnTag}`)
-      .setPosition(interpX, interpY - radiusPx - 6)
+      .setText(`藍忍[${sparringModeLabel(this.sparringMode)}] ${Math.round(dummy.hp)}HP${staggerTag}${chargeTag}${invulnTag}${lockTag}`)
+      .setPosition(interpX, interpY - radiusPx - (dummy.staggerTicks > 0 ? 18 : 6))
       .setVisible(true);
   }
 
@@ -1416,12 +1810,14 @@ export class BootPreviewScene extends Phaser.Scene {
       this.fxGraphics.lineStyle(fx.lineWidth, fx.color, alpha);
       this.fxGraphics.strokeCircle(fx.xPx, fx.yPx, radius);
 
-      if (fx.kind === 'clash') {
-        // 4 diagonal spark rays on head-on clash
+      if (fx.kind === 'clash' || fx.kind === 'intercept' || fx.kind === 'backstab') {
+        // 4 diagonal spark rays on head-on clash / intercept / backstab
         const inner = radius * 0.55;
         const outer = radius * 1.25;
         const diag = Math.SQRT1_2;
-        this.fxGraphics.lineStyle(2, 0xfef9c3, alpha);
+        const rayColor =
+          fx.kind === 'intercept' ? 0xa5f3fc : fx.kind === 'backstab' ? 0xfdba74 : 0xfef9c3;
+        this.fxGraphics.lineStyle(2, rayColor, alpha);
         this.fxGraphics.lineBetween(fx.xPx - inner * diag, fx.yPx - inner * diag, fx.xPx - outer * diag, fx.yPx - outer * diag);
         this.fxGraphics.lineBetween(fx.xPx + inner * diag, fx.yPx - inner * diag, fx.xPx + outer * diag, fx.yPx - outer * diag);
         this.fxGraphics.lineBetween(fx.xPx - inner * diag, fx.yPx + inner * diag, fx.xPx - outer * diag, fx.yPx + outer * diag);
@@ -1429,6 +1825,91 @@ export class BootPreviewScene extends Phaser.Scene {
       }
     }
     this.ringEffects = activeRings;
+
+    // Render wall-clank spark bursts (weapon_wall_hit)
+    const activeWallSparks: WallSparkBurst[] = [];
+    for (const burst of this.wallSparks) {
+      const elapsed = now - burst.startMs;
+      if (elapsed >= burst.durationMs) continue;
+      activeWallSparks.push(burst);
+
+      const t = Math.max(0, Math.min(1, elapsed / burst.durationMs));
+      const easeOut = 1 - (1 - t) * (1 - t);
+      const fade = 1 - t;
+
+      // Crisp metallic flash at contact point during initial 45%
+      if (t < 0.45) {
+        const coreAlpha = (1 - t / 0.45) * 0.95;
+        this.fxGraphics.fillStyle(0xfef9c3, coreAlpha);
+        this.fxGraphics.fillCircle(burst.xPx, burst.yPx, 5 * (1 - t));
+      }
+
+      for (let i = 0; i < burst.angles.length; i += 1) {
+        const ang = burst.angles[i]!;
+        const maxLen = burst.lengths[i] ?? 14;
+        const innerDist = easeOut * maxLen * 0.65;
+        const outerDist = innerDist + maxLen * (0.55 + 0.45 * (1 - t));
+        const sx = burst.xPx + Math.cos(ang) * innerDist;
+        const sy = burst.yPx + Math.sin(ang) * innerDist;
+        const ex = burst.xPx + Math.cos(ang) * outerDist;
+        const ey = burst.yPx + Math.sin(ang) * outerDist;
+
+        this.fxGraphics.lineStyle(2.5, 0xf97316, 0.85 * fade);
+        this.fxGraphics.lineBetween(sx, sy, ex, ey);
+        this.fxGraphics.lineStyle(1.4, 0xfef08a, 1 * fade);
+        this.fxGraphics.lineBetween(sx, sy, (sx + ex) * 0.5, (sy + ey) * 0.5);
+      }
+    }
+    this.wallSparks = activeWallSparks;
+
+    // Render brief Hit-Stop frozen blade flash ghost (purely visual, 30Hz sim keeps ticking)
+    if (this.hitStopSlashGhost && now < this.hitStopSlashGhost.untilMs) {
+      const ghost = this.hitStopSlashGhost;
+      const tilePx = this.gameConfig.map.tileSizePx;
+      const isKatana = ghost.weaponId === 'katana';
+      const dirVec = directionToUnitVector(ghost.dir);
+      const baseAngle = Math.atan2(dirVec.y, dirVec.x);
+      const arcRadius = isKatana ? tilePx * 1.32 : tilePx * 1.05;
+      const spread = isKatana ? 0.92 : 0.42;
+
+      this.fxGraphics.lineStyle(isKatana ? 8 : 5.5, isKatana ? 0xfbbf24 : 0x38bdf8, 0.6);
+      this.fxGraphics.beginPath();
+      this.fxGraphics.arc(ghost.xPx, ghost.yPx, arcRadius, baseAngle - spread, baseAngle + spread, false);
+      this.fxGraphics.strokePath();
+
+      this.fxGraphics.lineStyle(3, 0xffffff, 0.95);
+      this.fxGraphics.beginPath();
+      this.fxGraphics.arc(
+        ghost.xPx,
+        ghost.yPx,
+        arcRadius + 2,
+        baseAngle - spread * 0.9,
+        baseAngle + spread * 0.9,
+        false,
+      );
+      this.fxGraphics.strokePath();
+    } else {
+      this.hitStopSlashGhost = null;
+    }
+
+    // Animate classic '!' / '!!' impact marks (snappy pop-in then crisp fade)
+    const activeMarks: ImpactMarkEffect[] = [];
+    for (const mark of this.impactMarks) {
+      const elapsed = now - mark.startMs;
+      if (elapsed >= mark.durationMs) {
+        mark.textObj.destroy();
+        continue;
+      }
+      activeMarks.push(mark);
+      const t = Math.max(0, Math.min(1, elapsed / mark.durationMs));
+      const popScale = t < 0.22 ? 0.65 + (t / 0.22) * 0.65 : 1.3 - (t - 0.22) * 0.35;
+      const fade = t < 0.6 ? 1 : 1 - (t - 0.6) / 0.4;
+      mark.textObj
+        .setPosition(mark.originX, mark.originY - t * 18)
+        .setScale(popScale)
+        .setAlpha(Math.max(0, fade));
+    }
+    this.impactMarks = activeMarks;
 
     const activeBanners: FloatingBannerEffect[] = [];
     for (const banner of this.floatingBanners) {
@@ -1461,9 +1942,12 @@ export class BootPreviewScene extends Phaser.Scene {
     this.deadzoneLabel.setVisible(false);
     this.targetDistanceLabel.setVisible(false);
 
+    // Render-only Hit-Stop freezes visual interpolation alpha briefly without pausing 30Hz simulation
+    const renderAlpha = this.lastTimeMs < this.hitStopUntilMs ? this.hitStopFrozenAlpha : alpha;
+
     // Render enemy sparring dummy first
     if (dummy) {
-      this.renderDummyFighter(dummy, alpha);
+      this.renderDummyFighter(dummy, renderAlpha);
     } else {
       this.dummyTagLabel.setVisible(false);
     }
@@ -1486,14 +1970,15 @@ export class BootPreviewScene extends Phaser.Scene {
         : null;
 
     if (player && player.respawnTicks === 0) {
-      const interpX = (player.prevX + (player.x - player.prevX) * alpha) * tile;
-      const interpY = (player.prevY + (player.y - player.prevY) * alpha) * tile;
+      const playerShake = this.getHitShakeOffset(LOCAL_PLAYER_ID);
+      const interpX = (player.prevX + (player.x - player.prevX) * renderAlpha) * tile + playerShake.dx;
+      const interpY = (player.prevY + (player.y - player.prevY) * renderAlpha) * tile + playerShake.dy;
       const radiusPx = player.radius * tile;
       const startRadiusPx = startRadiusTiles * tile;
       const deadzonePx = deadzoneTiles * tile;
 
       // 1. Committed locked dash or clash bounce trail
-      this.renderFighterTrail(player, interpX, interpY, alpha);
+      this.renderFighterTrail(player, interpX, interpY, renderAlpha);
 
       // 2. Live 4-way cardinal grid drag preview (before release)
       if (dragPreview && !dragPreview.inDeadzone && dragPreview.targetTile !== null) {
@@ -1590,11 +2075,16 @@ export class BootPreviewScene extends Phaser.Scene {
       // 3. Generous drag-start ring (1.0 tile), deadzone ring (0.5 tile), charge aura & stagger lock
       const chargeCfg = this.gameConfig.balance.charge;
       if (player.staggerTicks > 0) {
-        const staggerRatio = player.staggerTicks / chargeCfg.breakStaggerTicks;
+        const isIntercept = player.staggerReason === 'intercept';
+        const maxStagger = isIntercept
+          ? this.gameConfig.balance.weaponCombat.interceptStaggerTicks
+          : chargeCfg.breakStaggerTicks;
+        const staggerRatio = Math.max(0, Math.min(1, player.staggerTicks / Math.max(1, maxStagger)));
+        const staggerColor = isIntercept ? 0x22d3ee : 0xef4444;
         const flash = 0.55 + 0.45 * Math.sin(this.lastTimeMs * 0.032);
-        this.actorGraphics.fillStyle(0xef4444, 0.2 * flash);
+        this.actorGraphics.fillStyle(staggerColor, 0.2 * flash);
         this.actorGraphics.fillCircle(interpX, interpY, deadzonePx + 6);
-        this.actorGraphics.lineStyle(3, 0xf87171, 0.95);
+        this.actorGraphics.lineStyle(3, isIntercept ? 0x67e8f9 : 0xf87171, 0.95);
         this.actorGraphics.strokeCircle(interpX, interpY, deadzonePx + 4 + (1 - staggerRatio) * 6);
 
         const barW = 44;
@@ -1603,13 +2093,17 @@ export class BootPreviewScene extends Phaser.Scene {
         const barY = interpY - radiusPx - 16;
         this.actorGraphics.fillStyle(0x020617, 0.9);
         this.actorGraphics.fillRect(barX - 1, barY - 1, barW + 2, barH + 2);
-        this.actorGraphics.fillStyle(0xef4444, 1);
+        this.actorGraphics.fillStyle(staggerColor, 1);
         this.actorGraphics.fillRect(barX, barY, Math.round(barW * staggerRatio), barH);
 
         this.deadzoneLabel
-          .setText(`破氣硬直！操作鎖定 (${player.staggerTicks}T)`)
-          .setColor('#fecaca')
-          .setBackgroundColor('#991b1bf0')
+          .setText(
+            isIntercept
+              ? `攔截僵直！操作鎖定 (${player.staggerTicks}T)`
+              : `破氣硬直！操作鎖定 (${player.staggerTicks}T)`,
+          )
+          .setColor(isIntercept ? '#cffafe' : '#fecaca')
+          .setBackgroundColor(isIntercept ? '#155e75f0' : '#991b1bf0')
           .setPosition(interpX, barY - 4)
           .setVisible(true);
       } else if (!player.isMoving) {
@@ -1801,13 +2295,24 @@ export class BootPreviewScene extends Phaser.Scene {
 
     this.renderEffects();
     if (
+      dummy &&
+      dummy.respawnTicks === 0 &&
+      (dummy.attackPhase !== 'none' || dummy.attackCooldownTicks > 0)
+    ) {
+      const dummyShake = this.getHitShakeOffset(DUMMY_BLUE_ID);
+      const dummyX = (dummy.prevX + (dummy.x - dummy.prevX) * renderAlpha) * tile + dummyShake.dx;
+      const dummyY = (dummy.prevY + (dummy.y - dummy.prevY) * renderAlpha) * tile + dummyShake.dy;
+      this.renderWeaponFsmPreview(dummy, dummyX, dummyY, renderAlpha);
+    }
+    if (
       player &&
       player.respawnTicks === 0 &&
       (player.attackPhase !== 'none' || player.attackCooldownTicks > 0)
     ) {
-      const interpX = (player.prevX + (player.x - player.prevX) * alpha) * tile;
-      const interpY = (player.prevY + (player.y - player.prevY) * alpha) * tile;
-      this.renderWeaponFsmPreview(player, interpX, interpY, alpha);
+      const playerShake = this.getHitShakeOffset(LOCAL_PLAYER_ID);
+      const interpX = (player.prevX + (player.x - player.prevX) * renderAlpha) * tile + playerShake.dx;
+      const interpY = (player.prevY + (player.y - player.prevY) * renderAlpha) * tile + playerShake.dy;
+      this.renderWeaponFsmPreview(player, interpX, interpY, renderAlpha);
     }
 
     const snapshot = buildDebugOverlaySnapshot({
