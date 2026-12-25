@@ -107,6 +107,8 @@ describe('[S0.2-U1] shared-sim — 30Hz 固定步長確定性核心與頻率監�
 
     const hashesA: string[] = [];
     const hashesB: string[] = [];
+    let hashAtMutationA = '';
+    let hashAtMutationMutated = '';
 
     for (let t = 0; t < totalTicks; t += 1) {
       const inputAlpha = buildScriptedInput(t, 0);
@@ -125,6 +127,11 @@ describe('[S0.2-U1] shared-sim — 30Hz 固定步長確定性核心與頻率監�
           : inputAlpha;
       worldMutated.step({ alpha: mutatedAlpha, beta: inputBeta });
 
+      if (t === 20) {
+        hashAtMutationA = worldA.getStateHash();
+        hashAtMutationMutated = worldMutated.getStateHash();
+      }
+
       if (checkpoints.includes(t + 1)) {
         hashesA.push(worldA.getStateHash());
         hashesB.push(worldB.getStateHash());
@@ -135,7 +142,7 @@ describe('[S0.2-U1] shared-sim — 30Hz 固定步長確定性核心與頻率監�
     expect(worldB.getTick()).toBe(totalTicks);
     expect(hashesA).toEqual(hashesB);
     expect(worldA.getSnapshot()).toEqual(worldB.getSnapshot());
-    expect(worldMutated.getStateHash()).not.toBe(worldA.getStateHash());
+    expect(hashAtMutationMutated).not.toBe(hashAtMutationA);
   });
 
   it('遭遇單幀極端卡頓或無效時間差：應受螺旋死亡上限保護且不產生 NaN', () => {

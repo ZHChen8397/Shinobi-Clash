@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>《忍影亂鬥》Shinobi Clash — S1.1-U1 體技魂與移動耗技</title>
+  <title>《忍影亂鬥》Shinobi Clash — S1.1-U2 原地集氣與破氣硬直</title>
   <style>
     * { box-sizing: border-box; }
     html, body {
@@ -208,6 +208,16 @@
       box-shadow: 0 0 0 1px rgba(34, 211, 238, 0.35), 0 0 18px rgba(8, 51, 68, 0.45);
     }
 
+    .combat-dock.charging {
+      border-color: #f59e0b;
+      box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.45), 0 0 20px rgba(146, 64, 14, 0.45);
+    }
+
+    .combat-dock.staggered {
+      border-color: #ef4444;
+      box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.6), 0 0 24px rgba(153, 27, 27, 0.65);
+    }
+
     .hud-gauges {
       display: flex;
       align-items: center;
@@ -343,6 +353,24 @@
       border-color: #06b6d4;
     }
 
+    .hud-status.startup {
+      background: #422006;
+      color: #fef08a;
+      border-color: #ca8a04;
+    }
+
+    .hud-status.charging {
+      background: #78350f;
+      color: #fef3c7;
+      border-color: #fbbf24;
+    }
+
+    .hud-status.staggered {
+      background: #991b1b;
+      color: #fee2e2;
+      border-color: #f87171;
+    }
+
     .hotbar {
       display: flex;
       align-items: center;
@@ -465,7 +493,7 @@
       </div>
 
       <div class="match-right">
-        <span class="stage-pill">M1 / S1.1-U1 原型 HUD</span>
+        <span class="stage-pill">M1 / S1.1-U2 集氣與破氣</span>
         <button id="summary-toggle" class="info-btn" type="button" aria-expanded="false">
           設定摘要
         </button>

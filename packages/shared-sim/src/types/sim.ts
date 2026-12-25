@@ -1,9 +1,11 @@
 import type { Direction4, TeamId, TileCoord } from './config.js';
 
+export type ChargePhase = 'none' | 'startup' | 'charging';
+
 export interface FighterInput {
   /** Committed 4-way grid target tile emitted on drag release; ignored while already moving. */
   moveCommand: TileCoord | null;
-  /** True when left mouse button is held inside the character deadzone (stop / future S1.1 charge). */
+  /** True when left mouse button is held inside the character deadzone (cancel drag / hold to charge). */
   holdInDeadzone: boolean;
   /** 4-quadrant facing derived from cursor position relative to the character (applied while stationary). */
   facingOverride: Direction4 | null;
@@ -37,6 +39,31 @@ export interface FighterState {
   moveSpCostTotal: number;
   moveSpSpent: number;
   isHoldingDeadzone: boolean;
+  chargePhase: ChargePhase;
+  chargeHoldTicks: number;
+  staggerTicks: number;
+}
+
+export interface ApplyHitParams {
+  targetId: string;
+  damage: number;
+  sourceId?: string;
+  /** Whether hitting an actively charging target triggers 破氣硬直 (default: true). */
+  canBreakCharge?: boolean;
+  /** Whether dealing actual HP damage to an enemy grants Soul to `sourceId` (default: true). */
+  grantSoulToAttacker?: boolean;
+}
+
+export interface ApplyHitResult {
+  applied: boolean;
+  targetId: string;
+  damageDealt: number;
+  soulGainedByAttacker: number;
+  chargeBroken: boolean;
+  extraSpPenalty: number;
+  staggerTicksApplied: number;
+  remainingHp: number;
+  remainingSp: number;
 }
 
 export interface SpawnFighterParams {

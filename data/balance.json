@@ -11,12 +11,12 @@
     "dashDurationTicks": 4,
     "moveSpCostPerTile": 8,
     "zeroSpMoveFactor": 0,
-    "lowSpWarningRatio": 0.2
+    "lowSpWarningRatio": 0.2,
+    "soulGainPerDamage": 1.0
   },
   "charge": {
-    "startupTicks": 10,
-    "spRegenPerSec": 38,
-    "soulGainPerSec": 18,
+    "startupTicks": 5,
+    "spRegenPerSec": 25,
     "breakStaggerTicks": 14,
     "breakExtraSpPenalty": 15
   },

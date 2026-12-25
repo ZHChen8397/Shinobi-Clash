@@ -3,6 +3,7 @@ import {
   isTileWalkable,
   resolveQuadrantFacing,
   type CardinalDragPreview,
+  type ChargePhase,
   type Direction4,
   type FighterState,
   type GameConfigBundle,
@@ -112,6 +113,11 @@ export interface DebugActorTelemetry {
   moveStart: { x: number; y: number } | null;
   moveTarget: { x: number; y: number } | null;
   isHoldingDeadzone: boolean;
+  chargePhase: ChargePhase;
+  chargeHoldTicks: number;
+  chargeStartupTicks: number;
+  staggerTicks: number;
+  breakStaggerTicks: number;
   collisionRadiusTiles: number;
   dragStartRadiusTiles: number;
   dragDeadzoneTiles: number;
@@ -328,13 +334,23 @@ export function buildDebugOverlaySnapshot(
         ? resolveQuadrantFacing(dx, dy, fighter.facing, 0.12)
         : fighter.facing;
 
-  const stateLabel = fighter.isMoving
-    ? `鎖定衝刺(${fighter.moveDir ?? fighter.facing})`
-    : dragArmed
-      ? fighter.isHoldingDeadzone || inDeadzone
-        ? '死區取消/集氣'
-        : '4 方位瞄準落點'
-      : '靜止待命';
+  const chargeStartupTicks = config.balance.charge.startupTicks;
+  const breakStaggerTicks = config.balance.charge.breakStaggerTicks;
+
+  const stateLabel =
+    fighter.staggerTicks > 0
+      ? `破氣硬直(${fighter.staggerTicks}/${breakStaggerTicks}T)`
+      : fighter.isMoving
+        ? `鎖定衝刺(${fighter.moveDir ?? fighter.facing})`
+        : fighter.chargePhase === 'charging'
+          ? `原地集氣中(${fighter.chargeHoldTicks}T)`
+          : fighter.chargePhase === 'startup'
+            ? `聚氣起手(${fighter.chargeHoldTicks}/${chargeStartupTicks}T)`
+            : dragArmed
+              ? fighter.isHoldingDeadzone || inDeadzone
+                ? '死區取消/集氣'
+                : '4 方位瞄準落點'
+              : '靜止待命';
 
   const adjacentWalkable: Record<Direction4, boolean> = {
     N: isTileWalkable(config.map, occupiedTile.x, occupiedTile.y - 1),
@@ -393,6 +409,11 @@ export function buildDebugOverlaySnapshot(
           ? { x: fighter.moveTargetX, y: fighter.moveTargetY }
           : null,
       isHoldingDeadzone: fighter.isHoldingDeadzone,
+      chargePhase: fighter.chargePhase,
+      chargeHoldTicks: fighter.chargeHoldTicks,
+      chargeStartupTicks,
+      staggerTicks: fighter.staggerTicks,
+      breakStaggerTicks,
       collisionRadiusTiles: fighter.radius,
       dragStartRadiusTiles: params.dragStartRadiusTiles,
       dragDeadzoneTiles: params.dragDeadzoneTiles,
@@ -429,8 +450,16 @@ export function formatCompactHudLine(
   debugEnabled: boolean,
 ): string {
   const { sim, actor } = snapshot;
+  const statusTag =
+    actor && actor.staggerTicks > 0
+      ? ` [破氣:${actor.staggerTicks}T]`
+      : actor && actor.chargePhase === 'charging'
+        ? ' [集氣中]'
+        : actor && actor.chargePhase === 'startup'
+          ? ` [起手:${actor.chargeHoldTicks}/${actor.chargeStartupTicks}T]`
+          : '';
   const tileStr = actor
-    ? `Tile: (${actor.occupiedTile.x}, ${actor.occupiedTile.y}) | Face: ${actor.facing} | HP:${Math.round(actor.hp)} SP:${Math.round(actor.sp)} 魂:${Math.round(actor.soul)}`
+    ? `Tile: (${actor.occupiedTile.x}, ${actor.occupiedTile.y}) | Face: ${actor.facing} | HP:${Math.round(actor.hp)} SP:${Math.round(actor.sp)} 魂:${Math.round(actor.soul)}${statusTag}`
     : 'No Actor';
   const debugTag = debugEnabled ? '[F3] Debug: ON' : '[F3] Debug: OFF';
   return `Sim: ${sim.simHz.toFixed(1).padStart(5, ' ')} Hz | Render: ${sim.renderFps.toFixed(1).padStart(5, ' ')} FPS | Tick: #${String(sim.tick).padStart(6, '0')} | ${tileStr} | ${debugTag}`;
@@ -466,10 +495,18 @@ export function formatDebugTelemetryLines(snapshot: DebugOverlaySnapshot): strin
   const lineInput = `[INPUT] ${ptrStr} | StartRing: ${input.inStartRadius ? 'IN' : 'OUT'} | Deadzone: ${input.inDeadzone ? 'IN' : 'OUT'} | Drag: ${input.dragArmed ? 'ARMED' : 'OFF'}`;
 
   let lineRay = '[RAYCAST] 待命中（角色起拖圈內按住左鍵拖曳檢視 4 方位格線截斷）';
-  if (input.dragPreview !== null) {
+  if (actor.staggerTicks > 0) {
+    lineRay = `[RAYCAST] STAGGER LOCKED (${actor.staggerTicks}/${actor.breakStaggerTicks}T) — 破氣硬直操作鎖定中`;
+  } else if (input.dragPreview !== null) {
     const pv = input.dragPreview;
     if (pv.inDeadzone) {
-      lineRay = `[RAYCAST] IN DEADZONE（放開取消 / S1.1-U2 長按集氣）| Quad: ${pv.direction}`;
+      const chargeStr =
+        actor.chargePhase === 'charging'
+          ? `CHARGING ${actor.chargeHoldTicks}T`
+          : actor.chargePhase === 'startup'
+            ? `STARTUP ${actor.chargeHoldTicks}/${actor.chargeStartupTicks}T`
+            : 'HOLD';
+      lineRay = `[RAYCAST] IN DEADZONE (${chargeStr}｜放開取消 / 持續按住集氣) | Quad: ${pv.direction}`;
     } else {
       const targetStr = pv.targetTile
         ? `(${pv.targetTile.x},${pv.targetTile.y})`

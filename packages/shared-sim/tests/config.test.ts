@@ -68,6 +68,14 @@ describe('[S0.1] shared-sim — 資料驅動設定與驗證', () => {
     badDashDuration.fighter.dashDurationTicks = 0;
     expect(validateBalanceConfig(badDashDuration).length).toBeGreaterThan(0);
 
+    const badCharge = structuredClone(config.balance);
+    badCharge.charge.spRegenPerSec = 0;
+    expect(validateBalanceConfig(badCharge).length).toBeGreaterThan(0);
+
+    const badSoulGain = structuredClone(config.balance);
+    badSoulGain.fighter.soulGainPerDamage = -1;
+    expect(validateBalanceConfig(badSoulGain).length).toBeGreaterThan(0);
+
     const badWeapons = structuredClone(config.weapons);
     badWeapons.kunai.startupTicks = 2.5;
     expect(validateWeaponsConfig(badWeapons).length).toBeGreaterThan(0);

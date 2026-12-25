@@ -55,16 +55,22 @@ export class ResourceHud {
     if (!fighter || !this.barEl) return;
 
     const fighterCfg = this.config.balance.fighter;
+    const chargeCfg = this.config.balance.charge;
     const hpRatio = Math.max(0, Math.min(1, fighter.hp / fighterCfg.maxHp));
     const spRatio = Math.max(0, Math.min(1, fighter.sp / fighterCfg.maxSp));
     const soulRatio = Math.max(0, Math.min(1, fighter.soul / fighterCfg.maxSoul));
     const budget = computeMoveSpBudget(fighter.sp, fighter.infiniteSpTicks, fighterCfg);
     const pulse = 0.55 + 0.45 * Math.sin(timeMs * 0.014);
+    const isStaggered = fighter.staggerTicks > 0;
+    const isCharging = fighter.chargePhase === 'charging';
+    const isStartup = fighter.chargePhase === 'startup';
 
-    this.barEl.classList.toggle('infinite-sp', fighter.infiniteSpTicks > 0);
+    this.barEl.classList.toggle('staggered', isStaggered);
+    this.barEl.classList.toggle('charging', !isStaggered && isCharging);
+    this.barEl.classList.toggle('infinite-sp', !isStaggered && fighter.infiniteSpTicks > 0);
     this.barEl.classList.toggle(
       'low-sp',
-      fighter.infiniteSpTicks === 0 && fighter.lowSpWarning,
+      !isStaggered && !isCharging && fighter.infiniteSpTicks === 0 && fighter.lowSpWarning,
     );
 
     if (this.hpValEl) {
@@ -81,14 +87,17 @@ export class ResourceHud {
     }
     if (this.spFillEl) {
       this.spFillEl.style.width = `${(spRatio * 100).toFixed(1)}%`;
-      this.spFillEl.style.backgroundColor =
-        fighter.infiniteSpTicks > 0
-          ? '#22d3ee'
-          : fighter.lowSpWarning
-            ? '#ef4444'
-            : '#38bdf8';
+      this.spFillEl.style.backgroundColor = isStaggered
+        ? '#ef4444'
+        : isCharging
+          ? '#fbbf24'
+          : fighter.infiniteSpTicks > 0
+            ? '#22d3ee'
+            : fighter.lowSpWarning
+              ? '#ef4444'
+              : '#38bdf8';
       this.spFillEl.style.opacity =
-        fighter.infiniteSpTicks === 0 && fighter.lowSpWarning
+        isStaggered || (!isCharging && fighter.infiniteSpTicks === 0 && fighter.lowSpWarning)
           ? pulse.toFixed(2)
           : '1';
     }
@@ -98,6 +107,7 @@ export class ResourceHud {
     }
     if (this.soulFillEl) {
       this.soulFillEl.style.width = `${(soulRatio * 100).toFixed(1)}%`;
+      this.soulFillEl.style.backgroundColor = '#c084fc';
     }
 
     if (this.coinsValEl) {
@@ -106,13 +116,23 @@ export class ResourceHud {
 
     if (this.statusEl) {
       this.statusEl.className = 'hud-status';
-      if (fighter.infiniteSpTicks > 0) {
+      if (isStaggered) {
+        const sec = (fighter.staggerTicks / this.config.balance.tickRate).toFixed(2);
+        this.statusEl.classList.add('staggered');
+        this.statusEl.textContent = `破氣硬直 · 鎖定 ${fighter.staggerTicks}T (${sec}s)`;
+      } else if (isCharging) {
+        this.statusEl.classList.add('charging');
+        this.statusEl.textContent = `集氣中 · +${chargeCfg.spRegenPerSec}技/s`;
+      } else if (isStartup) {
+        this.statusEl.classList.add('startup');
+        this.statusEl.textContent = `聚氣起手 ${fighter.chargeHoldTicks}/${chargeCfg.startupTicks}T`;
+      } else if (fighter.infiniteSpTicks > 0) {
         const sec = (fighter.infiniteSpTicks / this.config.balance.tickRate).toFixed(1);
         this.statusEl.classList.add('infinite');
         this.statusEl.textContent = `無限技 ${sec}s · 不限距離`;
       } else if (!budget.canMove) {
         this.statusEl.classList.add('empty');
-        this.statusEl.textContent = `技耗盡 · 強制停步 (<${fighterCfg.moveSpCostPerTile} SP)`;
+        this.statusEl.textContent = `技耗盡 · 死區長按集氣 (<${fighterCfg.moveSpCostPerTile} SP)`;
       } else if (budget.isZeroSpLimp) {
         this.statusEl.classList.add('limp');
         this.statusEl.textContent = `低技跛行 · 限 1 格 (${budget.dashDurationTicks}T)`;

@@ -64,6 +64,12 @@ export class BootPreviewScene extends Phaser.Scene {
   private telemetryText!: Phaser.GameObjects.Text;
   private deadzoneLabel!: Phaser.GameObjects.Text;
   private targetDistanceLabel!: Phaser.GameObjects.Text;
+  private hitFeedbackText!: Phaser.GameObjects.Text;
+  private hitFeedbackUntilMs = 0;
+  private hitFeedbackStartMs = 0;
+  private hitFeedbackOriginX = 0;
+  private hitFeedbackOriginY = 0;
+  private hitFlashUntilMs = 0;
   private lastAlpha = 0;
   private lastTicksExecuted = 0;
   private lastDroppedMs = 0;
@@ -111,7 +117,7 @@ export class BootPreviewScene extends Phaser.Scene {
     this.actorGraphics = this.add.graphics().setDepth(20);
 
     this.deadzoneLabel = this.add
-      .text(0, 0, '死區：放開取消 / 長按集氣 (S1.1)', {
+      .text(0, 0, '死區：放開取消 / 持續按住集氣', {
         fontSize: '11px',
         color: '#fef08a',
         backgroundColor: '#0f172ad9',
@@ -133,6 +139,18 @@ export class BootPreviewScene extends Phaser.Scene {
       .setDepth(25)
       .setVisible(false);
 
+    this.hitFeedbackText = this.add
+      .text(0, 0, '', {
+        fontSize: '13px',
+        fontStyle: 'bold',
+        color: '#fecaca',
+        backgroundColor: '#7f1d1df2',
+        padding: { x: 7, y: 3 },
+      })
+      .setOrigin(0.5, 1)
+      .setDepth(30)
+      .setVisible(false);
+
     this.telemetryText = this.add
       .text(16, 12, '', {
         fontFamily: 'Consolas, "Courier New", monospace',
@@ -143,13 +161,13 @@ export class BootPreviewScene extends Phaser.Scene {
       })
       .setDepth(35);
 
-    const dashTicks = this.gameConfig.balance.fighter.dashDurationTicks;
     const spPerTile = this.gameConfig.balance.fighter.moveSpCostPerTile;
+    const chargeCfg = this.gameConfig.balance.charge;
     this.add
       .text(
         16,
         this.gameConfig.map.height * this.gameConfig.map.tileSizePx - 36,
-        `左鍵拖曳→放開 4 方位 ${dashTicks}-Tick 衝刺（${spPerTile} SP/格，依技截斷距離）| [T] 測試 5s 無限技 | [F3] Debug | [R] 重置體技魂`,
+        `左鍵拖曳衝刺（${spPerTile} SP/格）| 死區長按集氣（${chargeCfg.startupTicks}T起手 +${chargeCfg.spRegenPerSec}技/s，不回魂）| [H] 模擬受擊測破氣 | [T] 5s無限技 | [F3] Debug | [R] 重置`,
         {
           fontSize: '12px',
           color: '#cbd5e1',
@@ -167,11 +185,14 @@ export class BootPreviewScene extends Phaser.Scene {
     const stepResult = this.fixedLoop.advance(delta, () => {
       const player = this.world.getFighter(LOCAL_PLAYER_ID);
       if (!player) return;
+      if (player.staggerTicks > 0 && this.inputMapper.isDragArmed()) {
+        this.inputMapper.resetInput();
+      }
       const input = this.inputMapper.sampleInput(
         player.x,
         player.y,
         player.facing,
-        player.isMoving,
+        player.isMoving || player.staggerTicks > 0,
       );
       this.world.step({ [LOCAL_PLAYER_ID]: input });
     });
@@ -226,7 +247,7 @@ export class BootPreviewScene extends Phaser.Scene {
         pointer.button,
         player.x,
         player.y,
-        !player.isMoving,
+        !player.isMoving && player.staggerTicks === 0,
       );
     });
 
@@ -277,11 +298,45 @@ export class BootPreviewScene extends Phaser.Scene {
       if (!event.repeat && event.code === 'KeyR') {
         this.inputMapper.resetInput();
         this.world.resetFighterPosition(LOCAL_PLAYER_ID, spawn.x, spawn.y, 'E', true);
+        this.hitFeedbackUntilMs = 0;
+        this.hitFlashUntilMs = 0;
         return;
       }
       if (!event.repeat && event.code === 'KeyT') {
         // S1.1-U1 sandbox test key: grant 5 seconds (150 ticks) of infinite SP (神水 preview)
         this.world.grantInfiniteSp(LOCAL_PLAYER_ID, this.gameConfig.balance.tickRate * 5);
+        return;
+      }
+      if (!event.repeat && event.code === 'KeyH') {
+        // S1.1-U2 sandbox test key: simulate incoming hit (15 dmg) to test 破氣硬直 during charging
+        const before = this.world.getFighter(LOCAL_PLAYER_ID);
+        if (!before) return;
+        const wasStartup = before.chargePhase === 'startup';
+        const hit = this.world.applyHit({
+          targetId: LOCAL_PLAYER_ID,
+          damage: 15,
+          sourceId: 'sandbox_dummy',
+        });
+        if (hit.applied) {
+          if (hit.chargeBroken) {
+            this.inputMapper.resetInput();
+          }
+          const now = this.lastTimeMs;
+          this.hitFeedbackStartMs = now;
+          this.hitFeedbackUntilMs = now + (hit.chargeBroken ? 850 : 600);
+          this.hitFlashUntilMs = now + (hit.chargeBroken ? 260 : 140);
+          this.hitFeedbackOriginX = before.x * tile;
+          this.hitFeedbackOriginY = before.y * tile - before.radius * tile - 14;
+          const label = hit.chargeBroken
+            ? `破氣！-${Math.round(hit.damageDealt)} HP / -${Math.round(hit.extraSpPenalty)} SP（硬直 ${hit.staggerTicksApplied}T）`
+            : wasStartup
+              ? `-${Math.round(hit.damageDealt)} HP（起手中斷）`
+              : `-${Math.round(hit.damageDealt)} HP`;
+          this.hitFeedbackText
+            .setText(label)
+            .setColor(hit.chargeBroken ? '#fef08a' : '#fecaca')
+            .setBackgroundColor(hit.chargeBroken ? '#991b1bf5' : '#7f1d1de6');
+        }
       }
     };
 
@@ -390,7 +445,7 @@ export class BootPreviewScene extends Phaser.Scene {
     this.targetDistanceLabel.setVisible(false);
 
     const dragPreview =
-      player && !player.isMoving
+      player && !player.isMoving && player.staggerTicks === 0
         ? this.inputMapper.getDragPreview(
             player.x,
             player.y,
@@ -489,7 +544,7 @@ export class BootPreviewScene extends Phaser.Scene {
         this.previewGraphics.lineStyle(2.5, 0xef4444, 0.95);
         this.previewGraphics.strokeCircle(interpX, interpY, radiusPx + 7);
         this.targetDistanceLabel
-          .setText('技不足 · 強制停步（[R] 回滿 / U2 集氣）')
+          .setText('技不足 · 請於死區長按集氣（或 [R] 重置）')
           .setColor('#fecaca')
           .setBackgroundColor('#7f1d1df0')
           .setPosition(interpX, interpY - startRadiusPx - 8)
@@ -519,9 +574,35 @@ export class BootPreviewScene extends Phaser.Scene {
         }
       }
 
-      // 3. Generous drag-start ring (1.0 tile) & deadzone ring (0.5 tile) when stationary
+      // 3. Generous drag-start ring (1.0 tile), deadzone ring (0.5 tile), charge aura & stagger lock
       // (When F3 Debug is ON, DebugOverlayRenderer draws full annotated rings instead)
-      if (!player.isMoving) {
+      const chargeCfg = this.gameConfig.balance.charge;
+      if (player.staggerTicks > 0) {
+        const staggerRatio = player.staggerTicks / chargeCfg.breakStaggerTicks;
+        const flash = 0.55 + 0.45 * Math.sin(this.lastTimeMs * 0.032);
+        // Crimson shockwave ring around body
+        this.actorGraphics.fillStyle(0xef4444, 0.2 * flash);
+        this.actorGraphics.fillCircle(interpX, interpY, deadzonePx + 6);
+        this.actorGraphics.lineStyle(3, 0xf87171, 0.95);
+        this.actorGraphics.strokeCircle(interpX, interpY, deadzonePx + 4 + (1 - staggerRatio) * 6);
+
+        // Overhead stagger countdown bar
+        const barW = 44;
+        const barH = 5;
+        const barX = interpX - barW / 2;
+        const barY = interpY - radiusPx - 16;
+        this.actorGraphics.fillStyle(0x020617, 0.9);
+        this.actorGraphics.fillRect(barX - 1, barY - 1, barW + 2, barH + 2);
+        this.actorGraphics.fillStyle(0xef4444, 1);
+        this.actorGraphics.fillRect(barX, barY, Math.round(barW * staggerRatio), barH);
+
+        this.deadzoneLabel
+          .setText(`破氣硬直！操作鎖定 (${player.staggerTicks}T)`)
+          .setColor('#fecaca')
+          .setBackgroundColor('#991b1bf0')
+          .setPosition(interpX, barY - 4)
+          .setVisible(true);
+      } else if (!player.isMoving) {
         if (!debugEnabled) {
           const inStartRing = this.inputMapper.isPointerInStartRadius(player.x, player.y);
           if (this.inputMapper.isDragArmed()) {
@@ -538,14 +619,61 @@ export class BootPreviewScene extends Phaser.Scene {
           }
         }
 
-        if (player.isHoldingDeadzone || dragPreview?.inDeadzone) {
+        if (player.chargePhase === 'charging') {
+          // Active charging aura: pulsing golden-cyan SP recovery energy rings
+          const wave = (this.lastTimeMs * 0.004) % 1;
+          const pulse = 0.6 + 0.4 * Math.sin(this.lastTimeMs * 0.018);
+          this.actorGraphics.fillStyle(0xf59e0b, 0.2 * pulse);
+          this.actorGraphics.fillCircle(interpX, interpY, deadzonePx + 6);
+          this.actorGraphics.lineStyle(3, 0xfbbf24, 0.95);
+          this.actorGraphics.strokeCircle(interpX, interpY, radiusPx + 5 + wave * 12);
+          this.actorGraphics.lineStyle(2, 0x38bdf8, 0.85 * (1 - wave * 0.5));
+          this.actorGraphics.strokeCircle(interpX, interpY, deadzonePx + 8 - wave * 10);
+
+          this.deadzoneLabel
+            .setText(`集氣中 +${chargeCfg.spRegenPerSec}技/s（[H] 測破氣）`)
+            .setColor('#fef3c7')
+            .setBackgroundColor('#78350ff0')
+            .setPosition(interpX, interpY - startRadiusPx - 6)
+            .setVisible(true);
+        } else if (player.chargePhase === 'startup') {
+          // Charge startup progress arc (1..startupTicks)
+          const ratio = Math.min(1, player.chargeHoldTicks / chargeCfg.startupTicks);
+          if (!debugEnabled) {
+            this.actorGraphics.fillStyle(0xf59e0b, 0.18);
+            this.actorGraphics.fillCircle(interpX, interpY, deadzonePx + 2);
+          }
+          this.actorGraphics.lineStyle(3.5, 0xfde047, 0.95);
+          this.actorGraphics.beginPath();
+          this.actorGraphics.arc(
+            interpX,
+            interpY,
+            deadzonePx + 2,
+            -Math.PI / 2,
+            -Math.PI / 2 + Math.PI * 2 * ratio,
+            false,
+          );
+          this.actorGraphics.strokePath();
+
+          this.deadzoneLabel
+            .setText(`聚氣起手 ${player.chargeHoldTicks}/${chargeCfg.startupTicks}T（放開取消）`)
+            .setColor('#fef08a')
+            .setBackgroundColor('#422006e6')
+            .setPosition(interpX, interpY - startRadiusPx - 6)
+            .setVisible(true);
+        } else if (player.isHoldingDeadzone || dragPreview?.inDeadzone) {
           if (!debugEnabled) {
             this.actorGraphics.fillStyle(0xf59e0b, 0.24);
             this.actorGraphics.fillCircle(interpX, interpY, deadzonePx + 2);
             this.actorGraphics.lineStyle(2.5, 0xfbbf24, 0.95);
             this.actorGraphics.strokeCircle(interpX, interpY, deadzonePx + 2);
           }
-          this.deadzoneLabel.setPosition(interpX, interpY - startRadiusPx - 6).setVisible(true);
+          this.deadzoneLabel
+            .setText('死區：放開取消 / 持續按住集氣')
+            .setColor('#fef08a')
+            .setBackgroundColor('#0f172ad9')
+            .setPosition(interpX, interpY - startRadiusPx - 6)
+            .setVisible(true);
         } else if (!debugEnabled) {
           this.actorGraphics.lineStyle(1, 0x94a3b8, 0.45);
           this.actorGraphics.strokeCircle(interpX, interpY, deadzonePx);
@@ -562,7 +690,13 @@ export class BootPreviewScene extends Phaser.Scene {
       }
 
       // 5. Ninja body
-      if (player.infiniteSpTicks > 0) {
+      if (player.staggerTicks > 0) {
+        this.actorGraphics.lineStyle(3, 0xf87171, 0.95);
+        this.actorGraphics.strokeCircle(interpX, interpY, radiusPx + 4);
+      } else if (player.chargePhase === 'charging') {
+        this.actorGraphics.lineStyle(3, 0xfbbf24, 0.95);
+        this.actorGraphics.strokeCircle(interpX, interpY, radiusPx + 4);
+      } else if (player.infiniteSpTicks > 0) {
         this.actorGraphics.lineStyle(3, 0x22d3ee, 0.8);
         this.actorGraphics.strokeCircle(interpX, interpY, radiusPx + 4);
       } else if (player.lowSpWarning) {
@@ -570,9 +704,19 @@ export class BootPreviewScene extends Phaser.Scene {
         this.actorGraphics.lineStyle(2.5, 0xef4444, pulse);
         this.actorGraphics.strokeCircle(interpX, interpY, radiusPx + 4);
       }
-      this.actorGraphics.fillStyle(player.isMoving ? 0xf97316 : 0xef4444, 0.95);
+      const isFlashingHit = this.lastTimeMs < this.hitFlashUntilMs;
+      const bodyColor = isFlashingHit
+        ? 0xfef08a
+        : player.staggerTicks > 0
+          ? 0x991b1b
+          : player.chargePhase === 'charging'
+            ? 0xf59e0b
+            : player.isMoving
+              ? 0xf97316
+              : 0xef4444;
+      this.actorGraphics.fillStyle(bodyColor, 0.95);
       this.actorGraphics.fillCircle(interpX, interpY, radiusPx);
-      this.actorGraphics.lineStyle(2, 0xfef2f2, 1);
+      this.actorGraphics.lineStyle(2, player.staggerTicks > 0 ? 0xfca5a5 : 0xfef2f2, 1);
       this.actorGraphics.strokeCircle(interpX, interpY, radiusPx);
 
       // 5b. Compact overhead/underfoot SP gauge directly below the ninja
@@ -615,6 +759,18 @@ export class BootPreviewScene extends Phaser.Scene {
         baseX - perpX * halfWidth,
         baseY - perpY * halfWidth,
       );
+
+      // 7. Floating hit / charge-break popup feedback
+      if (this.lastTimeMs < this.hitFeedbackUntilMs) {
+        const total = Math.max(1, this.hitFeedbackUntilMs - this.hitFeedbackStartMs);
+        const progress = Math.min(1, Math.max(0, (this.lastTimeMs - this.hitFeedbackStartMs) / total));
+        this.hitFeedbackText
+          .setPosition(this.hitFeedbackOriginX, this.hitFeedbackOriginY - progress * 26)
+          .setAlpha(1 - progress * 0.65)
+          .setVisible(true);
+      } else {
+        this.hitFeedbackText.setVisible(false);
+      }
     }
 
     const snapshot = buildDebugOverlaySnapshot({

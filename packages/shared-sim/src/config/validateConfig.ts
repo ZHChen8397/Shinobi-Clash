@@ -51,8 +51,17 @@ export function validateBalanceConfig(balance: BalanceConfig): string[] {
   if (balance.fighter.lowSpWarningRatio <= 0 || balance.fighter.lowSpWarningRatio >= 1) {
     errors.push('lowSpWarningRatio 必須介於 (0, 1) 之間');
   }
+  if (balance.fighter.soulGainPerDamage < 0) {
+    errors.push('fighter.soulGainPerDamage 不可為負數');
+  }
   if (!isPositiveInt(balance.charge.startupTicks) || !isPositiveInt(balance.charge.breakStaggerTicks)) {
     errors.push('charge.startupTicks 與 breakStaggerTicks 必須為正整數 Tick');
+  }
+  if (
+    balance.charge.spRegenPerSec <= 0 ||
+    balance.charge.breakExtraSpPenalty < 0
+  ) {
+    errors.push('charge.spRegenPerSec 必須大於 0，breakExtraSpPenalty 不可為負數');
   }
   if (!isPositiveInt(balance.stepCancel.windowTicks) || !isPositiveInt(balance.stepCancel.slideDurationTicks)) {
     errors.push('stepCancel.windowTicks 與 slideDurationTicks 必須為正整數 Tick');

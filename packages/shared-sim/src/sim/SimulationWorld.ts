@@ -1,6 +1,8 @@
 import type { Direction4, GameConfigBundle } from '../types/config.js';
 import {
   IDLE_FIGHTER_INPUT,
+  type ApplyHitParams,
+  type ApplyHitResult,
   type FighterInput,
   type FighterState,
   type SpawnFighterParams,
@@ -122,6 +124,9 @@ export class SimulationWorld {
       moveSpCostTotal: 0,
       moveSpSpent: 0,
       isHoldingDeadzone: false,
+      chargePhase: 'none',
+      chargeHoldTicks: 0,
+      staggerTicks: 0,
     };
 
     this.fighters.set(fighter.id, fighter);
@@ -160,6 +165,9 @@ export class SimulationWorld {
     fighter.moveSpCostTotal = 0;
     fighter.moveSpSpent = 0;
     fighter.isHoldingDeadzone = false;
+    fighter.chargePhase = 'none';
+    fighter.chargeHoldTicks = 0;
+    fighter.staggerTicks = 0;
     if (facing !== undefined) {
       fighter.facing = facing;
     }
@@ -180,6 +188,88 @@ export class SimulationWorld {
     fighter.infiniteSpTicks = Math.max(fighter.infiniteSpTicks, ticks);
   }
 
+  /**
+   * Authoritatively applies an incoming hit to a fighter.
+   * If the fighter is actively charging (`chargePhase === 'charging'`) and `canBreakCharge !== false`,
+   * triggers 破氣硬直: cancels charge, locks all actions for `breakStaggerTicks`, and deducts `breakExtraSpPenalty` SP.
+   * Getting hit during `startup` interrupts focus without applying the full 破氣硬直 penalty.
+   */
+  applyHit(params: ApplyHitParams): ApplyHitResult {
+    const fighter = this.fighters.get(params.targetId);
+    if (!fighter) {
+      return {
+        applied: false,
+        targetId: params.targetId,
+        damageDealt: 0,
+        soulGainedByAttacker: 0,
+        chargeBroken: false,
+        extraSpPenalty: 0,
+        staggerTicksApplied: 0,
+        remainingHp: 0,
+        remainingSp: 0,
+      };
+    }
+
+    const { maxHp, maxSp, maxSoul, lowSpWarningRatio, soulGainPerDamage } =
+      this.config.balance.fighter;
+    const { breakStaggerTicks, breakExtraSpPenalty } = this.config.balance.charge;
+    const rawDamage = Number.isFinite(params.damage) && params.damage > 0 ? params.damage : 0;
+
+    const prevHp = fighter.hp;
+    fighter.hp = clampResource(fighter.hp - rawDamage, maxHp);
+    const damageDealt = normalizeZero(prevHp - fighter.hp);
+
+    // Soul is collected strictly by dealing actual damage to an enemy (weapon / dash collision / attack skill)
+    let soulGainedByAttacker = 0;
+    const grantSoul = params.grantSoulToAttacker ?? true;
+    if (grantSoul && damageDealt > 0 && params.sourceId !== undefined) {
+      const attacker = this.fighters.get(params.sourceId);
+      if (attacker && attacker.id !== fighter.id && attacker.team !== fighter.team) {
+        const prevSoul = attacker.soul;
+        attacker.soul = clampResource(
+          attacker.soul + damageDealt * soulGainPerDamage,
+          maxSoul,
+        );
+        soulGainedByAttacker = normalizeZero(attacker.soul - prevSoul);
+      }
+    }
+
+    const canBreakCharge = params.canBreakCharge ?? true;
+    let chargeBroken = false;
+    let extraSpPenalty = 0;
+    let staggerTicksApplied = 0;
+
+    if (canBreakCharge && fighter.chargePhase === 'charging') {
+      chargeBroken = true;
+      staggerTicksApplied = breakStaggerTicks;
+      fighter.chargePhase = 'none';
+      fighter.chargeHoldTicks = 0;
+      fighter.isHoldingDeadzone = false;
+      fighter.staggerTicks = Math.max(fighter.staggerTicks, breakStaggerTicks);
+
+      const prevSp = fighter.sp;
+      fighter.sp = clampResource(fighter.sp - breakExtraSpPenalty, maxSp);
+      extraSpPenalty = normalizeZero(prevSp - fighter.sp);
+    } else if (canBreakCharge && fighter.chargePhase === 'startup') {
+      fighter.chargePhase = 'none';
+      fighter.chargeHoldTicks = 0;
+    }
+
+    fighter.lowSpWarning = isLowSpWarning(fighter.sp, maxSp, lowSpWarningRatio);
+
+    return {
+      applied: true,
+      targetId: fighter.id,
+      damageDealt,
+      soulGainedByAttacker,
+      chargeBroken,
+      extraSpPenalty,
+      staggerTicksApplied,
+      remainingHp: fighter.hp,
+      remainingSp: fighter.sp,
+    };
+  }
+
   getFighter(id: string): FighterState | undefined {
     const fighter = this.fighters.get(id);
     return fighter ? cloneFighter(fighter) : undefined;
@@ -193,6 +283,7 @@ export class SimulationWorld {
 
   step(inputsByFighter: Readonly<Record<string, FighterInput>> = {}): WorldSnapshot {
     const fighterCfg = this.config.balance.fighter;
+    const chargeCfg = this.config.balance.charge;
     const { maxSp, lowSpWarningRatio } = fighterCfg;
     const minTileX = 1;
     const maxTileX = Math.max(1, this.config.map.width - 2);
@@ -207,6 +298,32 @@ export class SimulationWorld {
       const input = inputsByFighter[id] ?? IDLE_FIGHTER_INPUT;
       fighter.prevX = fighter.x;
       fighter.prevY = fighter.y;
+
+      // Operation lock during 破氣硬直: blocks movement, charging, and facing changes for exact breakStaggerTicks
+      if (fighter.staggerTicks > 0) {
+        fighter.vx = 0;
+        fighter.vy = 0;
+        fighter.isMoving = false;
+        fighter.moveDir = null;
+        fighter.moveStartX = null;
+        fighter.moveStartY = null;
+        fighter.moveTargetX = null;
+        fighter.moveTargetY = null;
+        fighter.moveElapsedTicks = 0;
+        fighter.moveDurationTicks = 0;
+        fighter.moveSpCostTotal = 0;
+        fighter.moveSpSpent = 0;
+        fighter.isHoldingDeadzone = false;
+        fighter.chargePhase = 'none';
+        fighter.chargeHoldTicks = 0;
+        fighter.staggerTicks -= 1;
+
+        if (fighter.infiniteSpTicks > 0) {
+          fighter.infiniteSpTicks -= 1;
+        }
+        fighter.lowSpWarning = isLowSpWarning(fighter.sp, maxSp, lowSpWarningRatio);
+        continue;
+      }
 
       // Accept a new 4-way grid move command ONLY when stationary (transit is strictly locked).
       if (!fighter.isMoving && input.moveCommand !== null) {
@@ -269,6 +386,8 @@ export class SimulationWorld {
               fighter.moveSpCostTotal = totalSpCost;
               fighter.moveSpSpent = 0;
               fighter.isHoldingDeadzone = false;
+              fighter.chargePhase = 'none';
+              fighter.chargeHoldTicks = 0;
             }
           }
         }
@@ -318,6 +437,8 @@ export class SimulationWorld {
         fighter.vx = normalizeZero((fighter.x - fighter.prevX) * this.tickRate);
         fighter.vy = normalizeZero((fighter.y - fighter.prevY) * this.tickRate);
         fighter.isHoldingDeadzone = false;
+        fighter.chargePhase = 'none';
+        fighter.chargeHoldTicks = 0;
       } else {
         fighter.vx = 0;
         fighter.vy = 0;
@@ -334,6 +455,22 @@ export class SimulationWorld {
         fighter.isHoldingDeadzone = input.holdInDeadzone;
         if (input.facingOverride !== null) {
           fighter.facing = input.facingOverride;
+        }
+
+        if (input.holdInDeadzone) {
+          fighter.chargeHoldTicks += 1;
+          if (fighter.chargeHoldTicks > chargeCfg.startupTicks) {
+            fighter.chargePhase = 'charging';
+            fighter.sp = clampResource(
+              fighter.sp + chargeCfg.spRegenPerSec / this.tickRate,
+              maxSp,
+            );
+          } else {
+            fighter.chargePhase = 'startup';
+          }
+        } else {
+          fighter.chargePhase = 'none';
+          fighter.chargeHoldTicks = 0;
         }
       }
 

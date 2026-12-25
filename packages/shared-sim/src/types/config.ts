@@ -22,11 +22,11 @@ export interface BalanceConfig {
     moveSpCostPerTile: number;
     zeroSpMoveFactor: number;
     lowSpWarningRatio: number;
+    soulGainPerDamage: number;
   };
   charge: {
     startupTicks: number;
     spRegenPerSec: number;
-    soulGainPerSec: number;
     breakStaggerTicks: number;
     breakExtraSpPenalty: number;
   };

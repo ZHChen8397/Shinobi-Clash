@@ -219,4 +219,58 @@ describe('[S0.2-U4] web-client — F3 Debug 判定框與即時遙測', () => {
     expect(lines[4]).toContain('LOCKED DASH');
     expect(lines[4]).toContain(`1/${config.balance.fighter.dashDurationTicks}T`);
   });
+
+  it('集氣與破氣硬直狀態遙測：應於 HUD 與 F3 面板準確回報起手、集氣與硬直鎖定進度', () => {
+    const config = loadDefaultGameConfig();
+    const world = new SimulationWorld(config);
+    world.spawnFighter({ id: 'player_1', team: 'red', tile: { x: 4, y: 7 }, facing: 'E', sp: 40 });
+
+    for (let i = 0; i <= config.balance.charge.startupTicks; i += 1) {
+      world.step({
+        player_1: { moveCommand: null, holdInDeadzone: true, facingOverride: null },
+      });
+    }
+
+    const chargingSnap = buildDebugOverlaySnapshot({
+      config,
+      fighter: world.getFighter('player_1'),
+      alpha: 0,
+      simHz: 30,
+      renderFps: 60,
+      tick: world.getTick(),
+      ticksExecuted: 1,
+      droppedMs: 0,
+      stateHash: world.getStateHash(),
+      pointer: { x: 4.5, y: 7.5 },
+      dragArmed: true,
+      dragStartRadiusTiles: config.balance.fighter.dragStartRadiusTiles,
+      dragDeadzoneTiles: config.balance.fighter.dragDeadzoneTiles,
+      dragPreview: null,
+    });
+    expect(chargingSnap.actor?.chargePhase).toBe('charging');
+    expect(chargingSnap.actor?.stateLabel).toContain('原地集氣中');
+    expect(formatCompactHudLine(chargingSnap, false)).toContain('[集氣中]');
+
+    world.applyHit({ targetId: 'player_1', damage: 15 });
+    const staggeredSnap = buildDebugOverlaySnapshot({
+      config,
+      fighter: world.getFighter('player_1'),
+      alpha: 0,
+      simHz: 30,
+      renderFps: 60,
+      tick: world.getTick(),
+      ticksExecuted: 1,
+      droppedMs: 0,
+      stateHash: world.getStateHash(),
+      pointer: { x: 4.5, y: 7.5 },
+      dragArmed: false,
+      dragStartRadiusTiles: config.balance.fighter.dragStartRadiusTiles,
+      dragDeadzoneTiles: config.balance.fighter.dragDeadzoneTiles,
+      dragPreview: null,
+    });
+    expect(staggeredSnap.actor?.staggerTicks).toBe(config.balance.charge.breakStaggerTicks);
+    expect(staggeredSnap.actor?.stateLabel).toContain('破氣硬直');
+    expect(formatCompactHudLine(staggeredSnap, false)).toContain('[破氣:14T]');
+    expect(formatDebugTelemetryLines(staggeredSnap)[4]).toContain('STAGGER LOCKED');
+  });
 });
