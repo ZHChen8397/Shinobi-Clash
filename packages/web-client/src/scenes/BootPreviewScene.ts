@@ -9,6 +9,8 @@ import {
   SimulationWorld,
   computeMoveSpBudget,
   directionToStep,
+  formatQueuedActionLabel,
+  formatStepCancelComboLabel,
   isFighterInvulnerable,
   oppositeDirection,
   resolveWeaponAttackFrame,
@@ -70,7 +72,17 @@ interface VisualRingEffect {
   startRadiusPx: number;
   endRadiusPx: number;
   lineWidth: number;
-  kind: 'scatter' | 'clash' | 'respawn' | 'weapon_hit' | 'backstab' | 'intercept' | 'steel_activate' | 'steel_block';
+  kind:
+    | 'scatter'
+    | 'clash'
+    | 'respawn'
+    | 'weapon_hit'
+    | 'backstab'
+    | 'intercept'
+    | 'steel_activate'
+    | 'steel_block'
+    | 'step_cancel'
+    | 'legacy_trigger';
 }
 
 interface HitShakeEffect {
@@ -354,7 +366,7 @@ export class BootPreviewScene extends Phaser.Scene {
 
   private refreshControlsHint(): void {
     this.controlsHintText.setText(
-      `左鍵拖曳/集氣 | 右鍵/Space 揮砍 | [Q] 鋼鐵（無CD · 25 SP · 10T無敵） | [1–5] 道具（S1.5+） | 沙盒切武與陪練見上方工具列`,
+      `忍走：動作1中按第2動(先扣技) → 空檔(8T)內拖曳 → 落地第2段鋼鐵(8T無敵)可自由折角衝撞(≤2次)或按第3動接力 | 神水移動免費、開技照扣SP`,
     );
     this.syncSandboxToolbarLabels();
   }
@@ -522,7 +534,7 @@ export class BootPreviewScene extends Phaser.Scene {
       this.spawnFloatingBanner(
         player.x,
         player.y,
-        '無限技啟動 (5.0s)！移動／鋼鐵免費',
+        '神水啟動 (5.0s)！移動免費・開技照扣 SP',
         '#cffafe',
         '#083344f2',
         780,
@@ -556,9 +568,15 @@ export class BootPreviewScene extends Phaser.Scene {
       this.spawnFloatingBanner(
         before.x,
         before.y,
-        before.skillCastPhase === 'startup' ? '鋼鐵變身無敵！完全格擋' : '重生無敵！完全格擋',
+        before.stepCancelPhase === 'transit'
+          ? '忍走移動免疫！完全閃避'
+          : before.stepCancelPostInvulnTicks > 0
+            ? '忍走第2段鋼鐵無敵！完全格擋'
+            : before.skillCastPhase === 'startup'
+              ? '鋼鐵變身無敵！完全格擋'
+              : '重生無敵！完全格擋',
         '#ecfeff',
-        '#0e7490f2',
+        before.stepCancelPhase === 'transit' ? '#312e81f5' : '#0e7490f2',
         760,
       );
       return;
@@ -604,13 +622,23 @@ export class BootPreviewScene extends Phaser.Scene {
   private triggerLocalSkillSlot(slotIndex: number): void {
     const player = this.world.getFighter(LOCAL_PLAYER_ID);
     if (!player) return;
-    const canCast =
+    const isIdleReady =
       !player.isMoving &&
       player.staggerTicks === 0 &&
       player.respawnTicks === 0 &&
       player.attackPhase === 'none' &&
-      player.skillCastPhase === 'none';
-    this.inputMapper.triggerSkillSlot(slotIndex, canCast);
+      player.skillCastPhase === 'none' &&
+      player.stepCancelPhase === 'none';
+    const canQueueSecondAction =
+      !player.isMoving &&
+      player.staggerTicks === 0 &&
+      player.respawnTicks === 0 &&
+      player.stepCancelPhase === 'none' &&
+      player.queuedSecondAction === null &&
+      (player.skillCastPhase !== 'none' ||
+        player.attackPhase !== 'none' ||
+        player.stepCancelPostInvulnTicks > 0);
+    this.inputMapper.triggerSkillSlot(slotIndex, isIdleReady || canQueueSecondAction);
   }
 
   private toggleLocalWeapon(): void {
@@ -1325,6 +1353,111 @@ export class BootPreviewScene extends Phaser.Scene {
             820,
           );
         }
+      } else if (ev.type === 'step_cancel_queued') {
+        const fighter = this.world.getFighter(ev.fighterId);
+        if (fighter && ev.fighterId === LOCAL_PLAYER_ID) {
+          const actLabel = formatQueuedActionLabel(
+            ev.action,
+            this.gameConfig.skills,
+            this.gameConfig.weapons,
+            fighter.weaponId,
+          );
+          this.ringEffects.push({
+            xPx: fighter.x * tile,
+            yPx: fighter.y * tile,
+            startMs: now,
+            durationMs: 260,
+            color: 0xc084fc,
+            startRadiusPx: 10,
+            endRadiusPx: 30,
+            lineWidth: 2.5,
+            kind: 'step_cancel',
+          });
+          this.spawnFloatingBanner(
+            fighter.x,
+            fighter.y,
+            `預約第2動：${actLabel}（已扣技 · 空檔內拖曳忍走）`,
+            '#f3e8ff',
+            '#3b0764f0',
+            760,
+          );
+        }
+      } else if (ev.type === 'step_cancel_start') {
+        const fighter = this.world.getFighter(ev.fighterId);
+        if (fighter) {
+          const comboLabel = formatStepCancelComboLabel(ev.comboKind) || '忍走';
+          this.ringEffects.push({
+            xPx: fighter.x * tile,
+            yPx: fighter.y * tile,
+            startMs: now,
+            durationMs: 320,
+            color: 0x818cf8,
+            startRadiusPx: 10,
+            endRadiusPx: 38,
+            lineWidth: 3,
+            kind: 'step_cancel',
+          });
+          this.spawnFloatingBanner(
+            fighter.x,
+            fighter.y,
+            `忍走・${comboLabel}！`,
+            '#e0e7ff',
+            '#312e81f2',
+            640,
+          );
+        }
+      } else if (ev.type === 'step_cancel_repel') {
+        this.hitFlashUntilById.set(ev.repelledId, now + 180);
+        this.ringEffects.push({
+          xPx: ev.contactX * tile,
+          yPx: ev.contactY * tile,
+          startMs: now,
+          durationMs: 400,
+          color: 0x67e8f9,
+          startRadiusPx: 8,
+          endRadiusPx: 48,
+          lineWidth: 3.5,
+          kind: 'clash',
+        });
+        this.spawnImpactMark(ev.contactX, ev.contactY, '彈', '#67e8f9', '#1e1b4b', 400);
+        const repelledLabel = this.fighterSideLabel(ev.repelledId);
+        this.spawnFloatingBanner(
+          ev.contactX,
+          ev.contactY,
+          `忍走彈開！${repelledLabel}彈回原地`,
+          '#cffafe',
+          '#312e81f5',
+          860,
+        );
+      } else if (ev.type === 'step_cancel_second_action') {
+        const fighter = this.world.getFighter(ev.fighterId);
+        if (fighter && ev.fromRespawn && ev.executed) {
+          const actLabel = formatQueuedActionLabel(
+            ev.action,
+            this.gameConfig.skills,
+            this.gameConfig.weapons,
+            fighter.weaponId,
+          );
+          this.ringEffects.push({
+            xPx: fighter.x * tile,
+            yPx: fighter.y * tile,
+            startMs: now,
+            durationMs: 460,
+            color: 0xe879f9,
+            startRadiusPx: 8,
+            endRadiusPx: 48,
+            lineWidth: 3.5,
+            kind: 'legacy_trigger',
+          });
+          this.spawnFloatingBanner(
+            fighter.x,
+            fighter.y,
+            `遺留觸發！重生自動施放「${actLabel}」`,
+            '#fae8ff',
+            '#581c87f5',
+            960,
+          );
+        }
       } else if (ev.type === 'skill_cast_denied') {
         if (ev.reason === 'recast_gap') {
           continue;
@@ -1375,21 +1508,39 @@ export class BootPreviewScene extends Phaser.Scene {
       const dummy = this.world.getFighter(DUMMY_BLUE_ID);
 
       const isHardLocked =
-        player.isMoving || player.staggerTicks > 0 || player.respawnTicks > 0;
+        player.isMoving ||
+        player.staggerTicks > 0 ||
+        player.respawnTicks > 0 ||
+        player.stepCancelPhase === 'landing_gap';
       const isMidAttackNotEnding =
         player.attackPhase !== 'none' && player.attackTick < player.attackTotalTicks;
       const isMidSkillCastNotEnding =
         player.skillCastPhase !== 'none' && player.skillCastTick < player.skillCastTotalTicks;
-      const playerActionLocked = isHardLocked || isMidAttackNotEnding || isMidSkillCastNotEnding;
+      const isWaitingLinkGap =
+        player.stepCancelPhase === 'link_gap' && player.stepCancelTimerTicks > 0;
+      const playerActionLocked =
+        isHardLocked || isMidAttackNotEnding || isMidSkillCastNotEnding || isWaitingLinkGap;
       const remainingBeforeAttack = this.getRemainingTicksBeforeNextAttack(player);
       const retainPendingAttack =
         !isHardLocked &&
         !isMidSkillCastNotEnding &&
+        player.stepCancelPhase === 'none' &&
         remainingBeforeAttack > 0 &&
         remainingBeforeAttack <= ATTACK_RETRIGGER_BUFFER_TICKS;
 
-      if ((player.staggerTicks > 0 || player.respawnTicks > 0) && this.inputMapper.isDragArmed()) {
-        this.inputMapper.resetInput();
+      if (player.staggerTicks > 0 || player.respawnTicks > 0) {
+        if (this.inputMapper.isDragArmed()) {
+          this.inputMapper.resetInput();
+        }
+      } else if (
+        player.skillCastPhase !== 'none' ||
+        player.stepCancelPhase === 'landing_gap' ||
+        (player.attackPhase !== 'none' && player.queuedSecondAction !== null)
+      ) {
+        // Strictly forbid dragging during skill animations, dual-action Action 1, or landing_gap
+        if (this.inputMapper.isDragArmed() || this.inputMapper.getQueuedMoveCommand() !== null) {
+          this.inputMapper.cancelDrag();
+        }
       }
       const playerInput = this.inputMapper.sampleInput(
         player.x,
@@ -1397,8 +1548,19 @@ export class BootPreviewScene extends Phaser.Scene {
         player.facing,
         playerActionLocked,
         {
-          retainPendingMove: isMidAttackNotEnding || isMidSkillCastNotEnding,
+          retainPendingMove:
+            (isMidAttackNotEnding && player.queuedSecondAction === null) || isWaitingLinkGap,
           retainPendingAttack,
+          allowSkillDuringLock:
+            !isHardLocked &&
+            (isMidAttackNotEnding || isMidSkillCastNotEnding) &&
+            player.queuedSecondAction === null,
+          allowAttackDuringLock:
+            !isHardLocked &&
+            isMidSkillCastNotEnding &&
+            player.attackCooldownTicks === 0 &&
+            player.queuedSecondAction === null,
+          allowMoveWithAction: false,
         },
       );
       const dummyInput = this.computeDummyInput(player, playerInput, dummy);
@@ -1456,21 +1618,37 @@ export class BootPreviewScene extends Phaser.Scene {
       this.inputMapper.setPointerWorldPosition(pointer.x / tile, pointer.y / tile);
       const player = this.world.getFighter(LOCAL_PLAYER_ID);
       if (!player) return;
-      const canAttack =
+      const canAttackIdle =
         !player.isMoving &&
         player.staggerTicks === 0 &&
         player.respawnTicks === 0 &&
         player.skillCastPhase === 'none' &&
+        player.stepCancelPhase === 'none' &&
+        player.stepCancelPostInvulnTicks === 0 &&
         this.getRemainingTicksBeforeNextAttack(player) <= ATTACK_RETRIGGER_BUFFER_TICKS;
+      const canQueueWeaponDuringSkill =
+        !player.isMoving &&
+        player.staggerTicks === 0 &&
+        player.respawnTicks === 0 &&
+        (player.skillCastPhase !== 'none' || player.stepCancelPostInvulnTicks > 0) &&
+        player.attackCooldownTicks === 0 &&
+        player.queuedSecondAction === null;
       if (pointer.button === MOUSE_BUTTON_RIGHT) {
-        this.inputMapper.triggerAttack(canAttack);
+        this.inputMapper.triggerAttack(
+          canAttackIdle || canQueueWeaponDuringSkill,
+          canQueueWeaponDuringSkill,
+        );
         return;
       }
-      // Spec C: allow pre-arming left-drag during weapon attack so dashes launch seamlessly on recovery end
+      // S1.2-U1 pre-drag is allowed for standalone weapon slashes, while skill animations strictly lock dragging
+      // so 忍走 drags must happen inside the Stage 2 link_gap window between Action 1 and Action 2.
       const canStartDrag =
         !player.isMoving &&
         player.staggerTicks === 0 &&
-        player.respawnTicks === 0;
+        player.respawnTicks === 0 &&
+        player.skillCastPhase === 'none' &&
+        player.stepCancelPhase !== 'landing_gap' &&
+        !(player.attackPhase !== 'none' && player.queuedSecondAction !== null);
       this.inputMapper.handlePointerDown(
         pointer.button,
         player.x,
@@ -1528,13 +1706,25 @@ export class BootPreviewScene extends Phaser.Scene {
         event.preventDefault();
         const player = this.world.getFighter(LOCAL_PLAYER_ID);
         if (!player) return;
-        const canAct =
+        const canActIdle =
           !player.isMoving &&
           player.staggerTicks === 0 &&
           player.respawnTicks === 0 &&
           player.skillCastPhase === 'none' &&
+          player.stepCancelPhase === 'none' &&
+          player.stepCancelPostInvulnTicks === 0 &&
           this.getRemainingTicksBeforeNextAttack(player) <= ATTACK_RETRIGGER_BUFFER_TICKS;
-        this.inputMapper.triggerAttack(canAct);
+        const canQueueDuringSkill =
+          !player.isMoving &&
+          player.staggerTicks === 0 &&
+          player.respawnTicks === 0 &&
+          (player.skillCastPhase !== 'none' || player.stepCancelPostInvulnTicks > 0) &&
+          player.attackCooldownTicks === 0 &&
+          player.queuedSecondAction === null;
+        this.inputMapper.triggerAttack(
+          canActIdle || canQueueDuringSkill,
+          canQueueDuringSkill,
+        );
         return;
       }
       if (!event.repeat && event.code === DEFAULT_COMBAT_KEYBINDS.skillSlots[0]) {
@@ -1770,11 +1960,17 @@ export class BootPreviewScene extends Phaser.Scene {
     }
 
     // 8T (267ms) invulnerable transformation: white flash orb -> vertical cyan-white light pillar
-    if (fighter.skillCastPhase === 'startup' && fighter.skillCastId === 'steel') {
-      const t = Math.max(
-        0,
-        Math.min(1, (fighter.skillCastTick - 1 + alpha) / Math.max(1, fighter.skillCastTotalTicks)),
-      );
+    // Plays both during stationary Steel startup AND follows the ninja during Stage 5 free-move Steel invuln!
+    const isStationarySteelCast = fighter.skillCastPhase === 'startup' && fighter.skillCastId === 'steel';
+    const isPostStepSteelInvuln = fighter.stepCancelPostInvulnTicks > 0;
+    if (isStationarySteelCast || isPostStepSteelInvuln) {
+      const total = isStationarySteelCast
+        ? Math.max(1, fighter.skillCastTotalTicks)
+        : Math.max(1, fighter.stepCancelPostInvulnTotalTicks);
+      const elapsedTick = isStationarySteelCast
+        ? fighter.skillCastTick - 1
+        : Math.max(0, total - fighter.stepCancelPostInvulnTicks);
+      const t = Math.max(0, Math.min(1, (elapsedTick + alpha) / total));
 
       // Ground halo ring beneath the ninja
       const haloRadius = radiusPx * (1.2 + 0.35 * Math.sin(t * Math.PI));
@@ -2018,23 +2214,33 @@ export class BootPreviewScene extends Phaser.Scene {
     if (!fighter.isMoving || fighter.moveTargetX === null || fighter.moveTargetY === null) return;
 
     const isBounce = fighter.moveKind === 'bounce';
+    const isStepCancel = fighter.moveKind === 'step_cancel';
     const targetTileX = Math.floor(fighter.moveTargetX);
     const targetTileY = Math.floor(fighter.moveTargetY);
     const txPx = fighter.moveTargetX * tile;
     const tyPx = fighter.moveTargetY * tile;
 
-    const trailOuterColor = isBounce
-      ? 0xfacc15
-      : fighter.team === 'red'
-        ? 0x38bdf8
-        : 0x60a5fa;
-    const trailCoreColor = isBounce
-      ? 0xfef9c3
-      : fighter.team === 'red'
-        ? 0xf97316
-        : 0x38bdf8;
+    const isInvulnDash = !isStepCancel && !isBounce && fighter.stepCancelPostInvulnTicks > 0;
+    const trailOuterColor = isInvulnDash
+      ? 0x67e8f9
+      : isStepCancel
+        ? 0x818cf8
+        : isBounce
+          ? 0xfacc15
+          : fighter.team === 'red'
+            ? 0x38bdf8
+            : 0x60a5fa;
+    const trailCoreColor = isInvulnDash
+      ? 0xffffff
+      : isStepCancel
+        ? 0x67e8f9
+        : isBounce
+          ? 0xfef9c3
+          : fighter.team === 'red'
+            ? 0xf97316
+            : 0x38bdf8;
 
-    this.previewGraphics.fillStyle(trailOuterColor, isBounce ? 0.2 : 0.22);
+    this.previewGraphics.fillStyle(trailOuterColor, isStepCancel ? 0.26 : isBounce ? 0.2 : 0.22);
     this.previewGraphics.fillRect(targetTileX * tile + 2, targetTileY * tile + 2, tile - 4, tile - 4);
     this.previewGraphics.lineStyle(2, trailOuterColor, 0.9);
     this.previewGraphics.strokeRect(targetTileX * tile + 2, targetTileY * tile + 2, tile - 4, tile - 4);
@@ -2048,10 +2254,22 @@ export class BootPreviewScene extends Phaser.Scene {
           : 0.5;
       const tailX = sxPx + (interpX - sxPx) * (1 - fadeRatio);
       const tailY = syPx + (interpY - syPx) * (1 - fadeRatio);
-      this.previewGraphics.lineStyle(radiusPx * 1.15, trailOuterColor, 0.35 * fadeRatio);
+      this.previewGraphics.lineStyle(radiusPx * 1.15, trailOuterColor, (isStepCancel ? 0.45 : 0.35) * fadeRatio);
       this.previewGraphics.lineBetween(tailX, tailY, interpX, interpY);
-      this.previewGraphics.lineStyle(4, trailCoreColor, 0.8 * fadeRatio);
+      this.previewGraphics.lineStyle(4, trailCoreColor, 0.85 * fadeRatio);
       this.previewGraphics.lineBetween(tailX, tailY, interpX, interpY);
+
+      // Phantom double afterimages during Stage 3 忍走 immune glide
+      if (isStepCancel) {
+        for (const frac of [0.35, 0.68]) {
+          const gx = tailX + (interpX - tailX) * frac;
+          const gy = tailY + (interpY - tailY) * frac;
+          this.previewGraphics.fillStyle(0xa78bfa, 0.28 * frac * fadeRatio);
+          this.previewGraphics.fillCircle(gx, gy, radiusPx * 0.92);
+          this.previewGraphics.lineStyle(1.5, 0x67e8f9, 0.65 * frac * fadeRatio);
+          this.previewGraphics.strokeCircle(gx, gy, radiusPx * 0.92);
+        }
+      }
     }
 
     this.previewGraphics.lineStyle(1.5, trailOuterColor, 0.45);
@@ -2366,8 +2584,11 @@ export class BootPreviewScene extends Phaser.Scene {
           )
         : null;
     const queuedMove =
-      player && (player.attackPhase !== 'none' || player.skillCastPhase !== 'none')
-        ? this.inputMapper.getQueuedMoveCommand()
+      player &&
+      (player.attackPhase !== 'none' ||
+        player.skillCastPhase !== 'none' ||
+        player.stepCancelPhase === 'link_gap')
+        ? (player.stepCancelTarget ?? this.inputMapper.getQueuedMoveCommand())
         : null;
 
     if (player && player.respawnTicks === 0) {
@@ -2420,11 +2641,13 @@ export class BootPreviewScene extends Phaser.Scene {
             ? ' · 技上限'
             : '';
         const preDragTag =
-          player.skillCastPhase !== 'none'
-            ? ' · 變身完即衝'
-            : player.attackPhase !== 'none'
-              ? ' · 收刀即衝'
-              : '';
+          player.stepCancelPostInvulnTicks > 0
+            ? ' · 無敵折角衝撞'
+            : player.stepCancelPhase === 'link_gap'
+              ? ' · 忍走！'
+              : player.attackPhase !== 'none'
+                ? ' · 收刀即衝'
+                : '';
         this.targetDistanceLabel
           .setText(`${directionArrowSymbol(dragPreview.direction)} ${steps} 格 (${costLabel}${suffix}${preDragTag})`)
           .setColor(dragPreview.spTruncated ? '#fef08a' : '#e0f2fe')
@@ -2514,16 +2737,27 @@ export class BootPreviewScene extends Phaser.Scene {
           .setVisible(true);
       } else if (!player.isMoving) {
         if (!debugEnabled) {
-          const inStartRing = this.inputMapper.isPointerInStartRadius(player.x, player.y);
+          const dragAllowedNow =
+            player.skillCastPhase === 'none' &&
+            player.stepCancelPhase !== 'landing_gap' &&
+            !(player.attackPhase !== 'none' && player.queuedSecondAction !== null);
+          const inStartRing = dragAllowedNow && this.inputMapper.isPointerInStartRadius(player.x, player.y);
           if (this.inputMapper.isDragArmed()) {
             this.actorGraphics.lineStyle(1.5, 0x38bdf8, 0.55);
             this.actorGraphics.strokeCircle(interpX, interpY, startRadiusPx);
           } else if (inStartRing) {
-            this.actorGraphics.fillStyle(0x38bdf8, 0.1);
+            this.actorGraphics.fillStyle(
+              player.stepCancelPhase === 'link_gap' ? 0xe879f9 : 0x38bdf8,
+              player.stepCancelPhase === 'link_gap' ? 0.16 : 0.1,
+            );
             this.actorGraphics.fillCircle(interpX, interpY, startRadiusPx);
-            this.actorGraphics.lineStyle(2, 0x38bdf8, 0.85);
+            this.actorGraphics.lineStyle(
+              2,
+              player.stepCancelPhase === 'link_gap' ? 0xe879f9 : 0x38bdf8,
+              0.9,
+            );
             this.actorGraphics.strokeCircle(interpX, interpY, startRadiusPx);
-          } else {
+          } else if (dragAllowedNow) {
             this.actorGraphics.lineStyle(1, 0x94a3b8, 0.3);
             this.actorGraphics.strokeCircle(interpX, interpY, startRadiusPx);
           }
@@ -2598,7 +2832,40 @@ export class BootPreviewScene extends Phaser.Scene {
       }
 
       // 5. Ninja body
-      if (player.invulnerableTicks > 0) {
+      if (player.stepCancelPhase === 'transit') {
+        this.actorGraphics.lineStyle(3.5, 0x818cf8, 0.95);
+        this.actorGraphics.strokeCircle(interpX, interpY, radiusPx + 6);
+        this.actorGraphics.lineStyle(2, 0x67e8f9, 0.95);
+        this.actorGraphics.strokeCircle(interpX, interpY, radiusPx + 3);
+      } else if (player.stepCancelPhase === 'link_gap') {
+        // Vivid shrinking arc for the exact 8T (267ms) Stage 2 drag window between Action 1 & Action 2
+        const totalWin = Math.max(1, this.gameConfig.balance.stepCancel.windowTicks);
+        const remainRatio = Math.max(0, Math.min(1, (player.stepCancelWindowTicks + 1) / totalWin));
+        this.actorGraphics.lineStyle(3.5, 0xf59e0b, 0.98);
+        this.actorGraphics.strokeCircle(interpX, interpY, radiusPx + 5);
+        this.actorGraphics.lineStyle(4, 0xe879f9, 0.95);
+        this.actorGraphics.beginPath();
+        this.actorGraphics.arc(
+          interpX,
+          interpY,
+          radiusPx + 10,
+          -Math.PI / 2,
+          -Math.PI / 2 + Math.PI * 2 * remainRatio,
+          false,
+        );
+        this.actorGraphics.strokePath();
+        if (!dragPreview) {
+          this.deadzoneLabel
+            .setText(`忍走空檔！拖曳放開 (${player.stepCancelWindowTicks + 1}T)`)
+            .setColor('#fae8ff')
+            .setBackgroundColor('#581c87f2')
+            .setPosition(interpX, interpY - startRadiusPx - 6)
+            .setVisible(true);
+        }
+      } else if (player.stepCancelPhase === 'landing_gap') {
+        this.actorGraphics.lineStyle(3, 0xf59e0b, 0.95);
+        this.actorGraphics.strokeCircle(interpX, interpY, radiusPx + 5);
+      } else if (player.invulnerableTicks > 0) {
         const blink = 0.45 + 0.55 * Math.sin(this.lastTimeMs * 0.03);
         this.actorGraphics.lineStyle(3, 0x67e8f9, blink);
         this.actorGraphics.strokeCircle(interpX, interpY, radiusPx + 5);
@@ -2616,21 +2883,33 @@ export class BootPreviewScene extends Phaser.Scene {
         this.actorGraphics.lineStyle(2.5, 0xef4444, pulse);
         this.actorGraphics.strokeCircle(interpX, interpY, radiusPx + 4);
       }
+      if (player.queuedSecondAction !== null && player.stepCancelPhase !== 'transit') {
+        const qPulse = 0.55 + 0.45 * Math.sin(this.lastTimeMs * 0.024);
+        this.actorGraphics.lineStyle(2.5, 0xe879f9, qPulse);
+        this.actorGraphics.strokeCircle(interpX, interpY, radiusPx + 8);
+      }
       const isFlashingHit = this.lastTimeMs < (this.hitFlashUntilById.get(LOCAL_PLAYER_ID) ?? 0);
+      const isGhostTransit = player.stepCancelPhase === 'transit';
       const bodyColor = isFlashingHit
         ? 0xfef08a
-        : player.staggerTicks > 0
-          ? 0x991b1b
-          : player.moveKind === 'bounce'
-            ? 0xfde047
-            : player.chargePhase === 'charging'
-              ? 0xf59e0b
-              : player.isMoving
-                ? 0xf97316
-                : 0xef4444;
-      this.actorGraphics.fillStyle(bodyColor, 0.95);
+        : isGhostTransit
+          ? 0x6366f1
+          : player.staggerTicks > 0
+            ? 0x991b1b
+            : player.moveKind === 'bounce'
+              ? 0xfde047
+              : player.chargePhase === 'charging'
+                ? 0xf59e0b
+                : player.isMoving
+                  ? 0xf97316
+                  : 0xef4444;
+      this.actorGraphics.fillStyle(bodyColor, isGhostTransit ? 0.65 : 0.95);
       this.actorGraphics.fillCircle(interpX, interpY, radiusPx);
-      this.actorGraphics.lineStyle(2, player.staggerTicks > 0 ? 0xfca5a5 : 0xfef2f2, 1);
+      this.actorGraphics.lineStyle(
+        2,
+        isGhostTransit ? 0xa5f3fc : player.staggerTicks > 0 ? 0xfca5a5 : 0xfef2f2,
+        1,
+      );
       this.actorGraphics.strokeCircle(interpX, interpY, radiusPx);
 
       // 5b. Compact underfoot SP gauge directly below the ninja
@@ -2683,8 +2962,12 @@ export class BootPreviewScene extends Phaser.Scene {
     const respawnNotices: string[] = [];
     if (player && player.respawnTicks > 0) {
       const sec = (player.respawnTicks / this.gameConfig.balance.tickRate).toFixed(1);
+      const legacyNote =
+        player.queuedSecondAction !== null
+          ? `【遺留：${formatQueuedActionLabel(player.queuedSecondAction, this.gameConfig.skills, this.gameConfig.weapons, player.weaponId)}】`
+          : '';
       respawnNotices.push(
-        `紅忍 ${player.respawnReason === 'kill' ? '陣亡復活' : '魂飛魄散隨機重生'}：${sec}s (${player.respawnTicks}T)`,
+        `紅忍 ${player.respawnReason === 'kill' ? '陣亡復活' : '魂飛魄散隨機重生'}：${sec}s (${player.respawnTicks}T)${legacyNote}`,
       );
     }
     if (dummy && dummy.respawnTicks > 0) {
@@ -2707,7 +2990,11 @@ export class BootPreviewScene extends Phaser.Scene {
       if (dummy.attackPhase !== 'none' || dummy.attackCooldownTicks > 0) {
         this.renderWeaponFsmPreview(dummy, dummyX, dummyY, renderAlpha);
       }
-      if (dummy.skillCastPhase !== 'none' || dummy.steelBuffTicks > 0) {
+      if (
+        dummy.skillCastPhase !== 'none' ||
+        dummy.steelBuffTicks > 0 ||
+        dummy.stepCancelPostInvulnTicks > 0
+      ) {
         this.renderSteelVisuals(dummy, dummyX, dummyY, renderAlpha);
       }
     }
@@ -2718,7 +3005,11 @@ export class BootPreviewScene extends Phaser.Scene {
       if (player.attackPhase !== 'none' || player.attackCooldownTicks > 0) {
         this.renderWeaponFsmPreview(player, interpX, interpY, renderAlpha);
       }
-      if (player.skillCastPhase !== 'none' || player.steelBuffTicks > 0) {
+      if (
+        player.skillCastPhase !== 'none' ||
+        player.steelBuffTicks > 0 ||
+        player.stepCancelPostInvulnTicks > 0
+      ) {
         this.renderSteelVisuals(player, interpX, interpY, renderAlpha);
       }
     }

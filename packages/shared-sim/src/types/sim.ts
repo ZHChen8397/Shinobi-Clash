@@ -1,11 +1,22 @@
 import type { Direction4, SkillId, TeamId, TileCoord, WeaponId } from './config.js';
 
 export type ChargePhase = 'none' | 'startup' | 'charging';
-export type MoveKind = 'none' | 'dash' | 'bounce';
+export type MoveKind = 'none' | 'dash' | 'bounce' | 'step_cancel';
 export type RespawnReason = 'none' | 'scatter' | 'kill';
 export type StaggerReason = 'none' | 'charge_break' | 'intercept';
 export type WeaponAttackPhase = 'none' | 'startup' | 'active' | 'recovery';
 export type SkillCastPhase = 'none' | 'startup';
+export type StepCancelPhase = 'none' | 'link_gap' | 'transit' | 'landing_gap';
+export type StepCancelComboKind =
+  | 'none'
+  | 'weapon_step'
+  | 'skill_skill'
+  | 'skill_weapon'
+  | 'weapon_skill';
+
+export type QueuedSecondAction =
+  | { kind: 'skill'; slotIndex: number; skillId: SkillId; spPaid: number }
+  | { kind: 'weapon'; facing: Direction4 | null; spPaid: number };
 
 export interface SkillSlotState {
   slotIndex: number;
@@ -79,6 +90,26 @@ export interface FighterState {
   steelBuffTicks: number;
   /** Initial duration ticks of the active Steel buff (for HUD/ring progress display). */
   steelBuffTotalTicks: number;
+  /** Current phase of the 5-stage classic 忍走 (Step-Cancel) timeline. */
+  stepCancelPhase: StepCancelPhase;
+  /** Active or armed 忍走 combo classification (weapon_step / skill_skill / skill_weapon / weapon_skill). */
+  stepCancelKind: StepCancelComboKind;
+  /** Remaining vulnerable ticks in Stage 2 (link_gap) or Stage 4 (landing_gap). */
+  stepCancelTimerTicks: number;
+  /** Remaining grace window ticks in Stage 2 to receive a drag-release move when Action 2 is armed. */
+  stepCancelWindowTicks: number;
+  /** Pre-buffered cardinal target tile latched during Action 1 or Stage 2 link_gap. */
+  stepCancelTarget: TileCoord | null;
+  /** Armed second action for dual-action 忍走; preserved across scatter/kill respawn for classic legacy trigger. */
+  queuedSecondAction: QueuedSecondAction | null;
+  /** Remaining ticks of Stage 5 post-忍走 free-move Steel invulnerability (8T; allows L/Z invincible dash). */
+  stepCancelPostInvulnTicks: number;
+  /** Total ticks of the active Stage 5 free-move Steel invulnerability (for VFX progress). */
+  stepCancelPostInvulnTotalTicks: number;
+  /** Slot index that launched the Stage 5 free-move Steel invulnerability (for post-invuln recovery gap). */
+  stepCancelPostSlotIndex: number | null;
+  /** Remaining invincible dash starts allowed during Stage 5 free-move Steel invulnerability (max 2). */
+  stepCancelPostMovesLeft: number;
   isMoving: boolean;
   moveKind: MoveKind;
   moveStartTick: number;
@@ -275,6 +306,45 @@ export interface SkillCastDeniedEvent {
   remainingCooldownTicks: number;
 }
 
+export interface StepCancelQueuedEvent {
+  type: 'step_cancel_queued';
+  tick: number;
+  fighterId: string;
+  comboKind: StepCancelComboKind;
+  action: QueuedSecondAction;
+}
+
+export interface StepCancelStartEvent {
+  type: 'step_cancel_start';
+  tick: number;
+  fighterId: string;
+  comboKind: StepCancelComboKind;
+  dir: Direction4;
+  targetTile: TileCoord;
+  durationTicks: number;
+  hasSecondAction: boolean;
+}
+
+export interface StepCancelSecondActionEvent {
+  type: 'step_cancel_second_action';
+  tick: number;
+  fighterId: string;
+  action: QueuedSecondAction;
+  fromRespawn: boolean;
+  executed: boolean;
+  reason: 'ok' | 'insufficient_sp' | 'on_cooldown';
+}
+
+export interface StepCancelRepelEvent {
+  type: 'step_cancel_repel';
+  tick: number;
+  stepCancellerId: string;
+  repelledId: string;
+  contactX: number;
+  contactY: number;
+  returnTile: TileCoord;
+}
+
 export type WorldEvent =
   | DashHitEvent
   | DashClashEvent
@@ -286,7 +356,11 @@ export type WorldEvent =
   | WeaponWallHitEvent
   | SkillCastStartEvent
   | SkillCastCompleteEvent
-  | SkillCastDeniedEvent;
+  | SkillCastDeniedEvent
+  | StepCancelQueuedEvent
+  | StepCancelStartEvent
+  | StepCancelSecondActionEvent
+  | StepCancelRepelEvent;
 
 export interface SpawnFighterParams {
   id: string;

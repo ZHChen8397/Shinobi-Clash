@@ -88,8 +88,16 @@ export function validateBalanceConfig(balance: BalanceConfig): string[] {
   ) {
     errors.push('weaponCombat 參數不合法（interceptKnockbackTiles 須為 1~4 格、彈退時長不得大於截停僵直、interceptStaggerTicks 須為 1~30 整數 Tick，backstabMultiplier 須介於 1~3）');
   }
-  if (!isPositiveInt(balance.stepCancel.windowTicks) || !isPositiveInt(balance.stepCancel.slideDurationTicks)) {
-    errors.push('stepCancel.windowTicks 與 slideDurationTicks 必須為正整數 Tick');
+  if (
+    !isPositiveInt(balance.stepCancel.windowTicks) ||
+    !isPositiveInt(balance.stepCancel.linkGapTicks) ||
+    balance.stepCancel.linkGapTicks > 15 ||
+    !isPositiveInt(balance.stepCancel.slideDurationTicks) ||
+    balance.stepCancel.slideDurationTicks > 30 ||
+    !isPositiveInt(balance.stepCancel.landingVulnerableTicks) ||
+    balance.stepCancel.landingVulnerableTicks > 15
+  ) {
+    errors.push('stepCancel 參數不合法（windowTicks / linkGapTicks / slideDurationTicks / landingVulnerableTicks 須為合法正整數 Tick）');
   }
   if (
     balance.economy.startingCoins < 0 ||

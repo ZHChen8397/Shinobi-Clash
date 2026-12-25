@@ -3,7 +3,7 @@
     "id": "steel",
     "name": "鋼鐵",
     "type": "buff",
-    "startupTicks": 10,
+    "startupTicks": 8,
     "recoveryGapTicks": 2,
     "stepCancelable": true,
     "spCost": 25,

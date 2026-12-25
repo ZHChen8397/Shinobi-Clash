@@ -6,9 +6,11 @@ import {
   type FighterInput,
   type FighterState,
   type MoveKind,
+  type QueuedSecondAction,
   type SimulationWorldOptions,
   type SkillSlotState,
   type SpawnFighterParams,
+  type StepCancelComboKind,
   type WorldEvent,
   type WorldSnapshot,
 } from '../types/sim.js';
@@ -35,6 +37,13 @@ import {
   isFighterInvulnerable,
 } from './steelSkill.js';
 import {
+  classifyStepCancelCombo,
+  createQueuedWeaponAction,
+  validateQueueSecondSkill,
+  validateQueueSecondWeapon,
+  type StepCancelFirstActionKind,
+} from './stepCancel.js';
+import {
   canAffordWeaponAttack,
   computeSweptCircleTilesUnionImpact,
   computeWeaponAttackSpCost,
@@ -57,11 +66,18 @@ function clampInt(value: number, min: number, max: number): number {
   return rounded;
 }
 
+function cloneQueuedAction(action: QueuedSecondAction | null): QueuedSecondAction | null {
+  if (action === null) return null;
+  return { ...action };
+}
+
 function cloneFighter(fighter: FighterState): FighterState {
   return {
     ...fighter,
     attackHitTargetIds: [...fighter.attackHitTargetIds],
     skillSlots: fighter.skillSlots.map((slot) => ({ ...slot })),
+    stepCancelTarget: fighter.stepCancelTarget ? { ...fighter.stepCancelTarget } : null,
+    queuedSecondAction: cloneQueuedAction(fighter.queuedSecondAction),
   };
 }
 
@@ -106,6 +122,26 @@ function cloneEvent(event: WorldEvent): WorldEvent {
       return { ...event };
     case 'skill_cast_denied':
       return { ...event };
+    case 'step_cancel_queued':
+      return {
+        ...event,
+        action: { ...event.action },
+      };
+    case 'step_cancel_start':
+      return {
+        ...event,
+        targetTile: { ...event.targetTile },
+      };
+    case 'step_cancel_second_action':
+      return {
+        ...event,
+        action: { ...event.action },
+      };
+    case 'step_cancel_repel':
+      return {
+        ...event,
+        returnTile: { ...event.returnTile },
+      };
   }
 }
 
@@ -142,6 +178,8 @@ interface TickMotionRecord {
   kind: MoveKind;
   dir: Direction4 | null;
   startTick: number;
+  startX: number;
+  startY: number;
 }
 
 interface SweptCollisionCandidate {
@@ -253,6 +291,445 @@ export class SimulationWorld {
     fighter.steelBuffTotalTicks = 0;
   }
 
+  private clearStepCancelTransitState(fighter: FighterState): void {
+    fighter.stepCancelPhase = 'none';
+    fighter.stepCancelKind = 'none';
+    fighter.stepCancelTimerTicks = 0;
+    fighter.stepCancelWindowTicks = 0;
+    fighter.stepCancelTarget = null;
+  }
+
+  private clearStepCancelPostInvuln(fighter: FighterState): void {
+    fighter.stepCancelPostInvulnTicks = 0;
+    fighter.stepCancelPostInvulnTotalTicks = 0;
+    fighter.stepCancelPostSlotIndex = null;
+    fighter.stepCancelPostMovesLeft = 0;
+  }
+
+  private clearAllStepCancelState(fighter: FighterState): void {
+    this.clearStepCancelTransitState(fighter);
+    this.clearStepCancelPostInvuln(fighter);
+    fighter.queuedSecondAction = null;
+  }
+
+  private tryQueueSecondAction(
+    fighter: FighterState,
+    input: FighterInput,
+    firstKind: StepCancelFirstActionKind,
+    currentTick: number,
+  ): boolean {
+    if (fighter.queuedSecondAction !== null) {
+      return false;
+    }
+
+    const { maxSp, lowSpWarningRatio } = this.config.balance.fighter;
+
+    if (input.skillSlotCommand !== undefined && input.skillSlotCommand !== null) {
+      const res = validateQueueSecondSkill(fighter, input.skillSlotCommand, this.config.skills);
+      if (res.ok && res.skillId !== undefined) {
+        const skillCfg = this.config.skills[res.skillId];
+        // Prepay Action 2 SP immediately so remaining SP accurately caps the upcoming 忍走 drag range
+        // and guarantees legacy respawn trigger never fizzles from low SP.
+        const spCost = computeSkillSpCost(fighter.infiniteSpTicks, skillCfg);
+        fighter.sp = clampResource(fighter.sp - spCost, maxSp);
+        fighter.lowSpWarning = isLowSpWarning(fighter.sp, maxSp, lowSpWarningRatio);
+
+        const action: QueuedSecondAction = {
+          kind: 'skill',
+          slotIndex: input.skillSlotCommand,
+          skillId: res.skillId,
+          spPaid: spCost,
+        };
+        const comboKind = classifyStepCancelCombo(firstKind, action);
+        fighter.queuedSecondAction = action;
+        fighter.stepCancelKind = comboKind;
+        this.tickEvents.push({
+          type: 'step_cancel_queued',
+          tick: currentTick,
+          fighterId: fighter.id,
+          comboKind,
+          action: { ...action },
+        });
+        return true;
+      }
+      if (res.reason === 'insufficient_sp' && res.skillId !== undefined) {
+        this.tickEvents.push({
+          type: 'skill_cast_denied',
+          tick: currentTick,
+          fighterId: fighter.id,
+          slotIndex: input.skillSlotCommand,
+          skillId: res.skillId,
+          reason: 'insufficient_sp',
+          requiredSp: res.requiredSp ?? 0,
+          currentSp: fighter.sp,
+          remainingCooldownTicks: 0,
+        });
+      } else if (res.reason === 'on_cooldown' && res.skillId !== undefined) {
+        const skillCfg = this.config.skills[res.skillId];
+        this.tickEvents.push({
+          type: 'skill_cast_denied',
+          tick: currentTick,
+          fighterId: fighter.id,
+          slotIndex: input.skillSlotCommand,
+          skillId: res.skillId,
+          reason: 'on_cooldown',
+          requiredSp: computeSkillSpCost(fighter.infiniteSpTicks, skillCfg),
+          currentSp: fighter.sp,
+          remainingCooldownTicks: res.remainingCooldownTicks ?? 0,
+        });
+      }
+      return false;
+    }
+
+    if (input.attackCommand === true) {
+      const res = validateQueueSecondWeapon(fighter, this.config.weapons);
+      if (res.ok) {
+        const weapon = this.config.weapons[fighter.weaponId];
+        // Prepay weapon SP upfront so drag range reflects post-combo remaining SP
+        const spCost = computeWeaponAttackSpCost(fighter.infiniteSpTicks, weapon);
+        fighter.sp = clampResource(fighter.sp - spCost, maxSp);
+        fighter.lowSpWarning = isLowSpWarning(fighter.sp, maxSp, lowSpWarningRatio);
+
+        const action = createQueuedWeaponAction(input.facingOverride, spCost);
+        const comboKind = classifyStepCancelCombo(firstKind, action);
+        fighter.queuedSecondAction = action;
+        fighter.stepCancelKind = comboKind;
+        this.tickEvents.push({
+          type: 'step_cancel_queued',
+          tick: currentTick,
+          fighterId: fighter.id,
+          comboKind,
+          action: { ...action },
+        });
+        return true;
+      }
+      if (res.reason === 'insufficient_sp') {
+        const weapon = this.config.weapons[fighter.weaponId];
+        this.tickEvents.push({
+          type: 'weapon_attack_denied',
+          tick: currentTick,
+          fighterId: fighter.id,
+          weaponId: weapon.id,
+          reason: 'insufficient_sp',
+          requiredSp: weapon.spCost,
+          currentSp: fighter.sp,
+        });
+      }
+    }
+
+    return false;
+  }
+
+  private tryStartStepCancelTransit(
+    fighter: FighterState,
+    moveCommand: TileCoord,
+    comboKind: StepCancelComboKind,
+    currentTick: number,
+  ): boolean {
+    const fighterCfg = this.config.balance.fighter;
+    const minTileX = 1;
+    const maxTileX = Math.max(1, this.config.map.width - 2);
+    const minTileY = 1;
+    const maxTileY = Math.max(1, this.config.map.height - 2);
+    const curTileX = clampInt(Math.floor(fighter.x), minTileX, maxTileX);
+    const curTileY = clampInt(Math.floor(fighter.y), minTileY, maxTileY);
+    const rawCmdX = Number.isFinite(moveCommand.x) ? Math.round(moveCommand.x) : curTileX;
+    const rawCmdY = Number.isFinite(moveCommand.y) ? Math.round(moveCommand.y) : curTileY;
+    const diffX = rawCmdX - curTileX;
+    const diffY = rawCmdY - curTileY;
+    if (diffX === 0 && diffY === 0) return false;
+
+    let moveDir: Direction4;
+    let requestedSteps: number;
+    if (Math.abs(diffX) >= Math.abs(diffY)) {
+      moveDir = diffX > 0 ? 'E' : 'W';
+      requestedSteps = Math.abs(diffX);
+    } else {
+      moveDir = diffY > 0 ? 'S' : 'N';
+      requestedSteps = Math.abs(diffY);
+    }
+
+    fighter.facing = moveDir;
+    const budget = computeMoveSpBudget(fighter.sp, fighter.infiniteSpTicks, fighterCfg);
+    const allowedSteps = Number.isFinite(budget.maxTiles)
+      ? Math.min(requestedSteps, budget.maxTiles)
+      : requestedSteps;
+    if (allowedSteps <= 0) return false;
+
+    const ray = traceCardinalGridPath(
+      this.config.map,
+      { x: curTileX, y: curTileY },
+      moveDir,
+      allowedSteps,
+    );
+    if (ray.targetTile === null) return false;
+
+    const actualSteps = ray.pathTiles.length;
+    const totalSpCost = budget.isZeroSpLimp
+      ? fighter.sp
+      : Math.min(fighter.sp, actualSteps * budget.spCostPerTile);
+    const slideDurationTicks = budget.isZeroSpLimp
+      ? Math.max(
+          this.config.balance.stepCancel.slideDurationTicks,
+          Math.ceil(this.config.balance.stepCancel.slideDurationTicks / fighterCfg.zeroSpMoveFactor),
+        )
+      : this.config.balance.stepCancel.slideDurationTicks;
+
+    fighter.isMoving = true;
+    fighter.moveKind = 'step_cancel';
+    fighter.moveStartTick = currentTick;
+    fighter.moveDir = moveDir;
+    fighter.moveStartX = fighter.x;
+    fighter.moveStartY = fighter.y;
+    fighter.moveTargetX = ray.targetTile.x + 0.5;
+    fighter.moveTargetY = ray.targetTile.y + 0.5;
+    fighter.moveElapsedTicks = 0;
+    fighter.moveDurationTicks = slideDurationTicks;
+    fighter.moveSpCostTotal = totalSpCost;
+    fighter.moveSpSpent = 0;
+
+    fighter.stepCancelPhase = 'transit';
+    fighter.stepCancelKind = comboKind;
+    fighter.stepCancelTimerTicks = 0;
+    fighter.stepCancelWindowTicks = 0;
+    fighter.stepCancelTarget = null;
+    this.clearFighterCharge(fighter);
+
+    this.tickEvents.push({
+      type: 'step_cancel_start',
+      tick: currentTick,
+      fighterId: fighter.id,
+      comboKind,
+      dir: moveDir,
+      targetTile: { ...ray.targetTile },
+      durationTicks: slideDurationTicks,
+      hasSecondAction: fighter.queuedSecondAction !== null,
+    });
+    return true;
+  }
+
+  private executeQueuedSecondAction(
+    fighter: FighterState,
+    currentTick: number,
+    fromRespawn: boolean,
+    facingOverride: Direction4 | null,
+    fromStepCancelLanding = false,
+  ): boolean {
+    const action = fighter.queuedSecondAction;
+    if (action === null) return false;
+    fighter.queuedSecondAction = null;
+
+    if (action.kind === 'skill') {
+      const slot = fighter.skillSlots[action.slotIndex];
+      if (!slot || slot.skillId !== 'steel') {
+        return false;
+      }
+      const steelCfg = this.config.skills.steel;
+      if (steelCfg.cooldownTicks > 0 && slot.cooldownTicks > 0) {
+        this.tickEvents.push({
+          type: 'skill_cast_denied',
+          tick: currentTick,
+          fighterId: fighter.id,
+          slotIndex: slot.slotIndex,
+          skillId: slot.skillId,
+          reason: 'on_cooldown',
+          requiredSp: computeSkillSpCost(fighter.infiniteSpTicks, steelCfg),
+          currentSp: fighter.sp,
+          remainingCooldownTicks: slot.cooldownTicks,
+        });
+        this.tickEvents.push({
+          type: 'step_cancel_second_action',
+          tick: currentTick,
+          fighterId: fighter.id,
+          action: { ...action },
+          fromRespawn,
+          executed: false,
+          reason: 'on_cooldown',
+        });
+        return false;
+      }
+
+      if (facingOverride !== null) {
+        fighter.facing = facingOverride;
+      }
+      // SP was already prepaid when Action 2 was queued (so drag range & legacy respawn stay exact).
+      this.clearFighterMotion(fighter);
+      this.clearFighterCharge(fighter);
+
+      if (fromStepCancelLanding && !fromRespawn) {
+        // Stage 5 after a completed 忍走 transit: enters 8T free-move Steel invulnerability (max 2 moves),
+        // enabling authentic 《忍豆風雲2》 L-shaped / Z-shaped invincible dash follow-ups!
+        fighter.steelBuffTicks = steelCfg.durationTicks;
+        fighter.steelBuffTotalTicks = steelCfg.durationTicks;
+        fighter.stepCancelPostInvulnTicks = steelCfg.startupTicks;
+        fighter.stepCancelPostInvulnTotalTicks = steelCfg.startupTicks;
+        fighter.stepCancelPostSlotIndex = slot.slotIndex;
+        fighter.stepCancelPostMovesLeft = 2;
+        fighter.skillCastSpPaid = action.spPaid;
+        fighter.vx = 0;
+        fighter.vy = 0;
+      } else {
+        fighter.skillCastPhase = 'startup';
+        fighter.skillCastSlotIndex = slot.slotIndex;
+        fighter.skillCastId = 'steel';
+        fighter.skillCastTick = 1;
+        fighter.skillCastTotalTicks = steelCfg.startupTicks;
+        fighter.skillCastSpPaid = action.spPaid;
+        fighter.vx = 0;
+        fighter.vy = 0;
+      }
+
+      this.tickEvents.push({
+        type: 'skill_cast_start',
+        tick: currentTick,
+        fighterId: fighter.id,
+        slotIndex: slot.slotIndex,
+        skillId: 'steel',
+        spCost: action.spPaid,
+        startupTicks: steelCfg.startupTicks,
+      });
+      this.tickEvents.push({
+        type: 'step_cancel_second_action',
+        tick: currentTick,
+        fighterId: fighter.id,
+        action: { ...action },
+        fromRespawn,
+        executed: true,
+        reason: 'ok',
+      });
+      return true;
+    }
+
+    // Queued weapon slash (SP already prepaid when queued; spRefundOnHit still refunds `action.spPaid` on hit)
+    const weapon = this.config.weapons[fighter.weaponId];
+    if (fighter.attackCooldownTicks > 0) {
+      this.tickEvents.push({
+        type: 'step_cancel_second_action',
+        tick: currentTick,
+        fighterId: fighter.id,
+        action: { ...action },
+        fromRespawn,
+        executed: false,
+        reason: 'on_cooldown',
+      });
+      return false;
+    }
+
+    const attackDir = facingOverride ?? action.facing ?? fighter.facing;
+    fighter.facing = attackDir;
+    this.clearFighterMotion(fighter);
+    this.clearFighterCharge(fighter);
+
+    const totalTicks = getWeaponTotalTicks(weapon);
+    const firstFrame = resolveWeaponAttackFrame(weapon, 1);
+    fighter.attackWeaponId = weapon.id;
+    fighter.attackPhase = firstFrame.phase;
+    fighter.attackDir = attackDir;
+    fighter.attackTick = 1;
+    fighter.attackTotalTicks = totalTicks;
+    fighter.attackSpPaid = action.spPaid;
+    fighter.attackRefunded = false;
+    fighter.attackStepCancelOpen = firstFrame.stepCancelOpen;
+    fighter.attackHitTargetIds = [];
+    fighter.vx = 0;
+    fighter.vy = 0;
+
+    this.tickEvents.push({
+      type: 'weapon_attack_start',
+      tick: currentTick,
+      fighterId: fighter.id,
+      weaponId: weapon.id,
+      dir: attackDir,
+      spCost: action.spPaid,
+      startupTicks: weapon.startupTicks,
+      activeTicks: weapon.activeTicks,
+      recoveryTicks: weapon.recoveryTicks,
+    });
+    this.tickEvents.push({
+      type: 'step_cancel_second_action',
+      tick: currentTick,
+      fighterId: fighter.id,
+      action: { ...action },
+      fromRespawn,
+      executed: true,
+      reason: 'ok',
+    });
+    return true;
+  }
+
+  /**
+   * Repels an enemy whose normal dash collided with a fighter in Stage 3 immune 忍走 transit:
+   * the step-canceller continues uninterrupted with 0 damage, while the dasher cancels their dash
+   * and bounces smoothly back to their dash origin tile (彈回原地).
+   */
+  private repelDasherToOrigin(
+    dasher: FighterState,
+    stepCanceller: FighterState,
+    dashDir: Direction4 | null,
+    originX: number,
+    originY: number,
+    contactX: number,
+    contactY: number,
+    currentTick: number,
+  ): TileCoord {
+    const minTileX = 1;
+    const maxTileX = Math.max(1, this.config.map.width - 2);
+    const minTileY = 1;
+    const maxTileY = Math.max(1, this.config.map.height - 2);
+    const minCoordX = 1 + dasher.radius;
+    const maxCoordX = this.config.map.width - 1 - dasher.radius;
+    const minCoordY = 1 + dasher.radius;
+    const maxCoordY = this.config.map.height - 1 - dasher.radius;
+
+    const clampedX = normalizeZero(clamp(contactX, minCoordX, maxCoordX));
+    const clampedY = normalizeZero(clamp(contactY, minCoordY, maxCoordY));
+
+    let returnTile: TileCoord = {
+      x: clampInt(Math.floor(originX), minTileX, maxTileX),
+      y: clampInt(Math.floor(originY), minTileY, maxTileY),
+    };
+    if (!isTileWalkable(this.config.map, returnTile.x, returnTile.y)) {
+      returnTile = {
+        x: clampInt(Math.floor(dasher.prevX), minTileX, maxTileX),
+        y: clampInt(Math.floor(dasher.prevY), minTileY, maxTileY),
+      };
+    }
+
+    const effectiveDashDir = dashDir ?? dasher.facing;
+    dasher.x = clampedX;
+    dasher.y = clampedY;
+    dasher.vx = 0;
+    dasher.vy = 0;
+    dasher.facing = effectiveDashDir;
+    this.clearFighterCharge(dasher);
+    this.clearFighterAttack(dasher);
+
+    dasher.isMoving = true;
+    dasher.moveKind = 'bounce';
+    dasher.moveStartTick = currentTick;
+    dasher.moveDir = oppositeDirection(effectiveDashDir);
+    dasher.moveStartX = clampedX;
+    dasher.moveStartY = clampedY;
+    dasher.moveTargetX = returnTile.x + 0.5;
+    dasher.moveTargetY = returnTile.y + 0.5;
+    dasher.moveElapsedTicks = 0;
+    dasher.moveDurationTicks = this.config.balance.dashCollision.clashBounceDurationTicks;
+    dasher.moveSpCostTotal = 0;
+    dasher.moveSpSpent = 0;
+
+    this.tickEvents.push({
+      type: 'step_cancel_repel',
+      tick: currentTick,
+      stepCancellerId: stepCanceller.id,
+      repelledId: dasher.id,
+      contactX: clampedX,
+      contactY: clampedY,
+      returnTile: { ...returnTile },
+    });
+
+    return returnTile;
+  }
+
   private resetFighterSkillCooldowns(fighter: FighterState): void {
     for (const slot of fighter.skillSlots) {
       slot.cooldownTicks = 0;
@@ -356,6 +833,16 @@ export class SimulationWorld {
       skillCastSpPaid: 0,
       steelBuffTicks,
       steelBuffTotalTicks,
+      stepCancelPhase: 'none',
+      stepCancelKind: 'none',
+      stepCancelTimerTicks: 0,
+      stepCancelWindowTicks: 0,
+      stepCancelTarget: null,
+      queuedSecondAction: null,
+      stepCancelPostInvulnTicks: 0,
+      stepCancelPostInvulnTotalTicks: 0,
+      stepCancelPostSlotIndex: null,
+      stepCancelPostMovesLeft: 0,
       isMoving: false,
       moveKind: 'none',
       moveStartTick: -1,
@@ -409,6 +896,7 @@ export class SimulationWorld {
     this.clearFighterCharge(fighter);
     this.clearFighterAttack(fighter);
     this.clearFighterSkillCast(fighter);
+    this.clearAllStepCancelState(fighter);
     fighter.attackCooldownTicks = 0;
     fighter.attackCooldownTotalTicks = 0;
     fighter.staggerTicks = 0;
@@ -461,6 +949,7 @@ export class SimulationWorld {
       (fighter.isMoving ||
         fighter.attackPhase !== 'none' ||
         fighter.skillCastPhase !== 'none' ||
+        fighter.stepCancelPhase !== 'none' ||
         fighter.staggerTicks > 0 ||
         fighter.respawnTicks > 0)
     ) {
@@ -469,6 +958,7 @@ export class SimulationWorld {
     if (force) {
       this.clearFighterAttack(fighter);
       this.clearFighterSkillCast(fighter);
+      this.clearAllStepCancelState(fighter);
       fighter.attackCooldownTicks = 0;
       fighter.attackCooldownTotalTicks = 0;
     }
@@ -596,6 +1086,9 @@ export class SimulationWorld {
       this.clearFighterAttack(fighter);
       this.clearFighterSkillCast(fighter);
       this.clearFighterSteelBuff(fighter);
+      // Classic 忍走 legacy trigger: clear transit/gap state on kill while preserving `queuedSecondAction` for respawn!
+      this.clearStepCancelTransitState(fighter);
+      this.clearStepCancelPostInvuln(fighter);
       fighter.vx = 0;
       fighter.vy = 0;
       fighter.respawnTicks = respawnTicksApplied;
@@ -623,6 +1116,9 @@ export class SimulationWorld {
       this.clearFighterCharge(fighter);
       this.clearFighterAttack(fighter);
       this.clearFighterSkillCast(fighter);
+      // Classic 忍走 legacy trigger: clear transit/gap state on scatter vanish while preserving `queuedSecondAction`!
+      this.clearStepCancelTransitState(fighter);
+      this.clearStepCancelPostInvuln(fighter);
       fighter.vx = 0;
       fighter.vy = 0;
       fighter.respawnTicks = respawnTicksApplied;
@@ -691,6 +1187,8 @@ export class SimulationWorld {
     this.clearFighterCharge(fighter);
     this.clearFighterAttack(fighter);
     this.clearFighterSkillCast(fighter);
+    this.clearStepCancelTransitState(fighter);
+    this.clearStepCancelPostInvuln(fighter);
     fighter.attackCooldownTicks = 0;
     fighter.attackCooldownTotalTicks = 0;
     fighter.staggerTicks = 0;
@@ -718,6 +1216,11 @@ export class SimulationWorld {
       reason,
       tile: { ...tile },
     });
+
+    // Classic 忍走 legacy trigger: if a second action was queued when scattered or killed, auto-execute it on respawn!
+    if (fighter.queuedSecondAction !== null) {
+      this.executeQueuedSecondAction(fighter, currentTick, true, null);
+    }
   }
 
   private computeSymmetricHeadOnAnchors(
@@ -894,6 +1397,7 @@ export class SimulationWorld {
 
     const motionById = new Map<string, TickMotionRecord>();
     const respawnedThisTick = new Set<string>();
+    const stepCancelTransitFinishedThisTick = new Set<string>();
 
     // Phase A: Per-fighter respawn countdown, stagger lock, movement & charging
     for (const id of sortedIds) {
@@ -939,7 +1443,13 @@ export class SimulationWorld {
           this.performDeterministicRespawn(fighter, currentTick);
           respawnedThisTick.add(fighter.id);
         }
-        motionById.set(fighter.id, { kind: 'none', dir: null, startTick: -1 });
+        motionById.set(fighter.id, {
+          kind: 'none',
+          dir: null,
+          startTick: -1,
+          startX: fighter.x,
+          startY: fighter.y,
+        });
         continue;
       }
 
@@ -951,6 +1461,7 @@ export class SimulationWorld {
         this.clearFighterCharge(fighter);
         this.clearFighterAttack(fighter);
         this.clearFighterSkillCast(fighter);
+        this.clearAllStepCancelState(fighter);
         if (
           fighter.isMoving &&
           fighter.moveKind === 'bounce' &&
@@ -964,6 +1475,8 @@ export class SimulationWorld {
             kind: 'bounce',
             dir: fighter.moveDir,
             startTick: fighter.moveStartTick,
+            startX: fighter.moveStartX,
+            startY: fighter.moveStartY,
           });
           fighter.moveElapsedTicks += 1;
           if (fighter.moveElapsedTicks >= fighter.moveDurationTicks) {
@@ -986,7 +1499,13 @@ export class SimulationWorld {
           fighter.vx = 0;
           fighter.vy = 0;
           this.clearFighterMotion(fighter);
-          motionById.set(fighter.id, { kind: 'none', dir: null, startTick: -1 });
+          motionById.set(fighter.id, {
+            kind: 'none',
+            dir: null,
+            startTick: -1,
+            startX: fighter.x,
+            startY: fighter.y,
+          });
         }
         fighter.staggerTicks -= 1;
         if (fighter.staggerTicks === 0) {
@@ -995,8 +1514,131 @@ export class SimulationWorld {
         continue;
       }
 
-      // Active skill cast FSM progression (e.g., Steel 8T invulnerable transformation -> buff + slot CD)
+      // Stage 4: 忍走 landing vulnerable gap ([抵達落點瞬間：極短可命中窗口]) -> auto-fires Stage 5 queuedSecondAction
+      if (fighter.stepCancelPhase === 'landing_gap') {
+        if (fighter.stepCancelTimerTicks > 0) {
+          fighter.stepCancelTimerTicks -= 1;
+          fighter.vx = 0;
+          fighter.vy = 0;
+          this.clearFighterMotion(fighter);
+          this.clearFighterCharge(fighter);
+          motionById.set(fighter.id, {
+            kind: 'none',
+            dir: null,
+            startTick: -1,
+            startX: fighter.x,
+            startY: fighter.y,
+          });
+          continue;
+        }
+        this.clearStepCancelTransitState(fighter);
+        if (fighter.queuedSecondAction !== null) {
+          const executed = this.executeQueuedSecondAction(
+            fighter,
+            currentTick,
+            false,
+            input.facingOverride,
+            true,
+          );
+          // For stationary skills or weapons (skillCastPhase/attackPhase active), consume this tick.
+          // For Stage 5 free-move Steel invuln (stepCancelPostInvulnTicks > 0), fall through so L-dash can start immediately!
+          if (executed && fighter.stepCancelPostInvulnTicks === 0) {
+            motionById.set(fighter.id, {
+              kind: 'none',
+              dir: null,
+              startTick: -1,
+              startX: fighter.x,
+              startY: fighter.y,
+            });
+            continue;
+          }
+        }
+        // Denied Action 2 or Stage 5 free-move Steel: fall through cleanly
+      }
+
+      // Stage 2: 忍走 dual-action vulnerable link gap ([雙動作銜接空檔：8T 可受擊且唯一允許起拖拉線之窗口]) -> Stage 3 immune transit
+      if (fighter.stepCancelPhase === 'link_gap') {
+        if (input.moveCommand !== null) {
+          fighter.stepCancelTarget = { ...input.moveCommand };
+        }
+        if (fighter.stepCancelTimerTicks > 0) {
+          fighter.stepCancelTimerTicks -= 1;
+          if (fighter.stepCancelWindowTicks > 0) {
+            fighter.stepCancelWindowTicks -= 1;
+          }
+          fighter.vx = 0;
+          fighter.vy = 0;
+          this.clearFighterMotion(fighter);
+          this.clearFighterCharge(fighter);
+          motionById.set(fighter.id, {
+            kind: 'none',
+            dir: null,
+            startTick: -1,
+            startX: fighter.x,
+            startY: fighter.y,
+          });
+          continue;
+        }
+
+        if (fighter.stepCancelTarget !== null) {
+          const launched = this.tryStartStepCancelTransit(
+            fighter,
+            fighter.stepCancelTarget,
+            fighter.stepCancelKind,
+            currentTick,
+          );
+          if (!launched) {
+            fighter.stepCancelTarget = null;
+          }
+        }
+
+        if (fighter.stepCancelPhase === 'link_gap') {
+          if (fighter.stepCancelWindowTicks > 0) {
+            fighter.stepCancelWindowTicks -= 1;
+            fighter.vx = 0;
+            fighter.vy = 0;
+            this.clearFighterMotion(fighter);
+            this.clearFighterCharge(fighter);
+            motionById.set(fighter.id, {
+              kind: 'none',
+              dir: null,
+              startTick: -1,
+              startX: fighter.x,
+              startY: fighter.y,
+            });
+            continue;
+          }
+          // Link window expired without a drag-release: execute the already-prepaid Action 2 in place (0 wasted SP!)
+          this.clearStepCancelTransitState(fighter);
+          if (fighter.queuedSecondAction !== null) {
+            const executed = this.executeQueuedSecondAction(
+              fighter,
+              currentTick,
+              false,
+              input.facingOverride,
+            );
+            if (executed) {
+              motionById.set(fighter.id, {
+                kind: 'none',
+                dir: null,
+                startTick: -1,
+                startX: fighter.x,
+                startY: fighter.y,
+              });
+              continue;
+            }
+          }
+        }
+      }
+
+      // Active skill cast FSM progression (Stage 1: e.g., Steel 10T invulnerable transformation -> buff + slot gap / 忍走 link_gap)
+      // Note: dragging/moveCommand is strictly disallowed during skill animation; moves are only accepted after entering Stage 2 link_gap.
       if (fighter.skillCastPhase !== 'none' && fighter.skillCastId !== null) {
+        const castSkillCfg = this.config.skills[fighter.skillCastId];
+        if (castSkillCfg.stepCancelable && fighter.skillCastTick < fighter.skillCastTotalTicks) {
+          this.tryQueueSecondAction(fighter, input, 'skill', currentTick);
+        }
+
         fighter.skillCastTick += 1;
         if (fighter.skillCastTick > fighter.skillCastTotalTicks) {
           const completedSlotIndex = fighter.skillCastSlotIndex;
@@ -1028,34 +1670,194 @@ export class SimulationWorld {
               cooldownTicks: effectiveLockoutTicks,
             });
           }
-          // Fall through: fighter can immediately dash, slash, charge, or cast another slot with 0 dead ticks
+
+          // Allow simultaneous Action 2 + Move on the exact cast completion tick (first tick of Stage 2 link_gap)
+          if (
+            castSkillCfg.stepCancelable &&
+            fighter.queuedSecondAction === null &&
+            input.moveCommand !== null &&
+            (input.skillSlotCommand !== null || input.attackCommand === true)
+          ) {
+            this.tryQueueSecondAction(fighter, input, 'skill', currentTick);
+          }
+
+          // If Action 2 is armed, transition into Stage 2 vulnerable link_gap (8T drag window, min 2T vulnerable)
+          if (fighter.queuedSecondAction !== null) {
+            if (input.moveCommand !== null) {
+              fighter.stepCancelTarget = { ...input.moveCommand };
+            }
+            const linkGapTicks = this.config.balance.stepCancel.linkGapTicks;
+            const windowTicks = this.config.balance.stepCancel.windowTicks;
+            fighter.stepCancelPhase = 'link_gap';
+            fighter.stepCancelKind = classifyStepCancelCombo('skill', fighter.queuedSecondAction);
+            // Current completion tick serves as vulnerable tick 1 of both linkGapTicks and windowTicks
+            fighter.stepCancelTimerTicks = Math.max(0, linkGapTicks - 1);
+            fighter.stepCancelWindowTicks = Math.max(
+              windowTicks - 1,
+              fighter.stepCancelTimerTicks,
+            );
+            fighter.vx = 0;
+            fighter.vy = 0;
+            this.clearFighterMotion(fighter);
+            this.clearFighterCharge(fighter);
+            motionById.set(fighter.id, {
+              kind: 'none',
+              dir: null,
+              startTick: -1,
+              startX: fighter.x,
+              startY: fighter.y,
+            });
+            continue;
+          }
+          // Fall through: no Action 2 armed -> fighter can immediately act normally on completion tick
         } else {
           fighter.vx = 0;
           fighter.vy = 0;
           this.clearFighterMotion(fighter);
           this.clearFighterCharge(fighter);
-          motionById.set(fighter.id, { kind: 'none', dir: null, startTick: -1 });
+          motionById.set(fighter.id, {
+            kind: 'none',
+            dir: null,
+            startTick: -1,
+            startX: fighter.x,
+            startY: fighter.y,
+          });
           continue;
         }
       }
 
-      // Active weapon attack FSM progression (startup -> active -> recovery -> complete + post-recovery cooldown)
+      // Active weapon attack FSM progression (startup -> active -> recovery / early recovery cancel / 揮刀+鋼鐵+走)
       if (fighter.attackPhase !== 'none' && fighter.attackWeaponId !== null) {
         const activeWeapon = this.config.weapons[fighter.attackWeaponId];
-        fighter.attackTick += 1;
-        const nextFrame = resolveWeaponAttackFrame(activeWeapon, fighter.attackTick);
-        if (nextFrame.phase === 'none') {
+        const wasStepCancelOpen = fighter.attackStepCancelOpen;
+
+        if (activeWeapon.stepCancelable && input.skillSlotCommand !== undefined && input.skillSlotCommand !== null) {
+          this.tryQueueSecondAction(fighter, input, 'weapon', currentTick);
+        }
+
+        // Single-action 揮刀+走 (Option A): cancels weapon recovery early into a NORMAL offensive dash (no immunity, no repel).
+        // True immune 忍走 requires a dual-action chain (e.g., 揮刀+鋼鐵+走).
+        if (
+          wasStepCancelOpen &&
+          activeWeapon.stepCancelable &&
+          fighter.queuedSecondAction === null &&
+          input.moveCommand !== null
+        ) {
           this.clearFighterAttack(fighter);
           fighter.attackCooldownTicks = activeWeapon.cooldownTicks;
           fighter.attackCooldownTotalTicks = activeWeapon.cooldownTicks;
+          // Fall through to standard 4-way dash launch below
         } else {
-          fighter.attackPhase = nextFrame.phase;
-          fighter.attackStepCancelOpen = nextFrame.stepCancelOpen;
+          fighter.attackTick += 1;
+          const nextFrame = resolveWeaponAttackFrame(activeWeapon, fighter.attackTick);
+          if (nextFrame.phase === 'none') {
+            this.clearFighterAttack(fighter);
+            fighter.attackCooldownTicks = activeWeapon.cooldownTicks;
+            fighter.attackCooldownTotalTicks = activeWeapon.cooldownTicks;
+            if (fighter.queuedSecondAction !== null) {
+              if (input.moveCommand !== null) {
+                fighter.stepCancelTarget = { ...input.moveCommand };
+              }
+              const linkGapTicks = this.config.balance.stepCancel.linkGapTicks;
+              const windowTicks = this.config.balance.stepCancel.windowTicks;
+              fighter.stepCancelPhase = 'link_gap';
+              fighter.stepCancelKind = classifyStepCancelCombo('weapon', fighter.queuedSecondAction);
+              fighter.stepCancelTimerTicks = Math.max(0, linkGapTicks - 1);
+              fighter.stepCancelWindowTicks = Math.max(
+                windowTicks - 1,
+                fighter.stepCancelTimerTicks,
+              );
+              fighter.vx = 0;
+              fighter.vy = 0;
+              this.clearFighterMotion(fighter);
+              this.clearFighterCharge(fighter);
+              motionById.set(fighter.id, {
+                kind: 'none',
+                dir: null,
+                startTick: -1,
+                startX: fighter.x,
+                startY: fighter.y,
+              });
+              continue;
+            }
+          } else if (nextFrame.stepCancelOpen && fighter.queuedSecondAction !== null) {
+            // Dual-action 揮刀 + 鋼鐵 + 走: cancels weapon recovery immediately into Stage 2 vulnerable link_gap
+            this.clearFighterAttack(fighter);
+            fighter.attackCooldownTicks = activeWeapon.cooldownTicks;
+            fighter.attackCooldownTotalTicks = activeWeapon.cooldownTicks;
+            const linkGapTicks = this.config.balance.stepCancel.linkGapTicks;
+            const windowTicks = this.config.balance.stepCancel.windowTicks;
+            fighter.stepCancelPhase = 'link_gap';
+            fighter.stepCancelKind = classifyStepCancelCombo('weapon', fighter.queuedSecondAction);
+            fighter.stepCancelTimerTicks = Math.max(0, linkGapTicks - 1);
+            fighter.stepCancelWindowTicks = Math.max(
+              windowTicks - 1,
+              fighter.stepCancelTimerTicks,
+            );
+            fighter.vx = 0;
+            fighter.vy = 0;
+            this.clearFighterMotion(fighter);
+            this.clearFighterCharge(fighter);
+            motionById.set(fighter.id, {
+              kind: 'none',
+              dir: null,
+              startTick: -1,
+              startX: fighter.x,
+              startY: fighter.y,
+            });
+            continue;
+          } else {
+            fighter.attackPhase = nextFrame.phase;
+            fighter.attackStepCancelOpen = nextFrame.stepCancelOpen;
+            fighter.vx = 0;
+            fighter.vy = 0;
+            this.clearFighterMotion(fighter);
+            this.clearFighterCharge(fighter);
+            motionById.set(fighter.id, {
+              kind: 'none',
+              dir: null,
+              startTick: -1,
+              startX: fighter.x,
+              startY: fighter.y,
+            });
+            continue;
+          }
+        }
+      }
+
+      // Stage 5 post-忍走 free-move Steel invuln: if stationary and player presses Action 3 (Q or RMB),
+      // queue Action 3 for Wave-2 relay and lock remaining invuln ticks into stationary Steel startup!
+      if (
+        fighter.stepCancelPostInvulnTicks > 0 &&
+        !fighter.isMoving &&
+        fighter.attackPhase === 'none' &&
+        fighter.skillCastPhase === 'none' &&
+        fighter.queuedSecondAction === null &&
+        ((input.skillSlotCommand !== undefined && input.skillSlotCommand !== null) ||
+          input.attackCommand === true)
+      ) {
+        const queuedRelay = this.tryQueueSecondAction(fighter, input, 'skill', currentTick);
+        if (queuedRelay) {
+          const totalTicks = Math.max(1, fighter.stepCancelPostInvulnTotalTicks);
+          const remainingTicks = fighter.stepCancelPostInvulnTicks;
+          const slotIdx = fighter.stepCancelPostSlotIndex ?? 0;
+          this.clearStepCancelPostInvuln(fighter);
+          fighter.skillCastPhase = 'startup';
+          fighter.skillCastSlotIndex = slotIdx;
+          fighter.skillCastId = 'steel';
+          fighter.skillCastTick = Math.max(1, totalTicks - remainingTicks + 1);
+          fighter.skillCastTotalTicks = totalTicks;
           fighter.vx = 0;
           fighter.vy = 0;
           this.clearFighterMotion(fighter);
           this.clearFighterCharge(fighter);
-          motionById.set(fighter.id, { kind: 'none', dir: null, startTick: -1 });
+          motionById.set(fighter.id, {
+            kind: 'none',
+            dir: null,
+            startTick: -1,
+            startX: fighter.x,
+            startY: fighter.y,
+          });
           continue;
         }
       }
@@ -1065,6 +1867,7 @@ export class SimulationWorld {
         !fighter.isMoving &&
         fighter.attackPhase === 'none' &&
         fighter.skillCastPhase === 'none' &&
+        fighter.stepCancelPostInvulnTicks === 0 &&
         input.weaponSwitch !== undefined &&
         input.weaponSwitch !== null &&
         input.weaponSwitch !== fighter.weaponId &&
@@ -1073,11 +1876,12 @@ export class SimulationWorld {
         fighter.weaponId = input.weaponSwitch;
       }
 
-      // Instant ninjutsu skill cast initiation (S1.3-U1: Steel on Q / W slots)
+      // Instant ninjutsu skill cast initiation (S1.3-U1: Steel on Q slot)
       if (
         !fighter.isMoving &&
         fighter.attackPhase === 'none' &&
         fighter.skillCastPhase === 'none' &&
+        fighter.stepCancelPostInvulnTicks === 0 &&
         input.skillSlotCommand !== undefined &&
         input.skillSlotCommand !== null
       ) {
@@ -1123,7 +1927,13 @@ export class SimulationWorld {
               spCost,
               startupTicks: steelCfg.startupTicks,
             });
-            motionById.set(fighter.id, { kind: 'none', dir: null, startTick: -1 });
+            motionById.set(fighter.id, {
+              kind: 'none',
+              dir: null,
+              startTick: -1,
+              startX: fighter.x,
+              startY: fighter.y,
+            });
             continue;
           } else {
             this.tickEvents.push({
@@ -1145,6 +1955,7 @@ export class SimulationWorld {
       if (
         !fighter.isMoving &&
         fighter.attackPhase === 'none' &&
+        fighter.stepCancelPostInvulnTicks === 0 &&
         fighter.attackCooldownTicks === 0 &&
         input.attackCommand === true
       ) {
@@ -1183,7 +1994,13 @@ export class SimulationWorld {
             activeTicks: weapon.activeTicks,
             recoveryTicks: weapon.recoveryTicks,
           });
-          motionById.set(fighter.id, { kind: 'none', dir: null, startTick: -1 });
+          motionById.set(fighter.id, {
+            kind: 'none',
+            dir: null,
+            startTick: -1,
+            startX: fighter.x,
+            startY: fighter.y,
+          });
           continue;
         } else {
           this.tickEvents.push({
@@ -1243,6 +2060,28 @@ export class SimulationWorld {
             );
 
             if (ray.targetTile !== null) {
+              if (fighter.stepCancelPostInvulnTicks > 0) {
+                if (fighter.stepCancelPostMovesLeft > 0) {
+                  fighter.stepCancelPostMovesLeft -= 1;
+                } else {
+                  // Enforce max-2 invincible moves cap during Stage 5 free-move Steel invulnerability
+                  const steelCfg = this.config.skills.steel;
+                  const effectiveLockout = Math.max(
+                    steelCfg.cooldownTicks,
+                    steelCfg.recoveryGapTicks,
+                  );
+                  if (fighter.stepCancelPostSlotIndex !== null) {
+                    const slot = fighter.skillSlots[fighter.stepCancelPostSlotIndex];
+                    if (slot) {
+                      slot.cooldownTicks = effectiveLockout;
+                      slot.cooldownTotalTicks = effectiveLockout;
+                    }
+                  }
+                  fighter.steelBuffTicks = steelCfg.durationTicks;
+                  fighter.steelBuffTotalTicks = steelCfg.durationTicks;
+                  this.clearStepCancelPostInvuln(fighter);
+                }
+              }
               const actualSteps = ray.pathTiles.length;
               const totalSpCost = budget.isZeroSpLimp
                 ? fighter.sp
@@ -1274,11 +2113,18 @@ export class SimulationWorld {
         fighter.moveTargetY !== null &&
         fighter.moveDurationTicks > 0
       ) {
-        const activeKind: MoveKind = fighter.moveKind === 'bounce' ? 'bounce' : 'dash';
+        const activeKind: MoveKind =
+          fighter.moveKind === 'bounce'
+            ? 'bounce'
+            : fighter.moveKind === 'step_cancel'
+              ? 'step_cancel'
+              : 'dash';
         motionById.set(fighter.id, {
           kind: activeKind,
           dir: fighter.moveDir,
           startTick: fighter.moveStartTick,
+          startX: fighter.moveStartX,
+          startY: fighter.moveStartY,
         });
 
         fighter.moveElapsedTicks += 1;
@@ -1288,6 +2134,10 @@ export class SimulationWorld {
           fighter.y = normalizeZero(fighter.moveTargetY);
           const remainingSpCost = fighter.moveSpCostTotal - fighter.moveSpSpent;
           fighter.sp = clampResource(fighter.sp - remainingSpCost, maxSp);
+          if (activeKind === 'step_cancel') {
+            // Defer transit -> landing_gap until Phase C so this final transit tick remains 100% immune in Phase B1/B2
+            stepCancelTransitFinishedThisTick.add(fighter.id);
+          }
           this.clearFighterMotion(fighter);
         } else {
           // Quadratic ease-out: bursts rapidly out of origin and snaps crisply into target tile
@@ -1309,7 +2159,13 @@ export class SimulationWorld {
         fighter.vy = normalizeZero((fighter.y - fighter.prevY) * this.tickRate);
         this.clearFighterCharge(fighter);
       } else {
-        motionById.set(fighter.id, { kind: 'none', dir: null, startTick: -1 });
+        motionById.set(fighter.id, {
+          kind: 'none',
+          dir: null,
+          startTick: -1,
+          startX: fighter.x,
+          startY: fighter.y,
+        });
         fighter.vx = 0;
         fighter.vy = 0;
         this.clearFighterMotion(fighter);
@@ -1591,7 +2447,13 @@ export class SimulationWorld {
           target.staggerReason = 'intercept';
         }
         interceptedDashToiByTarget.set(target.id, cand.toi);
-        motionById.set(target.id, { kind: 'none', dir: null, startTick: -1 });
+        motionById.set(target.id, {
+          kind: 'none',
+          dir: null,
+          startTick: -1,
+          startX: target.x,
+          startY: target.y,
+        });
       }
 
       this.tickEvents.push({
@@ -1791,16 +2653,49 @@ export class SimulationWorld {
           this.resolveDashHit(fighterB, fighterA, contactAx, contactAy, currentTick);
         }
       } else if (aDashing) {
-        this.resolveDashHit(fighterA, fighterB, contactBx, contactBy, currentTick);
+        if (fighterB.stepCancelPhase === 'transit' || motionB?.kind === 'step_cancel') {
+          this.repelDasherToOrigin(
+            fighterA,
+            fighterB,
+            motionA?.dir ?? null,
+            motionA?.startX ?? fighterA.prevX,
+            motionA?.startY ?? fighterA.prevY,
+            contactAx,
+            contactAy,
+            currentTick,
+          );
+          bouncedIds.add(fighterA.id);
+        } else {
+          this.resolveDashHit(fighterA, fighterB, contactBx, contactBy, currentTick);
+        }
       } else if (bDashing) {
-        this.resolveDashHit(fighterB, fighterA, contactAx, contactAy, currentTick);
+        if (fighterA.stepCancelPhase === 'transit' || motionA?.kind === 'step_cancel') {
+          this.repelDasherToOrigin(
+            fighterB,
+            fighterA,
+            motionB?.dir ?? null,
+            motionB?.startX ?? fighterB.prevX,
+            motionB?.startY ?? fighterB.prevY,
+            contactBx,
+            contactBy,
+            currentTick,
+          );
+          bouncedIds.add(fighterB.id);
+        } else {
+          this.resolveDashHit(fighterB, fighterA, contactAx, contactAy, currentTick);
+        }
       }
     }
 
-    // Phase C: Tick down active status timers & refresh warning flags
+    // Phase C: Tick down active status timers, transition finished step-cancel transits to Stage 4 landing_gap, & refresh warning flags
     for (const id of sortedIds) {
       const fighter = this.fighters.get(id);
       if (!fighter) continue;
+
+      if (stepCancelTransitFinishedThisTick.has(fighter.id) && fighter.respawnTicks === 0) {
+        fighter.stepCancelPhase = 'landing_gap';
+        fighter.stepCancelTimerTicks = this.config.balance.stepCancel.landingVulnerableTicks;
+      }
 
       if (fighter.respawnTicks === 0 && !respawnedThisTick.has(fighter.id)) {
         if (fighter.invulnerableTicks > 0) {
@@ -1827,6 +2722,34 @@ export class SimulationWorld {
             if (slot.cooldownTicks === 0) {
               slot.cooldownTotalTicks = 0;
             }
+          }
+        }
+        if (fighter.stepCancelPostInvulnTicks > 0) {
+          fighter.stepCancelPostInvulnTicks -= 1;
+          if (fighter.stepCancelPostInvulnTicks === 0) {
+            const steelCfg = this.config.skills.steel;
+            const effectiveLockout = Math.max(
+              steelCfg.cooldownTicks,
+              steelCfg.recoveryGapTicks,
+            );
+            const doneSlotIdx = fighter.stepCancelPostSlotIndex ?? 0;
+            const slot = fighter.skillSlots[doneSlotIdx];
+            if (slot) {
+              slot.cooldownTicks = effectiveLockout;
+              slot.cooldownTotalTicks = effectiveLockout;
+            }
+            fighter.steelBuffTicks = steelCfg.durationTicks;
+            fighter.steelBuffTotalTicks = steelCfg.durationTicks;
+            this.clearStepCancelPostInvuln(fighter);
+            this.tickEvents.push({
+              type: 'skill_cast_complete',
+              tick: currentTick,
+              fighterId: fighter.id,
+              slotIndex: doneSlotIdx,
+              skillId: 'steel',
+              durationTicks: steelCfg.durationTicks,
+              cooldownTicks: effectiveLockout,
+            });
           }
         }
       }

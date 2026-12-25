@@ -246,6 +246,21 @@ export interface SampleInputOptions {
    * When true during the final ticks of a short lock, preserves a freshly pressed skill slot key.
    */
   retainPendingSkill?: boolean;
+  /**
+   * When true while `isActionLocked` is active (e.g., mid-Action-1 of a 忍走 chain),
+   * emits a freshly pressed skill slot key immediately so SimulationWorld can queue Action 2.
+   */
+  allowSkillDuringLock?: boolean;
+  /**
+   * When true while `isActionLocked` is active (e.g., mid-Steel startup),
+   * emits a freshly pressed weapon attack immediately so SimulationWorld can queue Weapon as Action 2.
+   */
+  allowAttackDuringLock?: boolean;
+  /**
+   * When true (e.g., on the exact completion tick of Action 1), allows emitting both
+   * a moveCommand and an action command in the same tick for simultaneous Action 2 + Move links.
+   */
+  allowMoveWithAction?: boolean;
 }
 
 export class InputMapper {
@@ -396,14 +411,16 @@ export class InputMapper {
    * Zero-latency weapon attack trigger (right-click press or optional keyboard binding).
    * Works anywhere on canvas without requiring start-radius proximity.
    * Keeps an active `dragArmed` hold intact so the player can slash while holding left-drag
-   * (pre-aiming a dash outside deadzone or emergency-slashing out of deadzone charge);
-   * only clears any stale queued move command.
+   * (pre-aiming a dash outside deadzone or emergency-slashing out of deadzone charge).
+   * Pass `preservePendingMove = true` when queueing Weapon as Action 2 during Action 1 of 忍走.
    */
-  triggerAttack(canAttack = true): boolean {
+  triggerAttack(canAttack = true, preservePendingMove = false): boolean {
     if (!canAttack) {
       return false;
     }
-    this.pendingMoveCommand = null;
+    if (!preservePendingMove) {
+      this.pendingMoveCommand = null;
+    }
     this.pendingSkillSlotCommand = null;
     this.pendingAttackCommand = true;
     return true;
@@ -411,17 +428,26 @@ export class InputMapper {
 
   /**
    * One-shot ninjutsu skill slot trigger (e.g., Q = slot 0, W = slot 1).
-   * Works anywhere on canvas and preserves an active `dragArmed` hold so the player
-   * can cast Steel while pre-aiming a dash or interrupting deadzone charge.
+   * Cancels any active left-drag or pending move because dragging is strictly disallowed
+   * during skill cast animations (drag opens only in the Stage 2 link gap between actions).
    */
   triggerSkillSlot(slotIndex: number, canCast = true): boolean {
     if (!canCast || !Number.isInteger(slotIndex) || slotIndex < 0) {
       return false;
     }
+    this.dragArmed = false;
     this.pendingMoveCommand = null;
     this.pendingAttackCommand = false;
     this.pendingSkillSlotCommand = slotIndex;
     return true;
+  }
+
+  /**
+   * Cancels any armed left-drag or queued move without dropping a pending skill/attack command.
+   */
+  cancelDrag(): void {
+    this.dragArmed = false;
+    this.pendingMoveCommand = null;
   }
 
   requestWeaponSwitch(weaponId: WeaponId): void {
@@ -445,9 +471,14 @@ export class InputMapper {
   ): FighterInput {
     let skillSlotCommand: number | null;
     if (isActionLocked) {
-      skillSlotCommand = null;
-      if (!options?.retainPendingSkill) {
+      if (options?.allowSkillDuringLock) {
+        skillSlotCommand = this.pendingSkillSlotCommand;
         this.pendingSkillSlotCommand = null;
+      } else {
+        skillSlotCommand = null;
+        if (!options?.retainPendingSkill) {
+          this.pendingSkillSlotCommand = null;
+        }
       }
     } else if (options?.retainPendingSkill) {
       skillSlotCommand = null;
@@ -458,9 +489,14 @@ export class InputMapper {
 
     let attackCommand: boolean;
     if (isActionLocked || skillSlotCommand !== null) {
-      attackCommand = false;
-      if (!options?.retainPendingAttack) {
+      if (isActionLocked && skillSlotCommand === null && options?.allowAttackDuringLock) {
+        attackCommand = this.pendingAttackCommand;
         this.pendingAttackCommand = false;
+      } else {
+        attackCommand = false;
+        if (!options?.retainPendingAttack) {
+          this.pendingAttackCommand = false;
+        }
       }
     } else if (options?.retainPendingAttack) {
       attackCommand = false;
@@ -473,15 +509,15 @@ export class InputMapper {
     this.pendingWeaponSwitch = null;
 
     let moveCommand: TileCoord | null;
-    if (attackCommand || skillSlotCommand !== null) {
-      // Preserve a move queued by releasing LMB *after* RMB/Skill within the same 33ms tick
-      // (triggerAttack / triggerSkillSlot already cleared any stale move queued prior)
-      moveCommand = null;
-    } else if (isActionLocked) {
+    if (isActionLocked) {
       moveCommand = null;
       if (!options?.retainPendingMove) {
         this.pendingMoveCommand = null;
       }
+    } else if ((attackCommand || skillSlotCommand !== null) && !options?.allowMoveWithAction) {
+      // Preserve a move queued by releasing LMB *after* RMB/Skill within the same 33ms tick
+      // (triggerAttack / triggerSkillSlot already cleared any stale move queued prior)
+      moveCommand = null;
     } else {
       moveCommand = this.pendingMoveCommand;
       this.pendingMoveCommand = null;

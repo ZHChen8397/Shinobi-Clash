@@ -1,5 +1,6 @@
 import {
   computeMoveSpBudget,
+  formatStepCancelComboLabel,
   isTileWalkable,
   resolveQuadrantFacing,
   resolveWeaponAttackFrame,
@@ -12,11 +13,14 @@ import {
   type GridMapView,
   type MoveKind,
   type PointerPosition,
+  type QueuedSecondAction,
   type RespawnReason,
   type SkillCastPhase,
   type SkillId,
   type SkillSlotState,
   type StaggerReason,
+  type StepCancelComboKind,
+  type StepCancelPhase,
   type TeamId,
   type TileCoord,
   type WeaponAttackPhase,
@@ -113,6 +117,7 @@ export interface DebugOtherFighterBox {
   attackPhase: WeaponAttackPhase;
   skillCastPhase: SkillCastPhase;
   steelBuffTicks: number;
+  stepCancelPhase: StepCancelPhase;
   moveKind: MoveKind;
 }
 
@@ -161,6 +166,14 @@ export interface DebugActorTelemetry {
   skillCastTotalTicks: number;
   steelBuffTicks: number;
   steelBuffTotalTicks: number;
+  stepCancelPhase: StepCancelPhase;
+  stepCancelKind: StepCancelComboKind;
+  stepCancelTimerTicks: number;
+  stepCancelWindowTicks: number;
+  stepCancelTarget: TileCoord | null;
+  queuedSecondAction: QueuedSecondAction | null;
+  stepCancelPostInvulnTicks: number;
+  stepCancelPostMovesLeft: number;
   isMoving: boolean;
   moveKind: MoveKind;
   moveDir: Direction4 | null;
@@ -376,6 +389,7 @@ export function buildDebugOverlaySnapshot(
     attackPhase: other.attackPhase,
     skillCastPhase: other.skillCastPhase,
     steelBuffTicks: other.steelBuffTicks,
+    stepCancelPhase: other.stepCancelPhase,
     moveKind: other.moveKind,
   }));
   const teamKills: Record<TeamId, number> = params.teamKills
@@ -446,38 +460,46 @@ export function buildDebugOverlaySnapshot(
 
   const stateLabel =
     fighter.respawnTicks > 0
-      ? `${fighter.respawnReason === 'kill' ? '陣亡重生' : '魂飛魄散'}(${fighter.respawnTicks}T)`
+      ? `${fighter.respawnReason === 'kill' ? '陣亡重生' : '魂飛魄散'}(${fighter.respawnTicks}T)${fighter.queuedSecondAction ? '+遺留第二動作' : ''}`
       : fighter.staggerTicks > 0
         ? fighter.staggerReason === 'intercept'
           ? `攔截僵直(${fighter.staggerTicks}/${interceptStaggerTicks}T)`
           : `破氣硬直(${fighter.staggerTicks}/${breakStaggerTicks}T)`
-        : fighter.skillCastPhase === 'startup' && fighter.skillCastId === 'steel'
-          ? `鋼鐵變身無敵(${fighter.skillCastTick}/${fighter.skillCastTotalTicks}T)`
-          : fighter.attackPhase !== 'none' && attackFrame !== null
-            ? `${activeWeapon.name}${
-                attackFrame.phase === 'startup'
-                  ? '前搖'
-                  : attackFrame.phase === 'active'
-                    ? '判定'
-                    : fighter.attackStepCancelOpen
-                      ? '後搖·可揮刀走'
-                      : '後搖'
-              }(${attackFrame.phaseTick}/${attackFrame.phaseTotalTicks}T)`
-            : fighter.isMoving
-              ? fighter.moveKind === 'bounce'
-                ? `互撞彈回(${fighter.moveDir ?? fighter.facing})`
-                : `鎖定衝刺(${fighter.moveDir ?? fighter.facing})`
-              : fighter.chargePhase === 'charging'
-                ? `原地集氣中(${fighter.chargeHoldTicks}T)`
-                : fighter.chargePhase === 'startup'
-                  ? `聚氣起手(${fighter.chargeHoldTicks}/${chargeStartupTicks}T)`
-                  : dragArmed
-                    ? fighter.isHoldingDeadzone || inDeadzone
-                      ? '死區取消/集氣'
-                      : '4 方位瞄準落點'
-                    : fighter.steelBuffTicks > 0
-                      ? `鋼鐵減傷50%(${fighter.steelBuffTicks}T)`
-                      : '靜止待命';
+        : fighter.stepCancelPostInvulnTicks > 0
+          ? `忍走第2段鋼鐵無敵(${fighter.stepCancelPostInvulnTicks}T/餘${fighter.stepCancelPostMovesLeft}衝)`
+          : fighter.stepCancelPhase === 'transit'
+          ? `${formatStepCancelComboLabel(fighter.stepCancelKind) || '忍走'}免疫中(${fighter.moveDir ?? fighter.facing})`
+          : fighter.stepCancelPhase === 'link_gap'
+            ? `忍走銜接空檔(${fighter.stepCancelTimerTicks}T/窗${fighter.stepCancelWindowTicks}T)`
+            : fighter.stepCancelPhase === 'landing_gap'
+              ? `忍走落地破綻(${fighter.stepCancelTimerTicks}T)`
+              : fighter.skillCastPhase === 'startup' && fighter.skillCastId === 'steel'
+                ? `鋼鐵變身無敵(${fighter.skillCastTick}/${fighter.skillCastTotalTicks}T)`
+                : fighter.attackPhase !== 'none' && attackFrame !== null
+                  ? `${activeWeapon.name}${
+                      attackFrame.phase === 'startup'
+                        ? '前搖'
+                        : attackFrame.phase === 'active'
+                          ? '判定'
+                          : fighter.attackStepCancelOpen
+                            ? '後搖·可揮刀走'
+                            : '後搖'
+                    }(${attackFrame.phaseTick}/${attackFrame.phaseTotalTicks}T)`
+                  : fighter.isMoving
+                    ? fighter.moveKind === 'bounce'
+                      ? `互撞彈回(${fighter.moveDir ?? fighter.facing})`
+                      : `鎖定衝刺(${fighter.moveDir ?? fighter.facing})`
+                    : fighter.chargePhase === 'charging'
+                      ? `原地集氣中(${fighter.chargeHoldTicks}T)`
+                      : fighter.chargePhase === 'startup'
+                        ? `聚氣起手(${fighter.chargeHoldTicks}/${chargeStartupTicks}T)`
+                        : dragArmed
+                          ? fighter.isHoldingDeadzone || inDeadzone
+                            ? '死區取消/集氣'
+                            : '4 方位瞄準落點'
+                          : fighter.steelBuffTicks > 0
+                            ? `鋼鐵減傷50%(${fighter.steelBuffTicks}T)`
+                            : '靜止待命';
 
   const adjacentWalkable: Record<Direction4, boolean> = {
     N: isTileWalkable(config.map, occupiedTile.x, occupiedTile.y - 1),
@@ -546,6 +568,14 @@ export function buildDebugOverlaySnapshot(
       skillCastTotalTicks: fighter.skillCastTotalTicks,
       steelBuffTicks: fighter.steelBuffTicks,
       steelBuffTotalTicks: fighter.steelBuffTotalTicks,
+      stepCancelPhase: fighter.stepCancelPhase,
+      stepCancelKind: fighter.stepCancelKind,
+      stepCancelTimerTicks: fighter.stepCancelTimerTicks,
+      stepCancelWindowTicks: fighter.stepCancelWindowTicks,
+      stepCancelTarget: fighter.stepCancelTarget ? { ...fighter.stepCancelTarget } : null,
+      queuedSecondAction: fighter.queuedSecondAction ? { ...fighter.queuedSecondAction } : null,
+      stepCancelPostInvulnTicks: fighter.stepCancelPostInvulnTicks,
+      stepCancelPostMovesLeft: fighter.stepCancelPostMovesLeft,
       isMoving: fighter.isMoving,
       moveKind: fighter.moveKind,
       moveDir: fighter.moveDir,
@@ -612,22 +642,30 @@ export function formatCompactHudLine(
   const { sim, actor } = snapshot;
   const statusTag =
     actor && actor.respawnTicks > 0
-      ? ` [${actor.respawnReason === 'kill' ? '陣亡' : '魂飛魄散'}:${actor.respawnTicks}T]`
+      ? ` [${actor.respawnReason === 'kill' ? '陣亡' : '魂飛魄散'}:${actor.respawnTicks}T${actor.queuedSecondAction ? '|遺留' : ''}]`
       : actor && actor.staggerTicks > 0
         ? ` [${actor.staggerReason === 'intercept' ? '攔截' : '破氣'}:${actor.staggerTicks}T]`
-        : actor && actor.skillCastPhase === 'startup' && actor.skillCastId === 'steel'
-          ? ` [鋼鐵無敵 ${actor.skillCastTick}/${actor.skillCastTotalTicks}T]`
-          : actor && actor.attackPhase !== 'none'
-            ? ` [${actor.weaponName}:${actor.attackPhase.toUpperCase()} ${actor.attackPhaseTick}/${actor.attackPhaseTotalTicks}T${actor.attackStepCancelOpen ? '|SC' : ''}]`
-            : actor && actor.moveKind === 'bounce'
-              ? ' [互撞彈回]'
-              : actor && actor.chargePhase === 'charging'
-                ? ' [集氣中]'
-                : actor && actor.chargePhase === 'startup'
-                  ? ` [起手:${actor.chargeHoldTicks}/${actor.chargeStartupTicks}T]`
-                  : actor && actor.steelBuffTicks > 0
-                    ? ` [鋼鐵:${actor.steelBuffTicks}T]`
-                    : '';
+        : actor && actor.stepCancelPostInvulnTicks > 0
+          ? ` [鋼鐵無敵衝 ${actor.stepCancelPostInvulnTicks}T]`
+          : actor && actor.stepCancelPhase === 'transit'
+          ? ` [忍走免疫:${formatStepCancelComboLabel(actor.stepCancelKind) || 'SC'}]`
+          : actor && actor.stepCancelPhase === 'link_gap'
+            ? ` [銜接空檔:${actor.stepCancelTimerTicks}T]`
+            : actor && actor.stepCancelPhase === 'landing_gap'
+              ? ` [落地破綻:${actor.stepCancelTimerTicks}T]`
+              : actor && actor.skillCastPhase === 'startup' && actor.skillCastId === 'steel'
+                ? ` [鋼鐵無敵 ${actor.skillCastTick}/${actor.skillCastTotalTicks}T${actor.queuedSecondAction ? '|預約' : ''}]`
+                : actor && actor.attackPhase !== 'none'
+                  ? ` [${actor.weaponName}:${actor.attackPhase.toUpperCase()} ${actor.attackPhaseTick}/${actor.attackPhaseTotalTicks}T${actor.attackStepCancelOpen ? '|SC' : ''}${actor.queuedSecondAction ? '|預約' : ''}]`
+                  : actor && actor.moveKind === 'bounce'
+                    ? ' [互撞彈回]'
+                    : actor && actor.chargePhase === 'charging'
+                      ? ' [集氣中]'
+                      : actor && actor.chargePhase === 'startup'
+                        ? ` [起手:${actor.chargeHoldTicks}/${actor.chargeStartupTicks}T]`
+                        : actor && actor.steelBuffTicks > 0
+                          ? ` [鋼鐵:${actor.steelBuffTicks}T]`
+                          : '';
   const tileStr = actor
     ? `Tile: (${actor.occupiedTile.x}, ${actor.occupiedTile.y}) | Face: ${actor.facing} | 武器:${actor.weaponName} | HP:${Math.round(actor.hp)} SP:${Math.round(actor.sp)} 魂:${Math.round(actor.soul)}${statusTag}`
     : 'No Actor';
@@ -699,7 +737,12 @@ export function formatDebugTelemetryLines(snapshot: DebugOverlaySnapshot): strin
       lineRay = `[RAYCAST] Dir: ${pv.direction} | Steps: ${pv.pathTiles.length} | Target: ${targetStr} | CoverBlock: ${blockStr} | SP: ${spStr}`;
     }
   } else if (actor.isMoving && actor.moveTarget !== null) {
-    const moveTag = actor.moveKind === 'bounce' ? 'CLASH BOUNCE' : 'LOCKED DASH';
+    const moveTag =
+      actor.moveKind === 'bounce'
+        ? 'CLASH BOUNCE'
+        : actor.moveKind === 'step_cancel'
+          ? 'STEP-CANCEL GLIDE [IMMUNE]'
+          : 'LOCKED DASH';
     lineRay = `[RAYCAST] ${moveTag} → Dir: ${actor.moveDir ?? actor.facing} | Target: (${Math.floor(actor.moveTarget.x)},${Math.floor(actor.moveTarget.y)}) | Progress: ${actor.moveElapsedTicks}/${actor.moveDurationTicks}T`;
   }
 
@@ -736,5 +779,28 @@ export function formatDebugTelemetryLines(snapshot: DebugOverlaySnapshot): strin
       : 'OFF';
   const lineSkill = `[SKILL] Cast: ${castStr} | SteelBuff: ${buffStr} | Slots: ${slotSummary}`;
 
-  return [lineSim, lineActor, lineHitbox, lineInput, lineRay, lineWeapon, lineSkill];
+  const queuedStr =
+    actor.queuedSecondAction === null
+      ? 'NONE'
+      : actor.queuedSecondAction.kind === 'skill'
+        ? `skill:${actor.queuedSecondAction.skillId}(S${actor.queuedSecondAction.slotIndex})`
+        : `weapon:${actor.weaponId}`;
+  const scTargetStr = actor.stepCancelTarget
+    ? `(${actor.stepCancelTarget.x},${actor.stepCancelTarget.y})`
+    : '-';
+  const scPhaseTag =
+    actor.stepCancelPhase === 'transit'
+      ? 'TRANSIT [IMMUNE]'
+      : actor.stepCancelPhase === 'link_gap'
+        ? 'LINK_GAP [VULN]'
+        : actor.stepCancelPhase === 'landing_gap'
+          ? 'LANDING_GAP [VULN]'
+          : 'IDLE';
+  const postStr =
+    actor.stepCancelPostInvulnTicks > 0
+      ? ` | PostInvuln: ${actor.stepCancelPostInvulnTicks}T(M:${actor.stepCancelPostMovesLeft})`
+      : '';
+  const lineStepCancel = `[STEPCANCEL] Phase: ${scPhaseTag} | Kind: ${actor.stepCancelKind} | Gap: ${actor.stepCancelTimerTicks}T | Win: ${actor.stepCancelWindowTicks}T | 2nd: ${queuedStr} | Target: ${scTargetStr}${postStr}`;
+
+  return [lineSim, lineActor, lineHitbox, lineInput, lineRay, lineWeapon, lineSkill, lineStepCancel];
 }

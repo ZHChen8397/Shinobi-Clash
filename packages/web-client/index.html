@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>《忍影亂鬥》Shinobi Clash — S1.3-U1 忍術「鋼鐵」施法無敵與減傷回饋</title>
+  <title>《忍影亂鬥》Shinobi Clash — S1.3-U2 經典「忍走」核心 5 段時間軸引擎</title>
   <style>
     * { box-sizing: border-box; }
     html, body {
@@ -304,6 +304,11 @@
       box-shadow: 0 0 0 1.5px rgba(34, 211, 238, 0.55), 0 0 22px rgba(8, 145, 178, 0.45);
     }
 
+    .combat-dock.step-cancel {
+      border-color: #a78bfa;
+      box-shadow: 0 0 0 1.5px rgba(167, 139, 250, 0.65), 0 0 24px rgba(109, 40, 217, 0.55);
+    }
+
     .hud-gauges {
       display: flex;
       align-items: center;
@@ -533,6 +538,25 @@
       border-color: #ef4444;
     }
 
+    .buff-pill.step-cancel {
+      background: #312e81;
+      color: #e0e7ff;
+      border-color: #818cf8;
+      box-shadow: 0 0 8px rgba(129, 140, 248, 0.5);
+    }
+
+    .buff-pill.step-gap {
+      background: #78350f;
+      color: #fde68a;
+      border-color: #f59e0b;
+    }
+
+    .buff-pill.step-queued {
+      background: #3b0764;
+      color: #f3e8ff;
+      border-color: #c084fc;
+    }
+
     .hotbar {
       display: flex;
       align-items: stretch;
@@ -760,6 +784,13 @@
       box-shadow: 0 0 14px rgba(103, 232, 249, 0.8);
     }
 
+    .hotbar-slot.skill-slot.queued {
+      background: #3b0764;
+      border-color: #e879f9;
+      color: #fae8ff;
+      box-shadow: 0 0 12px rgba(232, 121, 249, 0.75);
+    }
+
     .hotbar-slot.skill-slot.buff-active {
       border-color: #67e8f9;
       box-shadow: 0 0 10px rgba(34, 211, 238, 0.55);
@@ -879,7 +910,7 @@
       </div>
 
       <div class="match-right">
-        <span class="stage-pill">M1 / S1.3-U1 忍術「鋼鐵」</span>
+        <span class="stage-pill">M1 / S1.3-U2 經典「忍走」</span>
         <button id="summary-toggle" class="info-btn" type="button" aria-expanded="false">
           設定摘要
         </button>
@@ -896,7 +927,7 @@
         <button id="sandbox-btn-blue-dash" class="sandbox-btn" type="button" title="藍忍立即蓄勢衝刺 (F7)">[F7] 藍衝</button>
         <button id="sandbox-btn-faceoff" class="sandbox-btn" type="button" title="紅藍中路對位 (F8)">[F8] 對位</button>
         <button id="sandbox-btn-hit" class="sandbox-btn warn" type="button" title="模擬對紅忍造成 15 傷，測鋼鐵無敵/減傷50%/破氣 (F9)">[F9] 測受擊</button>
-        <button id="sandbox-btn-inf-sp" class="sandbox-btn" type="button" title="授予紅忍 5 秒無限技 (F10)">[F10] 無限技</button>
+        <button id="sandbox-btn-inf-sp" class="sandbox-btn" type="button" title="授予紅忍 5 秒神水（移動免費無上限，開技照常扣 SP） (F10)">[F10] 神水</button>
       </div>
       <div class="sandbox-group">
         <button id="sandbox-btn-debug" class="sandbox-btn" type="button" title="切換 F3 Debug 判定框與遙測 (F3)">[F3] Debug</button>
@@ -1001,7 +1032,7 @@
                 id="hud-skill-slot-0"
                 class="hotbar-slot skill-slot"
                 type="button"
-                title="按 [Q] 或點擊施放「鋼鐵」（無 CD · 25 SP · 10T 變身無敵 · 2T 收招空隙 · 4.5s 減傷 50%）"
+                title="按 [Q] 或點擊施放「鋼鐵」（無 CD · 25 SP · 8T 變身無敵 · 2T 收招空隙 · 4.5s 減傷 50%）"
               >
                 <div id="hud-skill-cd-fill-0" class="slot-cd-fill"></div>
                 <span class="slot-key">Q · 無CD</span>

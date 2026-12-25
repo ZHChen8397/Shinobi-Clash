@@ -50,8 +50,14 @@ export interface BalanceConfig {
     backstabMultiplier: number;
   };
   stepCancel: {
+    /** Grace window in ticks after Action 1 ends to commit a step-cancel move when Action 2 is armed. */
     windowTicks: number;
+    /** Mandatory vulnerable ticks in Stage 2 (雙動作銜接空檔) before immune step-cancel transit launches. */
+    linkGapTicks: number;
+    /** Duration in ticks of Stage 3 immune 4-way step-cancel transit glide. */
     slideDurationTicks: number;
+    /** Mandatory vulnerable ticks in Stage 4 (落地短破綻) before Action 2 triggers (or control resumes). */
+    landingVulnerableTicks: number;
     slideSpeedTilesPerSec: number;
   };
   economy: {

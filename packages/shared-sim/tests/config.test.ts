@@ -110,6 +110,14 @@ describe('[S0.1] shared-sim — 資料驅動設定與驗證', () => {
     badWeaponCombat.weaponCombat.backstabMultiplier = 0.5;
     expect(validateBalanceConfig(badWeaponCombat).length).toBeGreaterThan(0);
 
+    const badStepCancelGap = structuredClone(config.balance);
+    badStepCancelGap.stepCancel.linkGapTicks = 0;
+    expect(validateBalanceConfig(badStepCancelGap).length).toBeGreaterThan(0);
+
+    const badStepCancelLand = structuredClone(config.balance);
+    badStepCancelLand.stepCancel.landingVulnerableTicks = 0;
+    expect(validateBalanceConfig(badStepCancelLand).length).toBeGreaterThan(0);
+
     const badSkills = structuredClone(config.skills);
     badSkills.coinShuriken.knockbackTiles = 1;
     expect(validateSkillsConfig(badSkills).length).toBeGreaterThan(0);

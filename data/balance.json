@@ -36,8 +36,10 @@
     "backstabMultiplier": 1.25
   },
   "stepCancel": {
-    "windowTicks": 6,
+    "windowTicks": 8,
+    "linkGapTicks": 2,
     "slideDurationTicks": 6,
+    "landingVulnerableTicks": 2,
     "slideSpeedTilesPerSec": 7.8
   },
   "economy": {

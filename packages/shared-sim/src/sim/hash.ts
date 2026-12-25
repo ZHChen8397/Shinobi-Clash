@@ -110,6 +110,28 @@ export function computeWorldStateHash(snapshot: WorldSnapshot): string {
     hasher.writeFloat64(f.skillCastSpPaid);
     hasher.writeInt32(f.steelBuffTicks);
     hasher.writeInt32(f.steelBuffTotalTicks);
+    hasher.writeString(f.stepCancelPhase);
+    hasher.writeString(f.stepCancelKind);
+    hasher.writeInt32(f.stepCancelTimerTicks);
+    hasher.writeInt32(f.stepCancelWindowTicks);
+    hasher.writeBool(f.stepCancelTarget !== null);
+    hasher.writeInt32(f.stepCancelTarget?.x ?? 0);
+    hasher.writeInt32(f.stepCancelTarget?.y ?? 0);
+    hasher.writeBool(f.queuedSecondAction !== null);
+    if (f.queuedSecondAction !== null) {
+      hasher.writeString(f.queuedSecondAction.kind);
+      hasher.writeFloat64(f.queuedSecondAction.spPaid);
+      if (f.queuedSecondAction.kind === 'skill') {
+        hasher.writeInt32(f.queuedSecondAction.slotIndex);
+        hasher.writeString(f.queuedSecondAction.skillId);
+      } else {
+        hasher.writeString(f.queuedSecondAction.facing ?? '');
+      }
+    }
+    hasher.writeInt32(f.stepCancelPostInvulnTicks);
+    hasher.writeInt32(f.stepCancelPostInvulnTotalTicks);
+    hasher.writeInt32(f.stepCancelPostSlotIndex ?? -1);
+    hasher.writeInt32(f.stepCancelPostMovesLeft);
     hasher.writeBool(f.isMoving);
     hasher.writeString(f.moveKind);
     hasher.writeInt32(f.moveStartTick);

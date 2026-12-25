@@ -17,14 +17,15 @@ export interface SteelMitigationResult {
 
 /**
  * Returns true if the fighter can afford the SP cost to cast the skill.
- * Under infinite SP (e.g., 神水/神酒), skill SP cost is waived.
+ * Note: 神水 (`infiniteSpTicks`) grants unlimited free MOVEMENT, NOT free ninjutsu casts —
+ * casting skills still strictly requires and deducts `skill.spCost`.
  */
 export function canAffordSkillCast(
   sp: number,
-  infiniteSpTicks: number,
+  _infiniteSpTicks: number,
   skill: BaseSkillConfig,
 ): boolean {
-  if (infiniteSpTicks > 0 || skill.spCost <= 0) {
+  if (skill.spCost <= 0) {
     return true;
   }
   return sp + 1e-9 >= skill.spCost;
@@ -32,12 +33,13 @@ export function canAffordSkillCast(
 
 /**
  * Computes actual SP cost paid when initiating a skill cast.
+ * 神水 (`infiniteSpTicks`) only waives movement SP; ninjutsu casts always pay full `skill.spCost`.
  */
 export function computeSkillSpCost(
-  infiniteSpTicks: number,
+  _infiniteSpTicks: number,
   skill: BaseSkillConfig,
 ): number {
-  if (infiniteSpTicks > 0 || skill.spCost <= 0) {
+  if (skill.spCost <= 0) {
     return 0;
   }
   return skill.spCost;
@@ -45,21 +47,35 @@ export function computeSkillSpCost(
 
 /**
  * Returns true while the fighter is inside an invulnerable skill cast startup animation
- * (e.g., Steel 8T vertical cyan-white light pillar transformation).
+ * (e.g., Steel 8T vertical cyan-white light pillar transformation) OR Stage 5 post-忍走
+ * free-move Steel invulnerability (`stepCancelPostInvulnTicks > 0`).
  */
 export function isSkillCastInvulnerable(
-  fighter: Pick<FighterState, 'skillCastPhase' | 'skillCastId'>,
+  fighter: Pick<FighterState, 'skillCastPhase' | 'skillCastId'> &
+    Partial<Pick<FighterState, 'stepCancelPostInvulnTicks'>>,
 ): boolean {
-  return fighter.skillCastPhase === 'startup' && fighter.skillCastId === 'steel';
+  return (
+    (fighter.skillCastPhase === 'startup' && fighter.skillCastId === 'steel') ||
+    (fighter.stepCancelPostInvulnTicks ?? 0) > 0
+  );
 }
 
 /**
- * Authoritative invulnerability check combining respawn protection and skill cast startup frames.
+ * Authoritative combat immunity / invulnerability check combining:
+ * - Respawn protection (`invulnerableTicks > 0`)
+ * - Invulnerable skill cast startup frames (e.g., Steel 8T vertical light pillar)
+ * - Stage 5 post-忍走 free-move Steel invulnerability (`stepCancelPostInvulnTicks > 0`)
+ * - Stage 3 忍走 transit immunity (`stepCancelPhase === 'transit'`)
  */
 export function isFighterInvulnerable(
-  fighter: Pick<FighterState, 'invulnerableTicks' | 'skillCastPhase' | 'skillCastId'>,
+  fighter: Pick<FighterState, 'invulnerableTicks' | 'skillCastPhase' | 'skillCastId'> &
+    Partial<Pick<FighterState, 'stepCancelPhase' | 'stepCancelPostInvulnTicks'>>,
 ): boolean {
-  return fighter.invulnerableTicks > 0 || isSkillCastInvulnerable(fighter);
+  return (
+    fighter.invulnerableTicks > 0 ||
+    isSkillCastInvulnerable(fighter) ||
+    fighter.stepCancelPhase === 'transit'
+  );
 }
 
 /**

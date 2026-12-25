@@ -2,6 +2,8 @@ import {
   canAffordSkillCast,
   canAffordWeaponAttack,
   computeMoveSpBudget,
+  formatQueuedActionLabel,
+  formatStepCancelComboLabel,
   type FighterState,
   type GameConfigBundle,
   type TeamId,
@@ -128,15 +130,19 @@ export class ResourceHud {
     const isStaggered = !isVanished && fighter.staggerTicks > 0;
     const isCharging = !isVanished && fighter.chargePhase === 'charging';
     const isSteelCasting =
-      !isVanished && fighter.skillCastPhase === 'startup' && fighter.skillCastId === 'steel';
+      !isVanished &&
+      ((fighter.skillCastPhase === 'startup' && fighter.skillCastId === 'steel') ||
+        fighter.stepCancelPostInvulnTicks > 0);
     const isSteelActive = !isVanished && fighter.steelBuffTicks > 0;
+    const isStepCancelTransit = !isVanished && fighter.stepCancelPhase === 'transit';
 
     this.barEl.classList.toggle('vanished', isVanished);
     this.barEl.classList.toggle('staggered', isStaggered);
-    this.barEl.classList.toggle('charging', !isStaggered && isCharging);
+    this.barEl.classList.toggle('step-cancel', !isStaggered && isStepCancelTransit);
+    this.barEl.classList.toggle('charging', !isStaggered && !isStepCancelTransit && isCharging);
     this.barEl.classList.toggle(
       'steel-active',
-      !isVanished && !isStaggered && (isSteelCasting || isSteelActive),
+      !isVanished && !isStaggered && !isStepCancelTransit && (isSteelCasting || isSteelActive),
     );
     this.barEl.classList.toggle(
       'infinite-sp',
@@ -229,7 +235,8 @@ export class ResourceHud {
       if (!slotEl || !slotState) continue;
 
       const isCastingThis =
-        fighter.skillCastPhase === 'startup' && fighter.skillCastSlotIndex === idx;
+        (fighter.skillCastPhase === 'startup' && fighter.skillCastSlotIndex === idx) ||
+        (fighter.stepCancelPostInvulnTicks > 0 && fighter.stepCancelPostSlotIndex === idx);
       const isZeroCdGap =
         !isCastingThis && steelCfg.cooldownTicks === 0 && slotState.cooldownTicks > 0;
       const slotOnCd =
@@ -241,24 +248,35 @@ export class ResourceHud {
       const slotCdSec = (slotState.cooldownTicks / this.config.balance.tickRate).toFixed(1);
       const canAfford = canAffordSkillCast(fighter.sp, fighter.infiniteSpTicks, steelCfg);
 
+      const isQueuedThis =
+        fighter.queuedSecondAction?.kind === 'skill' &&
+        fighter.queuedSecondAction.slotIndex === idx;
+
       slotEl.classList.toggle('casting', isCastingThis);
-      slotEl.classList.toggle('recast-gap', isZeroCdGap);
+      slotEl.classList.toggle('queued', isQueuedThis);
+      slotEl.classList.toggle('recast-gap', isZeroCdGap && !isQueuedThis);
       slotEl.classList.toggle('buff-active', !isCastingThis && !isZeroCdGap && isSteelActive && !slotOnCd);
       slotEl.classList.toggle('cooldown', slotOnCd);
-      slotEl.classList.toggle('no-sp', !isCastingThis && !slotOnCd && !isZeroCdGap && !canAfford);
+      slotEl.classList.toggle('no-sp', !isCastingThis && !slotOnCd && !isZeroCdGap && !canAfford && !isQueuedThis);
 
       if (cdFillEl) {
         cdFillEl.style.height = slotOnCd ? `${(slotCdRatio * 100).toFixed(1)}%` : '0%';
       }
       if (nameEl) {
-        const costLabel = fighter.infiniteSpTicks > 0 ? '免費' : `${steelCfg.spCost}SP`;
-        nameEl.textContent = isCastingThis
-          ? `變身 ${fighter.skillCastTick}/${fighter.skillCastTotalTicks}`
-          : isZeroCdGap
-            ? `空隙 ${slotState.cooldownTicks}T`
-            : slotOnCd
-              ? `${steelCfg.name} ${slotCdSec}s`
-              : `${steelCfg.name} ${costLabel}`;
+        const costLabel = `${steelCfg.spCost}SP`;
+        nameEl.textContent = isQueuedThis
+          ? isVanished
+            ? '遺留觸發'
+            : '預約第2動'
+          : isCastingThis
+            ? fighter.stepCancelPostInvulnTicks > 0
+              ? `無敵衝 ${fighter.stepCancelPostInvulnTicks}T`
+              : `變身 ${fighter.skillCastTick}/${fighter.skillCastTotalTicks}`
+            : isZeroCdGap
+              ? `空隙 ${slotState.cooldownTicks}T`
+              : slotOnCd
+                ? `${steelCfg.name} ${slotCdSec}s`
+                : `${steelCfg.name} ${costLabel}`;
       }
     }
 
@@ -274,12 +292,37 @@ export class ResourceHud {
         const label = fighter.respawnReason === 'kill' ? '陣亡復活' : '魂飛魄散';
         pills.push({ cls: 'vanish', text: `${label} ${sec}s` });
       }
+      if (fighter.queuedSecondAction !== null) {
+        const qLabel = formatQueuedActionLabel(
+          fighter.queuedSecondAction,
+          this.config.skills,
+          this.config.weapons,
+          fighter.weaponId,
+        );
+        pills.push({
+          cls: 'step-queued',
+          text: isVanished ? `遺留:${qLabel}` : `預約:${qLabel}`,
+        });
+      }
+      if (!isVanished && fighter.stepCancelPhase === 'transit') {
+        const combo = formatStepCancelComboLabel(fighter.stepCancelKind) || '忍走';
+        pills.push({ cls: 'step-cancel', text: `${combo}免疫` });
+      } else if (!isVanished && fighter.stepCancelPhase === 'link_gap') {
+        pills.push({ cls: 'step-gap', text: `可拖曳忍走 ${fighter.stepCancelWindowTicks + 1}T` });
+      } else if (!isVanished && fighter.stepCancelPhase === 'landing_gap') {
+        pills.push({ cls: 'step-gap', text: `落地破綻 ${fighter.stepCancelTimerTicks}T` });
+      }
       if (isStaggered) {
         const sec = (fighter.staggerTicks / tickRate).toFixed(1);
         const label = fighter.staggerReason === 'intercept' ? '攔截僵直' : '破氣鎖定';
         pills.push({ cls: 'stagger', text: `${label} ${sec}s` });
       }
-      if (isSteelCasting) {
+      if (fighter.stepCancelPostInvulnTicks > 0) {
+        pills.push({
+          cls: 'steel-cast',
+          text: `鋼鐵無敵衝 ${fighter.stepCancelPostInvulnTicks}T`,
+        });
+      } else if (isSteelCasting) {
         pills.push({ cls: 'steel-cast', text: '鋼鐵無敵' });
       } else if (fighter.steelBuffTicks > 0) {
         const sec = (fighter.steelBuffTicks / tickRate).toFixed(1);
@@ -288,7 +331,7 @@ export class ResourceHud {
       }
       if (fighter.infiniteSpTicks > 0) {
         const sec = (fighter.infiniteSpTicks / tickRate).toFixed(1);
-        pills.push({ cls: 'infinite', text: `無限技 ${sec}s` });
+        pills.push({ cls: 'infinite', text: `神水移動免費 ${sec}s` });
       }
       if (isCharging) {
         pills.push({ cls: 'charging', text: '集氣中' });

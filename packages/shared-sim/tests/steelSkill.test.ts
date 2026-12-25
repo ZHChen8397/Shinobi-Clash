@@ -10,11 +10,11 @@ import {
   type FighterInput,
 } from '../src/index.js';
 
-describe('[S1.3-U1] shared-sim — 忍術「鋼鐵」單槽無 CD、10T 無敵動畫、2T 可命中空隙與減傷 50%', () => {
-  it('鋼鐵單槽完整生命週期：應扣 25 SP、歷經 10T 無敵動畫、啟動 135T 減傷與 2T 收招空隙，空隙後可無限連放至技耗盡且無限技免費', () => {
+describe('[S1.3-U1] shared-sim — 忍術「鋼鐵」單槽無 CD、8T 無敵動畫、2T 可命中空隙、減傷 50% 與神水照扣技', () => {
+  it('鋼鐵單槽完整生命週期與神水開技規則：應扣 25 SP、歷經 8T 無敵動畫、啟動 135T 減傷與 2T 空隙，且神水下開技仍須扣 25 SP（僅移動免費）', () => {
     const config = loadDefaultGameConfig();
     const steelCfg = config.skills.steel;
-    expect(steelCfg.startupTicks).toBe(10);
+    expect(steelCfg.startupTicks).toBe(8);
     expect(steelCfg.recoveryGapTicks).toBe(2);
     expect(steelCfg.spCost).toBe(25);
     expect(steelCfg.durationTicks).toBe(135);
@@ -34,13 +34,13 @@ describe('[S1.3-U1] shared-sim — 忍術「鋼鐵」單槽無 CD、10T 無敵�
     expect(f0.skillCastId).toBe('steel');
     expect(f0.skillCastSlotIndex).toBe(0);
     expect(f0.skillCastTick).toBe(1);
-    expect(f0.skillCastTotalTicks).toBe(10);
+    expect(f0.skillCastTotalTicks).toBe(8);
     expect(isFighterInvulnerable(f0)).toBe(true);
     expect(f0.steelBuffTicks).toBe(0);
     expect(snap0.events.some((e) => e.type === 'skill_cast_start' && e.slotIndex === 0 && e.spCost === 25)).toBe(true);
 
-    // Ticks 1..9: remain invulnerable across all 10 startup ticks
-    for (let t = 2; t <= 10; t += 1) {
+    // Ticks 1..7: remain invulnerable across all 8 startup ticks
+    for (let t = 2; t <= 8; t += 1) {
       world.step({ p1: IDLE_FIGHTER_INPUT });
       const ft = world.getFighter('p1')!;
       expect(ft.skillCastPhase).toBe('startup');
@@ -48,7 +48,7 @@ describe('[S1.3-U1] shared-sim — 忍術「鋼鐵」單槽無 CD、10T 無敵�
       expect(isFighterInvulnerable(ft)).toBe(true);
     }
 
-    // Tick 10: cast completes, buff activates (135T -> 134 after Phase C), mandatory 2T vulnerable gap starts (2 -> 1),
+    // Tick 8: cast completes, buff activates (135T -> 134 after Phase C), mandatory 2T vulnerable gap starts (2 -> 1),
     // AND fighter can immediately dash on this exact completion tick with 0 dead ticks!
     const snapDone = world.step({
       p1: { ...IDLE_FIGHTER_INPUT, moveCommand: { x: 8, y: 7 } },
@@ -71,7 +71,7 @@ describe('[S1.3-U1] shared-sim — 忍術「鋼鐵」單槽無 CD、10T 無敵�
       ),
     ).toBe(true);
 
-    // Advance remaining 134 ticks so Steel buff expires on exact tick 144 (135 ticks total active)
+    // Advance remaining 134 ticks so Steel buff expires on exact tick 142 (135 ticks total active)
     for (let i = 0; i < 133; i += 1) {
       world.step({ p1: IDLE_FIGHTER_INPUT });
       expect(world.getFighter('p1')!.steelBuffTicks).toBeGreaterThan(0);
@@ -81,26 +81,36 @@ describe('[S1.3-U1] shared-sim — 忍術「鋼鐵」單槽無 CD、10T 無敵�
     expect(world.getFighter('p1')!.steelBuffTotalTicks).toBe(0);
     expect(world.getFighter('p1')!.skillSlots[0]!.cooldownTicks).toBe(0);
 
-    // Under infinite SP, casting Steel costs 0 SP
+    // Under 神水 (infiniteSpTicks), Steel STILL costs 25 SP (movement is free, skills are NOT free!)
     world.grantInfiniteSp('p1', 30);
-    const spBeforeFree = world.getFighter('p1')!.sp;
+    const spBeforeWaterCast = world.getFighter('p1')!.sp;
     world.step({ p1: { ...IDLE_FIGHTER_INPUT, skillSlotCommand: 0 } });
     expect(world.getFighter('p1')!.skillCastPhase).toBe('startup');
-    expect(world.getFighter('p1')!.sp).toBe(spBeforeFree);
+    expect(world.getFighter('p1')!.sp).toBeCloseTo(spBeforeWaterCast - steelCfg.spCost, 6);
+
+    // With SP < 25 even under 神水: cannot cast Steel, but CAN still dash freely!
+    world.spawnFighter({ id: 'drywater', team: 'red', tile: { x: 6, y: 3 }, facing: 'E', sp: 0, infiniteSpTicks: 30 });
+    const denyWater = world.step({ drywater: { ...IDLE_FIGHTER_INPUT, skillSlotCommand: 0 } });
+    expect(
+      denyWater.events.some(
+        (e) => e.type === 'skill_cast_denied' && e.fighterId === 'drywater' && e.reason === 'insufficient_sp',
+      ),
+    ).toBe(true);
+    world.step({ drywater: { ...IDLE_FIGHTER_INPUT, moveCommand: { x: 12, y: 3 } } });
+    expect(world.getFighter('drywater')!.isMoving).toBe(true);
   });
 
   it('0 CD 連放與強制 2T 可命中收招空隙：動畫結束後 2T 內不可無縫再按 Q 且可受擊（防無限無敵），第 3 Tick 即可再放刷新鋼鐵', () => {
     const config = loadDefaultGameConfig();
     const world = new SimulationWorld(config);
     world.spawnFighter({ id: 'p1', team: 'red', tile: { x: 6, y: 7 }, facing: 'E', sp: 100 });
-    world.grantInfiniteSp('p1', 100);
 
-    // Cast #1 (Ticks 0..9 = 10T invulnerable)
+    // Cast #1 (Ticks 0..7 = 8T invulnerable)
     world.step({ p1: { ...IDLE_FIGHTER_INPUT, skillSlotCommand: 0 } });
-    for (let i = 0; i < 9; i += 1) {
+    for (let i = 0; i < 7; i += 1) {
       world.step({});
     }
-    expect(world.getFighter('p1')!.skillCastTick).toBe(10);
+    expect(world.getFighter('p1')!.skillCastTick).toBe(8);
 
     // Tick 10 (Gap tick 1 of 2): trying to spam Q immediately on completion tick is DENIED with recast_gap, AND fighter is vulnerable!
     const gapSnap1 = world.step({ p1: { ...IDLE_FIGHTER_INPUT, skillSlotCommand: 0 } });
@@ -318,7 +328,7 @@ describe('[S1.3-U1] shared-sim — 忍術「鋼鐵」單槽無 CD、10T 無敵�
     world3.spawnFighter({ id: 'red', team: 'red', tile: { x: 8, y: 7 }, facing: 'E', hp: 10 });
     world3.spawnFighter({ id: 'blue', team: 'blue', tile: { x: 10, y: 7 }, facing: 'W' });
     world3.step({ red: { ...IDLE_FIGHTER_INPUT, skillSlotCommand: 0 } });
-    for (let i = 0; i < 10; i += 1) {
+    for (let i = 0; i < config.skills.steel.startupTicks; i += 1) {
       world3.step({});
     }
     expect(world3.getFighter('red')!.steelBuffTicks).toBeGreaterThan(0);
@@ -340,7 +350,7 @@ describe('[S1.3-U1] shared-sim — 忍術「鋼鐵」單槽無 CD、10T 無敵�
     expect(freshRed.skillSlots[0]!.cooldownTicks).toBe(0);
   });
 
-  it('InputMapper 技能觸發與左鍵拖曳相容：集氣中按 Q 應無懲罰轉變身，變身中預備起拖應於結束當 Tick 無縫衝刺', () => {
+  it('InputMapper 技能觸發與施法鎖定拖曳：集氣中按 Q 應無懲罰轉變身並取消拖曳，變身動畫途中禁止起拖，變身完後可立即起拖衝刺', () => {
     const config = loadDefaultGameConfig();
     const world = new SimulationWorld(config);
     world.spawnFighter({ id: 'p1', team: 'red', tile: { x: 6, y: 7 }, facing: 'E', sp: 50 });
@@ -360,41 +370,40 @@ describe('[S1.3-U1] shared-sim — 忍術「鋼鐵」單槽無 CD、10T 無敵�
     }
     expect(world.getFighter('p1')!.chargePhase).toBe('charging');
 
-    // Press Q while still holding left mouse inside deadzone -> cleanly interrupts charge (no stagger!) & keeps dragArmed
+    // Press Q while holding inside deadzone -> cleanly interrupts charge (no stagger) & cancels drag during skill animation
     expect(mapper.triggerSkillSlot(0, true)).toBe(true);
+    expect(mapper.isDragArmed()).toBe(false);
     const castSample = mapper.sampleInput(6.5, 7.5, 'E', false);
     expect(castSample.skillSlotCommand).toBe(0);
     expect(castSample.holdInDeadzone).toBe(false);
-    expect(mapper.isDragArmed()).toBe(true);
 
     world.step({ p1: castSample });
     expect(world.getFighter('p1')!.skillCastPhase).toBe('startup');
     expect(world.getFighter('p1')!.chargePhase).toBe('none');
     expect(world.getFighter('p1')!.staggerTicks).toBe(0);
 
-    // While transforming (tick 1 of 10), drag pointer East to (9,7) and release LMB -> queues move for completion tick
-    mapper.setPointerWorldPosition(9.4, 7.5);
-    expect(mapper.handlePointerUp(MOUSE_BUTTON_LEFT, 6.5, 7.5, 'E')).toBe(true);
-    expect(mapper.getQueuedMoveCommand()).toEqual({ x: 9, y: 7 });
+    // During Steel transformation (Ticks 1..10): starting left-drag is forbidden
+    mapper.setPointerWorldPosition(6.6, 7.5);
+    expect(mapper.handlePointerDown(MOUSE_BUTTON_LEFT, 6.5, 7.5, false)).toBe(false);
+    expect(mapper.isDragArmed()).toBe(false);
 
-    for (let i = 0; i < 9; i += 1) {
-      const f = world.getFighter('p1')!;
-      const midCast = f.skillCastPhase !== 'none' && f.skillCastTick < f.skillCastTotalTicks;
-      const inp = mapper.sampleInput(f.x, f.y, f.facing, midCast, {
-        retainPendingMove: midCast,
-      });
-      world.step({ p1: inp });
+    for (let i = 0; i < config.skills.steel.startupTicks; i += 1) {
+      world.step({ p1: IDLE_FIGHTER_INPUT });
     }
 
-    const preDone = world.getFighter('p1')!;
-    expect(preDone.skillCastTick).toBe(10);
-    const launchInp = mapper.sampleInput(preDone.x, preDone.y, preDone.facing, false);
+    // After 10T Steel transformation completes -> left-drag unlocks cleanly
+    const postCast = world.getFighter('p1')!;
+    expect(postCast.skillCastPhase).toBe('none');
+    expect(postCast.steelBuffTicks).toBe(134);
+    expect(mapper.handlePointerDown(MOUSE_BUTTON_LEFT, postCast.x, postCast.y, true)).toBe(true);
+    mapper.setPointerWorldPosition(9.4, 7.5);
+    expect(mapper.handlePointerUp(MOUSE_BUTTON_LEFT, postCast.x, postCast.y, 'E')).toBe(true);
+
+    const launchInp = mapper.sampleInput(postCast.x, postCast.y, postCast.facing, false);
     expect(launchInp.moveCommand).toEqual({ x: 9, y: 7 });
     world.step({ p1: launchInp });
 
     const launched = world.getFighter('p1')!;
-    expect(launched.skillCastPhase).toBe('none');
-    expect(launched.steelBuffTicks).toBe(134);
     expect(launched.isMoving).toBe(true);
     expect(launched.moveTargetX).toBe(9.5);
   });

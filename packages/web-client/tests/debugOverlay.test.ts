@@ -161,7 +161,7 @@ describe('[S0.2-U4] web-client — F3 Debug 判定框與即時遙測', () => {
     expect(dragSnap.input.dragArmed).toBe(true);
 
     const lines = formatDebugTelemetryLines(dragSnap);
-    expect(lines).toHaveLength(7);
+    expect(lines).toHaveLength(8);
     expect(lines[0]).toContain('[F3 DEBUG]');
     expect(lines[0]).toContain('Alpha: 0.50');
     expect(lines[1]).toContain('player_1(red)');
@@ -175,6 +175,7 @@ describe('[S0.2-U4] web-client — F3 Debug 判定框與即時遙測', () => {
     expect(lines[4]).toContain('CoverBlock: YES @(5,7)');
     expect(lines[5]).toContain('[WEAPON] 苦無(kunai)');
     expect(lines[6]).toContain('[SKILL] Cast: IDLE');
+    expect(lines[7]).toContain('[STEPCANCEL] Phase: IDLE');
   });
 
   it('衝刺中邏輯座標與插值座標遙測：應正確計算插值位置與鎖定衝刺進度', () => {
@@ -469,12 +470,12 @@ describe('[S0.2-U4] web-client — F3 Debug 判定框與即時遙測', () => {
     });
     expect(castingSnap.actor?.skillCastPhase).toBe('startup');
     expect(castingSnap.actor?.skillCastId).toBe('steel');
-    expect(castingSnap.actor?.stateLabel).toContain('鋼鐵變身無敵(1/10T)');
-    expect(formatCompactHudLine(castingSnap, false)).toContain('[鋼鐵無敵 1/10T]');
-    expect(formatDebugTelemetryLines(castingSnap)[6]).toContain('STEEL STARTUP 1/10T [INVULN]');
+    expect(castingSnap.actor?.stateLabel).toContain('鋼鐵變身無敵(1/8T)');
+    expect(formatCompactHudLine(castingSnap, false)).toContain('[鋼鐵無敵 1/8T]');
+    expect(formatDebugTelemetryLines(castingSnap)[6]).toContain('STEEL STARTUP 1/8T [INVULN]');
 
-    // Complete 10T startup -> Steel buff active (134T left after Phase C) & 2T recast gap (1T left)
-    for (let i = 0; i < 10; i += 1) {
+    // Complete 8T startup -> Steel buff active (134T left after Phase C) & 2T recast gap (1T left)
+    for (let i = 0; i < 8; i += 1) {
       world.step({});
     }
     const activeSnap = buildDebugOverlaySnapshot({
@@ -518,5 +519,78 @@ describe('[S0.2-U4] web-client — F3 Debug 判定框與即時遙測', () => {
       dragPreview: null,
     });
     expect(formatDebugTelemetryLines(readySnap)[6]).toContain('Q:steel(READY)');
+  });
+
+  it('忍走 5 段時間軸與遺留第二動作遙測：應於 HUD 與 F3 [STEPCANCEL] 列準確回報銜接空檔、免疫滑行、落地破綻與遺留狀態', () => {
+    const config = loadDefaultGameConfig();
+    const world = new SimulationWorld(config);
+    world.spawnFighter({ id: 'player_1', team: 'red', tile: { x: 6, y: 7 }, facing: 'E', sp: 100 });
+
+    const makeSnap = () =>
+      buildDebugOverlaySnapshot({
+        config,
+        fighter: world.getFighter('player_1'),
+        alpha: 0,
+        simHz: 30,
+        renderFps: 60,
+        tick: world.getTick(),
+        ticksExecuted: 1,
+        droppedMs: 0,
+        stateHash: world.getStateHash(),
+        pointer: null,
+        dragArmed: false,
+        dragStartRadiusTiles: config.balance.fighter.dragStartRadiusTiles,
+        dragDeadzoneTiles: config.balance.fighter.dragDeadzoneTiles,
+        dragPreview: null,
+      });
+
+    // Tick 0: Cast Steel #1, Tick 1: Queue Steel #2 (prepays 25 SP)
+    world.step({
+      player_1: { moveCommand: null, holdInDeadzone: false, facingOverride: 'E', skillSlotCommand: 0 },
+    });
+    world.step({
+      player_1: { moveCommand: null, holdInDeadzone: false, facingOverride: 'E', skillSlotCommand: 0 },
+    });
+    const armedSnap = makeSnap();
+    expect(formatCompactHudLine(armedSnap, false)).toContain('|預約]');
+    expect(formatDebugTelemetryLines(armedSnap)[7]).toContain('2nd: skill:steel(S0)');
+
+    // Advance to Stage 2 link_gap (Tick 8)
+    for (let i = 0; i < 7; i += 1) {
+      world.step({});
+    }
+    const gapSnap = makeSnap();
+    expect(gapSnap.actor?.stepCancelPhase).toBe('link_gap');
+    expect(formatCompactHudLine(gapSnap, false)).toContain('[銜接空檔:');
+    expect(formatDebugTelemetryLines(gapSnap)[7]).toContain('Phase: LINK_GAP [VULN]');
+
+    // Advance 1 tick (2T min gap done), then drag-release inside 8T link_gap -> Stage 3 transit (immune!)
+    world.step({});
+    world.step({
+      player_1: { moveCommand: { x: 9, y: 7 }, holdInDeadzone: false, facingOverride: 'E' },
+    });
+    const transitSnap = makeSnap();
+    expect(transitSnap.actor?.stepCancelPhase).toBe('transit');
+    expect(formatCompactHudLine(transitSnap, false)).toContain('[忍走免疫:鋼鐵走]');
+    expect(formatDebugTelemetryLines(transitSnap)[4]).toContain('STEP-CANCEL GLIDE [IMMUNE]');
+    expect(formatDebugTelemetryLines(transitSnap)[7]).toContain('Phase: TRANSIT [IMMUNE]');
+
+    // Finish transit -> Stage 4 landing_gap (vulnerable!)
+    for (let i = 1; i < config.balance.stepCancel.slideDurationTicks; i += 1) {
+      world.step({});
+    }
+    const landSnap = makeSnap();
+    expect(landSnap.actor?.stepCancelPhase).toBe('landing_gap');
+    expect(formatCompactHudLine(landSnap, false)).toContain('[落地破綻:');
+    expect(formatDebugTelemetryLines(landSnap)[7]).toContain('Phase: LANDING_GAP [VULN]');
+
+    // Finish landing_gap -> Stage 5 free-move Steel invuln (8T, max 2 moves)!
+    world.step({});
+    world.step({});
+    world.step({});
+    const postSnap = makeSnap();
+    expect(postSnap.actor?.stepCancelPostInvulnTicks).toBe(config.skills.steel.startupTicks - 1);
+    expect(formatCompactHudLine(postSnap, false)).toContain('[鋼鐵無敵衝 ');
+    expect(formatDebugTelemetryLines(postSnap)[7]).toContain('PostInvuln:');
   });
 });
