@@ -1,5 +1,7 @@
 import {
+  canAffordWeaponAttack,
   computeMoveSpBudget,
+  resolveWeaponAttackFrame,
   type FighterState,
   type GameConfigBundle,
   type TeamId,
@@ -26,6 +28,8 @@ export class ResourceHud {
   private readonly statusEl: HTMLElement | null;
   private readonly redScoreEl: HTMLElement | null;
   private readonly blueScoreEl: HTMLElement | null;
+  private readonly weaponSlotEl: HTMLButtonElement | null;
+  private readonly weaponNameEl: HTMLElement | null;
 
   constructor(config: GameConfigBundle) {
     this.config = config;
@@ -42,11 +46,28 @@ export class ResourceHud {
     this.statusEl = hasDocument ? document.getElementById('hud-sp-status') : null;
     this.redScoreEl = hasDocument ? document.getElementById('hud-red-score') : null;
     this.blueScoreEl = hasDocument ? document.getElementById('hud-blue-score') : null;
+    this.weaponSlotEl = hasDocument
+      ? (document.getElementById('hud-weapon-slot') as HTMLButtonElement | null)
+      : null;
+    this.weaponNameEl = hasDocument ? document.getElementById('hud-weapon-name') : null;
 
     if (this.spWarnTickEl) {
       const pct = Math.round(config.balance.fighter.lowSpWarningRatio * 100);
       this.spWarnTickEl.style.left = `${pct}%`;
     }
+  }
+
+  bindWeaponToggle(handler: () => void): () => void {
+    const btn = this.weaponSlotEl;
+    if (!btn) return () => {};
+    const onClick = () => {
+      handler();
+      btn.blur();
+    };
+    btn.addEventListener('click', onClick);
+    return () => {
+      btn.removeEventListener('click', onClick);
+    };
   }
 
   setDragging(isDragging: boolean): void {
@@ -135,6 +156,38 @@ export class ResourceHud {
       this.coinsValEl.textContent = String(fighter.coins);
     }
 
+    const equippedWeapon = this.config.weapons[fighter.weaponId];
+    const activeWeapon =
+      fighter.attackWeaponId !== null ? this.config.weapons[fighter.attackWeaponId] : equippedWeapon;
+    const attackFrame =
+      fighter.attackPhase !== 'none'
+        ? resolveWeaponAttackFrame(activeWeapon, fighter.attackTick)
+        : null;
+    const canAffordWeapon = canAffordWeaponAttack(
+      fighter.sp,
+      fighter.infiniteSpTicks,
+      equippedWeapon,
+    );
+
+    if (this.weaponSlotEl) {
+      this.weaponSlotEl.classList.toggle('katana', fighter.weaponId === 'katana');
+      this.weaponSlotEl.classList.toggle('startup', fighter.attackPhase === 'startup');
+      this.weaponSlotEl.classList.toggle('active', fighter.attackPhase === 'active');
+      this.weaponSlotEl.classList.toggle('recovery', fighter.attackPhase === 'recovery');
+      this.weaponSlotEl.classList.toggle(
+        'cancel-open',
+        fighter.attackPhase === 'recovery' && fighter.attackStepCancelOpen,
+      );
+      this.weaponSlotEl.classList.toggle(
+        'no-sp',
+        fighter.attackPhase === 'none' && !canAffordWeapon,
+      );
+    }
+    if (this.weaponNameEl) {
+      const costText = fighter.infiniteSpTicks > 0 ? '免費' : `${equippedWeapon.spCost}SP`;
+      this.weaponNameEl.textContent = `${equippedWeapon.name} ${costText}`;
+    }
+
     if (this.statusEl) {
       this.statusEl.className = 'hud-status';
       if (isVanished) {
@@ -149,6 +202,20 @@ export class ResourceHud {
         const sec = (fighter.staggerTicks / this.config.balance.tickRate).toFixed(2);
         this.statusEl.classList.add('staggered');
         this.statusEl.textContent = `破氣硬直 · 鎖定 ${fighter.staggerTicks}T (${sec}s)`;
+      } else if (attackFrame && attackFrame.phase !== 'none') {
+        if (attackFrame.phase === 'startup') {
+          this.statusEl.classList.add('attack-startup');
+          this.statusEl.textContent = `${activeWeapon.name} 前搖 ${attackFrame.phaseTick}/${attackFrame.phaseTotalTicks}T`;
+        } else if (attackFrame.phase === 'active') {
+          this.statusEl.classList.add('attack-active');
+          this.statusEl.textContent = `${activeWeapon.name} 判定 ${attackFrame.phaseTick}/${attackFrame.phaseTotalTicks}T`;
+        } else if (fighter.attackStepCancelOpen) {
+          this.statusEl.classList.add('attack-cancel');
+          this.statusEl.textContent = `${activeWeapon.name} 後搖 ${attackFrame.phaseTick}/${attackFrame.phaseTotalTicks}T · 可揮刀走`;
+        } else {
+          this.statusEl.classList.add('attack-recovery');
+          this.statusEl.textContent = `${activeWeapon.name} 後搖 ${attackFrame.phaseTick}/${attackFrame.phaseTotalTicks}T`;
+        }
       } else if (isCharging) {
         this.statusEl.classList.add('charging');
         this.statusEl.textContent = `集氣中 · +${chargeCfg.spRegenPerSec}技/s`;

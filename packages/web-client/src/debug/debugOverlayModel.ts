@@ -2,6 +2,8 @@ import {
   computeMoveSpBudget,
   isTileWalkable,
   resolveQuadrantFacing,
+  resolveWeaponAttackFrame,
+  resolveWeaponHitTiles,
   type CardinalDragPreview,
   type ChargePhase,
   type Direction4,
@@ -13,6 +15,8 @@ import {
   type RespawnReason,
   type TeamId,
   type TileCoord,
+  type WeaponAttackPhase,
+  type WeaponId,
 } from '@shinobi-clash/shared-sim';
 
 export interface DebugKeyEventLike {
@@ -125,6 +129,18 @@ export interface DebugActorTelemetry {
   lowSpWarning: boolean;
   infiniteSpTicks: number;
   maxSpTiles: number;
+  weaponId: WeaponId;
+  weaponName: string;
+  attackPhase: WeaponAttackPhase;
+  attackDir: Direction4 | null;
+  attackTick: number;
+  attackTotalTicks: number;
+  attackPhaseTick: number;
+  attackPhaseTotalTicks: number;
+  attackSpPaid: number;
+  attackStepCancelOpen: boolean;
+  attackActiveTiles: TileCoord[];
+  attackBlockedTiles: TileCoord[];
   isMoving: boolean;
   moveKind: MoveKind;
   moveDir: Direction4 | null;
@@ -378,33 +394,56 @@ export function buildDebugOverlaySnapshot(
     distanceTiles !== null && distanceTiles <= params.dragDeadzoneTiles;
 
   const activeQuadrant: Direction4 =
-    fighter.isMoving && fighter.moveDir !== null
-      ? fighter.moveDir
-      : dx !== null && dy !== null
-        ? resolveQuadrantFacing(dx, dy, fighter.facing, 0.12)
-        : fighter.facing;
+    fighter.attackPhase !== 'none' && fighter.attackDir !== null
+      ? fighter.attackDir
+      : fighter.isMoving && fighter.moveDir !== null
+        ? fighter.moveDir
+        : dx !== null && dy !== null
+          ? resolveQuadrantFacing(dx, dy, fighter.facing, 0.12)
+          : fighter.facing;
 
   const chargeStartupTicks = config.balance.charge.startupTicks;
   const breakStaggerTicks = config.balance.charge.breakStaggerTicks;
+  const equippedWeapon = config.weapons[fighter.weaponId];
+  const activeWeapon =
+    fighter.attackWeaponId !== null ? config.weapons[fighter.attackWeaponId] : equippedWeapon;
+  const attackFrame =
+    fighter.attackPhase !== 'none'
+      ? resolveWeaponAttackFrame(activeWeapon, fighter.attackTick)
+      : null;
+  const attackTiles =
+    fighter.attackPhase !== 'none' && fighter.attackDir !== null
+      ? resolveWeaponHitTiles(occupiedTile, fighter.attackDir, activeWeapon, config.map)
+      : { activeTiles: [], blockedTiles: [] };
 
   const stateLabel =
     fighter.respawnTicks > 0
       ? `${fighter.respawnReason === 'kill' ? '陣亡重生' : '魂飛魄散'}(${fighter.respawnTicks}T)`
       : fighter.staggerTicks > 0
         ? `破氣硬直(${fighter.staggerTicks}/${breakStaggerTicks}T)`
-        : fighter.isMoving
-          ? fighter.moveKind === 'bounce'
-            ? `互撞彈回(${fighter.moveDir ?? fighter.facing})`
-            : `鎖定衝刺(${fighter.moveDir ?? fighter.facing})`
-          : fighter.chargePhase === 'charging'
-            ? `原地集氣中(${fighter.chargeHoldTicks}T)`
-            : fighter.chargePhase === 'startup'
-              ? `聚氣起手(${fighter.chargeHoldTicks}/${chargeStartupTicks}T)`
-              : dragArmed
-                ? fighter.isHoldingDeadzone || inDeadzone
-                  ? '死區取消/集氣'
-                  : '4 方位瞄準落點'
-                : '靜止待命';
+        : fighter.attackPhase !== 'none' && attackFrame !== null
+          ? `${activeWeapon.name}${
+              attackFrame.phase === 'startup'
+                ? '前搖'
+                : attackFrame.phase === 'active'
+                  ? '判定'
+                  : fighter.attackStepCancelOpen
+                    ? '後搖·可揮刀走'
+                    : '後搖'
+            }(${attackFrame.phaseTick}/${attackFrame.phaseTotalTicks}T)`
+          : fighter.isMoving
+            ? fighter.moveKind === 'bounce'
+              ? `互撞彈回(${fighter.moveDir ?? fighter.facing})`
+              : `鎖定衝刺(${fighter.moveDir ?? fighter.facing})`
+            : fighter.chargePhase === 'charging'
+              ? `原地集氣中(${fighter.chargeHoldTicks}T)`
+              : fighter.chargePhase === 'startup'
+                ? `聚氣起手(${fighter.chargeHoldTicks}/${chargeStartupTicks}T)`
+                : dragArmed
+                  ? fighter.isHoldingDeadzone || inDeadzone
+                    ? '死區取消/集氣'
+                    : '4 方位瞄準落點'
+                  : '靜止待命';
 
   const adjacentWalkable: Record<Direction4, boolean> = {
     N: isTileWalkable(config.map, occupiedTile.x, occupiedTile.y - 1),
@@ -450,6 +489,18 @@ export function buildDebugOverlaySnapshot(
       lowSpWarning: fighter.lowSpWarning,
       infiniteSpTicks: fighter.infiniteSpTicks,
       maxSpTiles: spBudget.maxTiles,
+      weaponId: fighter.weaponId,
+      weaponName: equippedWeapon.name,
+      attackPhase: fighter.attackPhase,
+      attackDir: fighter.attackDir,
+      attackTick: fighter.attackTick,
+      attackTotalTicks: fighter.attackTotalTicks,
+      attackPhaseTick: attackFrame?.phaseTick ?? 0,
+      attackPhaseTotalTicks: attackFrame?.phaseTotalTicks ?? 0,
+      attackSpPaid: fighter.attackSpPaid,
+      attackStepCancelOpen: fighter.attackStepCancelOpen,
+      attackActiveTiles: attackTiles.activeTiles,
+      attackBlockedTiles: attackTiles.blockedTiles,
       isMoving: fighter.isMoving,
       moveKind: fighter.moveKind,
       moveDir: fighter.moveDir,
@@ -517,15 +568,17 @@ export function formatCompactHudLine(
       ? ` [${actor.respawnReason === 'kill' ? '陣亡' : '魂飛魄散'}:${actor.respawnTicks}T]`
       : actor && actor.staggerTicks > 0
         ? ` [破氣:${actor.staggerTicks}T]`
-        : actor && actor.moveKind === 'bounce'
-          ? ' [互撞彈回]'
-          : actor && actor.chargePhase === 'charging'
-            ? ' [集氣中]'
-            : actor && actor.chargePhase === 'startup'
-              ? ` [起手:${actor.chargeHoldTicks}/${actor.chargeStartupTicks}T]`
-              : '';
+        : actor && actor.attackPhase !== 'none'
+          ? ` [${actor.weaponName}:${actor.attackPhase.toUpperCase()} ${actor.attackPhaseTick}/${actor.attackPhaseTotalTicks}T${actor.attackStepCancelOpen ? '|SC' : ''}]`
+          : actor && actor.moveKind === 'bounce'
+            ? ' [互撞彈回]'
+            : actor && actor.chargePhase === 'charging'
+              ? ' [集氣中]'
+              : actor && actor.chargePhase === 'startup'
+                ? ` [起手:${actor.chargeHoldTicks}/${actor.chargeStartupTicks}T]`
+                : '';
   const tileStr = actor
-    ? `Tile: (${actor.occupiedTile.x}, ${actor.occupiedTile.y}) | Face: ${actor.facing} | HP:${Math.round(actor.hp)} SP:${Math.round(actor.sp)} 魂:${Math.round(actor.soul)}${statusTag}`
+    ? `Tile: (${actor.occupiedTile.x}, ${actor.occupiedTile.y}) | Face: ${actor.facing} | 武器:${actor.weaponName} | HP:${Math.round(actor.hp)} SP:${Math.round(actor.sp)} 魂:${Math.round(actor.soul)}${statusTag}`
     : 'No Actor';
   const debugTag = debugEnabled ? '[F3] Debug: ON' : '[F3] Debug: OFF';
   return `Sim: ${sim.simHz.toFixed(1).padStart(5, ' ')} Hz | Render: ${sim.renderFps.toFixed(1).padStart(5, ' ')} FPS | Tick: #${String(sim.tick).padStart(6, '0')} | ${tileStr} | ${debugTag}`;
@@ -597,5 +650,12 @@ export function formatDebugTelemetryLines(snapshot: DebugOverlaySnapshot): strin
     lineRay = `[RAYCAST] ${moveTag} → Dir: ${actor.moveDir ?? actor.facing} | Target: (${Math.floor(actor.moveTarget.x)},${Math.floor(actor.moveTarget.y)}) | Progress: ${actor.moveElapsedTicks}/${actor.moveDurationTicks}T`;
   }
 
-  return [lineSim, lineActor, lineHitbox, lineInput, lineRay];
+  const weaponStepCancelTag = actor.attackStepCancelOpen ? 'OPEN' : 'CLOSED';
+  const totalHitCells = actor.attackActiveTiles.length + actor.attackBlockedTiles.length;
+  const lineWeapon =
+    actor.attackPhase !== 'none'
+      ? `[WEAPON] ${actor.weaponName}(${actor.weaponId}) | Phase: ${actor.attackPhase.toUpperCase()} (${actor.attackPhaseTick}/${actor.attackPhaseTotalTicks}T, Total ${actor.attackTick}/${actor.attackTotalTicks}T) | Dir: ${actor.attackDir ?? actor.facing} | Cells: ${actor.attackActiveTiles.length}/${totalHitCells} | Paid: ${actor.attackSpPaid}SP | StepCancel: ${weaponStepCancelTag}`
+      : `[WEAPON] ${actor.weaponName}(${actor.weaponId}) | Phase: IDLE | StepCancel: CLOSED`;
+
+  return [lineSim, lineActor, lineHitbox, lineInput, lineRay, lineWeapon];
 }

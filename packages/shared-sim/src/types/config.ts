@@ -39,6 +39,12 @@ export interface BalanceConfig {
     respawnMinEnemyDistTiles: number;
     respawnInvulnerableTicks: number;
   };
+  weaponCombat: {
+    /** Brief stagger applied when a head-on dash is intercepted by an active melee blade. */
+    interceptStaggerTicks: number;
+    /** Damage multiplier for weapon backstab (`attackDir === target.facing`); set 1.0 to disable. */
+    backstabMultiplier: number;
+  };
   stepCancel: {
     windowTicks: number;
     slideDurationTicks: number;
@@ -61,17 +67,32 @@ export interface BalanceConfig {
   };
 }
 
+export interface WeaponHitCellOffset {
+  /** Tiles strictly ahead along `attackDir` (integer >= 1). */
+  forward: number;
+  /** Tiles perpendicular to `attackDir` (-1 left wing, 0 center, +1 right wing). */
+  lateral: number;
+}
+
 export interface WeaponConfig {
   id: WeaponId;
   name: string;
   role: string;
   rangeTiles: number;
   widthTiles: number;
+  /** Discrete 4-way grid cells covered by this weapon relative to attacker tile & facing. */
+  hitCells: WeaponHitCellOffset[];
   startupTicks: number;
   activeTicks: number;
   recoveryTicks: number;
   damage: number;
   spCost: number;
+  /** Refund the swing's spent SP in full on hitting an enemy or deflecting a projectile. */
+  spRefundOnHit: boolean;
+  /** Whether this weapon supports 揮刀走 step-cancel during recovery (reserved for S1.3). */
+  stepCancelable: boolean;
+  /** Duration in ticks at the start of recovery during which 揮刀走 step-cancel is open. */
+  stepCancelWindowTicks: number;
   canDeflectProjectile: boolean;
 }
 

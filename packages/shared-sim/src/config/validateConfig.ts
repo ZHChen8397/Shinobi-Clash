@@ -75,6 +75,15 @@ export function validateBalanceConfig(balance: BalanceConfig): string[] {
   ) {
     errors.push('dashCollision 參數不合法（傷害、重生/彈回 Tick 須為正數，互撞視窗須為 0~6 整數 Tick）');
   }
+  if (
+    !isPositiveInt(balance.weaponCombat.interceptStaggerTicks) ||
+    balance.weaponCombat.interceptStaggerTicks > 30 ||
+    !Number.isFinite(balance.weaponCombat.backstabMultiplier) ||
+    balance.weaponCombat.backstabMultiplier < 1 ||
+    balance.weaponCombat.backstabMultiplier > 3
+  ) {
+    errors.push('weaponCombat 參數不合法（interceptStaggerTicks 須為 1~30 整數 Tick，backstabMultiplier 須介於 1~3）');
+  }
   if (!isPositiveInt(balance.stepCancel.windowTicks) || !isPositiveInt(balance.stepCancel.slideDurationTicks)) {
     errors.push('stepCancel.windowTicks 與 slideDurationTicks 必須為正整數 Tick');
   }
@@ -109,9 +118,33 @@ export function validateWeaponsConfig(weapons: WeaponsConfigMap): string[] {
     if (weapon.rangeTiles <= 0 || weapon.widthTiles <= 0 || weapon.damage <= 0 || weapon.spCost < 0) {
       errors.push(`武器 ${key} 的範圍/傷害/耗技數值不合法`);
     }
+    if (
+      !isNonNegativeInt(weapon.stepCancelWindowTicks) ||
+      weapon.stepCancelWindowTicks > weapon.recoveryTicks
+    ) {
+      errors.push(`武器 ${key} 的 stepCancelWindowTicks 必須為 0 至 recoveryTicks 之間的整數`);
+    }
+    if (!Array.isArray(weapon.hitCells) || weapon.hitCells.length === 0) {
+      errors.push(`武器 ${key} 必須至少定義 1 個 hitCells 攻擊格位`);
+    } else {
+      const seen = new Set<string>();
+      for (const cell of weapon.hitCells) {
+        if (!isPositiveInt(cell.forward) || !Number.isInteger(cell.lateral)) {
+          errors.push(`武器 ${key} 的 hitCells 必須為正整數 forward 與整數 lateral`);
+        }
+        const cellKey = `${cell.forward},${cell.lateral}`;
+        if (seen.has(cellKey)) {
+          errors.push(`武器 ${key} 的 hitCells 含有重複格位 (${cellKey})`);
+        }
+        seen.add(cellKey);
+      }
+    }
   }
-  if (weapons.katana.rangeTiles <= weapons.kunai.rangeTiles) {
-    errors.push('太刀距離必須長於苦無以維持立回差異');
+  if (
+    weapons.katana.widthTiles <= weapons.kunai.widthTiles ||
+    weapons.katana.hitCells.length <= weapons.kunai.hitCells.length
+  ) {
+    errors.push('太刀橫掃寬度與攻擊格數必須大於苦無以維持立回差異');
   }
   if (weapons.kunai.startupTicks >= weapons.katana.startupTicks) {
     errors.push('苦無前搖必須快於太刀以維持快攻定位');

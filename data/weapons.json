@@ -2,27 +2,41 @@
   "kunai": {
     "id": "kunai",
     "name": "苦無",
-    "role": "貼身快攻",
-    "rangeTiles": 1.25,
-    "widthTiles": 0.9,
+    "role": "貼身快攻（身前 1 格）",
+    "rangeTiles": 1,
+    "widthTiles": 1,
+    "hitCells": [
+      { "forward": 1, "lateral": 0 }
+    ],
     "startupTicks": 2,
-    "activeTicks": 3,
-    "recoveryTicks": 4,
+    "activeTicks": 2,
+    "recoveryTicks": 3,
     "damage": 14,
-    "spCost": 6,
+    "spCost": 3,
+    "spRefundOnHit": true,
+    "stepCancelable": true,
+    "stepCancelWindowTicks": 2,
     "canDeflectProjectile": true
   },
   "katana": {
     "id": "katana",
     "name": "太刀",
-    "role": "中距立回",
-    "rangeTiles": 2.1,
-    "widthTiles": 1.2,
-    "startupTicks": 4,
+    "role": "廣域橫掃（身前 3 格）",
+    "rangeTiles": 1,
+    "widthTiles": 3,
+    "hitCells": [
+      { "forward": 1, "lateral": -1 },
+      { "forward": 1, "lateral": 0 },
+      { "forward": 1, "lateral": 1 }
+    ],
+    "startupTicks": 3,
     "activeTicks": 4,
-    "recoveryTicks": 7,
-    "damage": 24,
-    "spCost": 10,
+    "recoveryTicks": 6,
+    "damage": 22,
+    "spCost": 5,
+    "spRefundOnHit": true,
+    "stepCancelable": true,
+    "stepCancelWindowTicks": 4,
     "canDeflectProjectile": true
   }
 }

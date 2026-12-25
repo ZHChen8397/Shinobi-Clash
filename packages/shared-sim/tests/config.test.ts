@@ -26,7 +26,7 @@ describe('[S0.1] shared-sim — 資料驅動設定與驗證', () => {
     expect(config.skills.coinShuriken.knockbackTiles).toBe(0);
   });
 
-  it('比對苦無與太刀數值：應維持快攻短距 vs 均衡長距且理論 DPS 接近公平', () => {
+  it('比對苦無與太刀數值：應維持貼身 1 格快攻 vs 廣域 3 格橫掃且單體 DPS 與單發傷互補平衡', () => {
     const { balance, weapons } = loadDefaultGameConfig();
     const tickSec = 1 / balance.tickRate;
 
@@ -36,9 +36,14 @@ describe('[S0.1] shared-sim — 資料驅動設定與驗證', () => {
     const kunaiDps = weapons.kunai.damage / kunaiCycleSec;
     const katanaDps = weapons.katana.damage / katanaCycleSec;
 
-    expect(weapons.katana.rangeTiles).toBeGreaterThan(weapons.kunai.rangeTiles);
+    expect(weapons.kunai.hitCells).toHaveLength(1);
+    expect(weapons.katana.hitCells).toHaveLength(3);
+    expect(weapons.katana.widthTiles).toBeGreaterThan(weapons.kunai.widthTiles);
+    expect(weapons.katana.damage).toBeGreaterThan(weapons.kunai.damage);
     expect(weapons.kunai.startupTicks).toBeLessThan(weapons.katana.startupTicks);
-    expect(Math.abs(kunaiDps - katanaDps)).toBeLessThan(3);
+    // 1-tile Kunai maintains equal or slightly higher single-target DPS than 3-tile wide Katana within a fair margin
+    expect(kunaiDps).toBeGreaterThanOrEqual(katanaDps - 3);
+    expect(kunaiDps - katanaDps).toBeLessThanOrEqual(12);
   });
 
   it('驗證 arena_01 地圖設定：應完全對稱、外框封閉且點位皆位於空地', () => {
@@ -87,6 +92,18 @@ describe('[S0.1] shared-sim — 資料驅動設定與驗證', () => {
     const badWeapons = structuredClone(config.weapons);
     badWeapons.kunai.startupTicks = 2.5;
     expect(validateWeaponsConfig(badWeapons).length).toBeGreaterThan(0);
+
+    const badWeaponCancel = structuredClone(config.weapons);
+    badWeaponCancel.kunai.stepCancelWindowTicks = badWeaponCancel.kunai.recoveryTicks + 1;
+    expect(validateWeaponsConfig(badWeaponCancel).length).toBeGreaterThan(0);
+
+    const badWeaponCells = structuredClone(config.weapons);
+    badWeaponCells.kunai.hitCells = [];
+    expect(validateWeaponsConfig(badWeaponCells).length).toBeGreaterThan(0);
+
+    const badWeaponCombat = structuredClone(config.balance);
+    badWeaponCombat.weaponCombat.backstabMultiplier = 0.5;
+    expect(validateBalanceConfig(badWeaponCombat).length).toBeGreaterThan(0);
 
     const badSkills = structuredClone(config.skills);
     badSkills.coinShuriken.knockbackTiles = 1;

@@ -1,8 +1,9 @@
-import type { Direction4, TeamId, TileCoord } from './config.js';
+import type { Direction4, TeamId, TileCoord, WeaponId } from './config.js';
 
 export type ChargePhase = 'none' | 'startup' | 'charging';
 export type MoveKind = 'none' | 'dash' | 'bounce';
 export type RespawnReason = 'none' | 'scatter' | 'kill';
+export type WeaponAttackPhase = 'none' | 'startup' | 'active' | 'recovery';
 
 export interface FighterInput {
   /** Committed 4-way grid target tile emitted on drag release; ignored while already moving. */
@@ -11,6 +12,10 @@ export interface FighterInput {
   holdInDeadzone: boolean;
   /** 4-quadrant facing derived from cursor position relative to the character (applied while stationary). */
   facingOverride: Direction4 | null;
+  /** One-shot zero-latency weapon attack trigger (right-click or optional keyboard binding). */
+  attackCommand?: boolean;
+  /** Optional one-shot weapon switch request (kunai / katana), applied while idle. */
+  weaponSwitch?: WeaponId | null;
 }
 
 export interface FighterState {
@@ -30,6 +35,15 @@ export interface FighterState {
   coins: number;
   lowSpWarning: boolean;
   infiniteSpTicks: number;
+  weaponId: WeaponId;
+  attackWeaponId: WeaponId | null;
+  attackPhase: WeaponAttackPhase;
+  attackDir: Direction4 | null;
+  attackTick: number;
+  attackTotalTicks: number;
+  attackSpPaid: number;
+  attackRefunded: boolean;
+  attackStepCancelOpen: boolean;
   isMoving: boolean;
   moveKind: MoveKind;
   moveStartTick: number;
@@ -127,11 +141,35 @@ export interface FighterRespawnEvent {
   tile: TileCoord;
 }
 
+export interface WeaponAttackStartEvent {
+  type: 'weapon_attack_start';
+  tick: number;
+  fighterId: string;
+  weaponId: WeaponId;
+  dir: Direction4;
+  spCost: number;
+  startupTicks: number;
+  activeTicks: number;
+  recoveryTicks: number;
+}
+
+export interface WeaponAttackDeniedEvent {
+  type: 'weapon_attack_denied';
+  tick: number;
+  fighterId: string;
+  weaponId: WeaponId;
+  reason: 'insufficient_sp';
+  requiredSp: number;
+  currentSp: number;
+}
+
 export type WorldEvent =
   | DashHitEvent
   | DashClashEvent
   | FighterKillEvent
-  | FighterRespawnEvent;
+  | FighterRespawnEvent
+  | WeaponAttackStartEvent
+  | WeaponAttackDeniedEvent;
 
 export interface SpawnFighterParams {
   id: string;
@@ -140,6 +178,7 @@ export interface SpawnFighterParams {
   x?: number;
   y?: number;
   facing?: Direction4;
+  weaponId?: WeaponId;
   hp?: number;
   sp?: number;
   soul?: number;
@@ -166,4 +205,6 @@ export const IDLE_FIGHTER_INPUT: Readonly<FighterInput> = Object.freeze({
   moveCommand: null,
   holdInDeadzone: false,
   facingOverride: null,
+  attackCommand: false,
+  weaponSwitch: null,
 });

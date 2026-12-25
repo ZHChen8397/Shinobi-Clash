@@ -29,6 +29,10 @@
     "respawnMinEnemyDistTiles": 3,
     "respawnInvulnerableTicks": 15
   },
+  "weaponCombat": {
+    "interceptStaggerTicks": 6,
+    "backstabMultiplier": 1.25
+  },
   "stepCancel": {
     "windowTicks": 6,
     "slideDurationTicks": 6,

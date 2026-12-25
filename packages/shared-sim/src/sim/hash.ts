@@ -80,6 +80,15 @@ export function computeWorldStateHash(snapshot: WorldSnapshot): string {
     hasher.writeInt32(f.coins);
     hasher.writeBool(f.lowSpWarning);
     hasher.writeInt32(f.infiniteSpTicks);
+    hasher.writeString(f.weaponId);
+    hasher.writeString(f.attackWeaponId ?? '');
+    hasher.writeString(f.attackPhase);
+    hasher.writeString(f.attackDir ?? '');
+    hasher.writeInt32(f.attackTick);
+    hasher.writeInt32(f.attackTotalTicks);
+    hasher.writeFloat64(f.attackSpPaid);
+    hasher.writeBool(f.attackRefunded);
+    hasher.writeBool(f.attackStepCancelOpen);
     hasher.writeBool(f.isMoving);
     hasher.writeString(f.moveKind);
     hasher.writeInt32(f.moveStartTick);

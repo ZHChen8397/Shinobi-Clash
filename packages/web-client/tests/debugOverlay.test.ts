@@ -161,7 +161,7 @@ describe('[S0.2-U4] web-client — F3 Debug 判定框與即時遙測', () => {
     expect(dragSnap.input.dragArmed).toBe(true);
 
     const lines = formatDebugTelemetryLines(dragSnap);
-    expect(lines).toHaveLength(5);
+    expect(lines).toHaveLength(6);
     expect(lines[0]).toContain('[F3 DEBUG]');
     expect(lines[0]).toContain('Alpha: 0.50');
     expect(lines[1]).toContain('player_1(red)');
@@ -173,6 +173,7 @@ describe('[S0.2-U4] web-client — F3 Debug 判定框與即時遙測', () => {
     expect(lines[2]).toContain('E:#');
     expect(lines[3]).toContain('Drag: ARMED');
     expect(lines[4]).toContain('CoverBlock: YES @(5,7)');
+    expect(lines[5]).toContain('[WEAPON] 苦無(kunai)');
   });
 
   it('衝刺中邏輯座標與插值座標遙測：應正確計算插值位置與鎖定衝刺進度', () => {
@@ -309,5 +310,68 @@ describe('[S0.2-U4] web-client — F3 Debug 判定框與即時遙測', () => {
     expect(snap.otherFighters[0]?.id).toBe('player_1');
     expect(formatCompactHudLine(snap, false)).toContain('[魂飛魄散:');
     expect(formatDebugTelemetryLines(snap)[4]).toContain('RESPAWNING');
+  });
+
+  it('雙武器 FSM 與揮刀走取消視窗遙測：應於 HUD 與 F3 面板準確回報武器階段、九宮格數與 StepCancel 狀態', () => {
+    const config = loadDefaultGameConfig();
+    const katana = config.weapons.katana;
+    const katanaTotal = katana.startupTicks + katana.activeTicks + katana.recoveryTicks;
+    const world = new SimulationWorld(config);
+    world.spawnFighter({ id: 'player_1', team: 'red', tile: { x: 6, y: 7 }, facing: 'E', weaponId: 'katana' });
+
+    world.step({
+      player_1: { moveCommand: null, holdInDeadzone: false, facingOverride: 'N', attackCommand: true },
+    });
+    const startupSnap = buildDebugOverlaySnapshot({
+      config,
+      fighter: world.getFighter('player_1'),
+      alpha: 0,
+      simHz: 30,
+      renderFps: 60,
+      tick: world.getTick(),
+      ticksExecuted: 1,
+      droppedMs: 0,
+      stateHash: world.getStateHash(),
+      pointer: null,
+      dragArmed: false,
+      dragStartRadiusTiles: config.balance.fighter.dragStartRadiusTiles,
+      dragDeadzoneTiles: config.balance.fighter.dragDeadzoneTiles,
+      dragPreview: null,
+    });
+    expect(startupSnap.actor?.attackPhase).toBe('startup');
+    expect(startupSnap.actor?.attackStepCancelOpen).toBe(false);
+    expect(startupSnap.actor?.attackActiveTiles).toHaveLength(2); // (5,6) is '#' cover, (6,6) & (7,6) are open
+    expect(startupSnap.actor?.attackBlockedTiles).toHaveLength(1);
+    expect(formatCompactHudLine(startupSnap, false)).toContain(`[太刀:STARTUP 1/${katana.startupTicks}T]`);
+    expect(formatDebugTelemetryLines(startupSnap)[5]).toContain(
+      `Phase: STARTUP (1/${katana.startupTicks}T, Total 1/${katanaTotal}T)`,
+    );
+    expect(formatDebugTelemetryLines(startupSnap)[5]).toContain('Cells: 2/3');
+
+    // Advance through remaining startup + active ticks to land on recovery tick 1 (StepCancel OPEN)
+    const ticksToRecoveryStart = katana.startupTicks + katana.activeTicks;
+    for (let i = 0; i < ticksToRecoveryStart; i += 1) {
+      world.step({ player_1: { moveCommand: null, holdInDeadzone: false, facingOverride: null } });
+    }
+    const recoverySnap = buildDebugOverlaySnapshot({
+      config,
+      fighter: world.getFighter('player_1'),
+      alpha: 0,
+      simHz: 30,
+      renderFps: 60,
+      tick: world.getTick(),
+      ticksExecuted: 1,
+      droppedMs: 0,
+      stateHash: world.getStateHash(),
+      pointer: null,
+      dragArmed: false,
+      dragStartRadiusTiles: config.balance.fighter.dragStartRadiusTiles,
+      dragDeadzoneTiles: config.balance.fighter.dragDeadzoneTiles,
+      dragPreview: null,
+    });
+    expect(recoverySnap.actor?.attackPhase).toBe('recovery');
+    expect(recoverySnap.actor?.attackStepCancelOpen).toBe(true);
+    expect(formatCompactHudLine(recoverySnap, false)).toContain('|SC]');
+    expect(formatDebugTelemetryLines(recoverySnap)[5]).toContain('StepCancel: OPEN');
   });
 });

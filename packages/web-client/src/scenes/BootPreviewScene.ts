@@ -4,11 +4,14 @@ import {
   IDLE_FIGHTER_INPUT,
   InputMapper,
   MOUSE_BUTTON_LEFT,
+  MOUSE_BUTTON_RIGHT,
   RateMonitor,
   SimulationWorld,
   computeMoveSpBudget,
   directionToStep,
   oppositeDirection,
+  resolveWeaponAttackFrame,
+  resolveWeaponHitTiles,
   traceCardinalGridPath,
   type Direction4,
   type FighterInput,
@@ -16,6 +19,7 @@ import {
   type GameConfigBundle,
   type MovePreviewBudget,
   type TileCoord,
+  type WeaponId,
   type WorldEvent,
 } from '@shinobi-clash/shared-sim';
 import {
@@ -159,6 +163,7 @@ export class BootPreviewScene extends Phaser.Scene {
   private onWindowPointerUp?: (event: PointerEvent) => void;
   private onWindowKeyDown?: (event: KeyboardEvent) => void;
   private onWindowBlur?: () => void;
+  private unbindWeaponToggle?: () => void;
 
   constructor(gameConfig: GameConfigBundle) {
     super({ key: 'BootPreviewScene' });
@@ -287,9 +292,26 @@ export class BootPreviewScene extends Phaser.Scene {
 
   private refreshControlsHint(): void {
     const modeName = sparringModeLabel(this.sparringMode);
-    const dmg = this.gameConfig.balance.dashCollision.damage;
     this.controlsHintText.setText(
-      `左鍵衝撞(-${dmg}HP/+${dmg}魂) | [C] 藍忍:${modeName} | [B] 藍主動衝刺 | [V] 中路對位 | [H] 破氣 | [T] 無限技 | [F3] Debug | [R] 重置`,
+      `左鍵拖曳/死區集氣 | 右鍵/Space 揮砍 | [Tab] 切換苦無/太刀 | [C] 藍忍:${modeName} | [B] 藍衝 | [V] 對位 | [H] 破氣 | [T] 無限技 | [F3] Debug | [R] 重置`,
+    );
+  }
+
+  private toggleLocalWeapon(): void {
+    const player = this.world.getFighter(LOCAL_PLAYER_ID);
+    if (!player || player.respawnTicks > 0 || player.staggerTicks > 0 || player.isMoving || player.attackPhase !== 'none') {
+      return;
+    }
+    const nextWeaponId: WeaponId = player.weaponId === 'kunai' ? 'katana' : 'kunai';
+    const nextCfg = this.gameConfig.weapons[nextWeaponId];
+    this.inputMapper.requestWeaponSwitch(nextWeaponId);
+    this.spawnFloatingBanner(
+      player.x,
+      player.y,
+      `切換武器：${nextCfg.name}（${nextCfg.hitCells.length} 格 / ${nextCfg.startupTicks}-${nextCfg.activeTicks}-${nextCfg.recoveryTicks}T / ${nextCfg.spCost} SP）`,
+      nextWeaponId === 'katana' ? '#ddd6fe' : '#bae6fd',
+      nextWeaponId === 'katana' ? '#312e81f2' : '#0c4a6ef2',
+      780,
     );
   }
 
@@ -626,6 +648,19 @@ export class BootPreviewScene extends Phaser.Scene {
           '#0369a1e8',
           720,
         );
+      } else if (ev.type === 'weapon_attack_denied') {
+        const fighter = this.world.getFighter(ev.fighterId);
+        if (fighter) {
+          const weaponName = this.gameConfig.weapons[ev.weaponId].name;
+          this.spawnFloatingBanner(
+            fighter.x,
+            fighter.y,
+            `技不足！${weaponName}需 ${ev.requiredSp} SP`,
+            '#fecaca',
+            '#7f1d1df2',
+            700,
+          );
+        }
       }
     }
   }
@@ -638,8 +673,12 @@ export class BootPreviewScene extends Phaser.Scene {
       if (!player) return;
       const dummy = this.world.getFighter(DUMMY_BLUE_ID);
 
-      const playerLocked =
+      const isHardLocked =
         player.isMoving || player.staggerTicks > 0 || player.respawnTicks > 0;
+      const isMidAttackNotEnding =
+        player.attackPhase !== 'none' && player.attackTick < player.attackTotalTicks;
+      const playerActionLocked = isHardLocked || isMidAttackNotEnding;
+
       if ((player.staggerTicks > 0 || player.respawnTicks > 0) && this.inputMapper.isDragArmed()) {
         this.inputMapper.resetInput();
       }
@@ -647,7 +686,8 @@ export class BootPreviewScene extends Phaser.Scene {
         player.x,
         player.y,
         player.facing,
-        playerLocked,
+        playerActionLocked,
+        { retainPendingMove: isMidAttackNotEnding },
       );
       const dummyInput = this.computeDummyInput(player, playerInput, dummy);
 
@@ -705,11 +745,25 @@ export class BootPreviewScene extends Phaser.Scene {
       this.inputMapper.setPointerWorldPosition(pointer.x / tile, pointer.y / tile);
       const player = this.world.getFighter(LOCAL_PLAYER_ID);
       if (!player) return;
+      const canAttack =
+        !player.isMoving &&
+        player.attackPhase === 'none' &&
+        player.staggerTicks === 0 &&
+        player.respawnTicks === 0;
+      if (pointer.button === MOUSE_BUTTON_RIGHT) {
+        this.inputMapper.triggerAttack(canAttack);
+        return;
+      }
+      // Spec C: allow pre-arming left-drag during weapon attack so dashes launch seamlessly on recovery end
+      const canStartDrag =
+        !player.isMoving &&
+        player.staggerTicks === 0 &&
+        player.respawnTicks === 0;
       this.inputMapper.handlePointerDown(
         pointer.button,
         player.x,
         player.y,
-        !player.isMoving && player.staggerTicks === 0 && player.respawnTicks === 0,
+        canStartDrag,
       );
     });
 
@@ -755,6 +809,23 @@ export class BootPreviewScene extends Phaser.Scene {
       const debugResult = this.debugController.handleKeyEvent(event);
       if (debugResult.handled) {
         event.preventDefault();
+        return;
+      }
+      if (!event.repeat && event.code === 'Space') {
+        event.preventDefault();
+        const player = this.world.getFighter(LOCAL_PLAYER_ID);
+        if (!player) return;
+        const canAct =
+          !player.isMoving &&
+          player.attackPhase === 'none' &&
+          player.staggerTicks === 0 &&
+          player.respawnTicks === 0;
+        this.inputMapper.triggerAttack(canAct);
+        return;
+      }
+      if (!event.repeat && event.code === 'Tab') {
+        event.preventDefault();
+        this.toggleLocalWeapon();
         return;
       }
       if (!event.repeat && event.code === 'KeyR') {
@@ -886,9 +957,13 @@ export class BootPreviewScene extends Phaser.Scene {
     window.addEventListener('pointerup', this.onWindowPointerUp);
     window.addEventListener('keydown', this.onWindowKeyDown);
     window.addEventListener('blur', this.onWindowBlur);
+    this.unbindWeaponToggle = this.resourceHud.bindWeaponToggle(() => {
+      this.toggleLocalWeapon();
+    });
 
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
       this.resourceHud.setDragging(false);
+      this.unbindWeaponToggle?.();
       for (const banner of this.floatingBanners) {
         banner.textObj.destroy();
       }
@@ -970,6 +1045,138 @@ export class BootPreviewScene extends Phaser.Scene {
           fontStyle: 'bold',
         })
         .setOrigin(0.5);
+    }
+  }
+
+  private renderWeaponFsmPreview(fighter: FighterState, interpX: number, interpY: number): void {
+    if (fighter.attackPhase === 'none' || fighter.attackWeaponId === null || fighter.attackDir === null) {
+      return;
+    }
+
+    const tile = this.gameConfig.map.tileSizePx;
+    const weapon = this.gameConfig.weapons[fighter.attackWeaponId];
+    const frame = resolveWeaponAttackFrame(weapon, fighter.attackTick);
+    const originTile: TileCoord = {
+      x: Math.floor(fighter.x),
+      y: Math.floor(fighter.y),
+    };
+    const hitTiles = resolveWeaponHitTiles(originTile, fighter.attackDir, weapon, this.gameConfig.map);
+    const dir = directionToUnitVector(fighter.attackDir);
+    const baseAngle = Math.atan2(dir.y, dir.x);
+    const radiusPx = fighter.radius * tile;
+    const isKatana = weapon.id === 'katana';
+
+    if (frame.phase === 'startup') {
+      // Preview upcoming 9-grid cells faintly during startup so reach & shape are WYSIWYG
+      const ratio = frame.phaseTick / Math.max(1, frame.phaseTotalTicks);
+      for (const cell of hitTiles.activeTiles) {
+        const cx = cell.x * tile;
+        const cy = cell.y * tile;
+        this.previewGraphics.fillStyle(isKatana ? 0xa78bfa : 0x38bdf8, 0.08 + 0.08 * ratio);
+        this.previewGraphics.fillRect(cx + 3, cy + 3, tile - 6, tile - 6);
+        this.previewGraphics.lineStyle(1.5, isKatana ? 0xc4b5fd : 0x7dd3fc, 0.45 + 0.35 * ratio);
+        this.previewGraphics.strokeRect(cx + 3, cy + 3, tile - 6, tile - 6);
+      }
+      for (const cell of hitTiles.blockedTiles) {
+        const cx = cell.x * tile;
+        const cy = cell.y * tile;
+        this.previewGraphics.lineStyle(1.5, 0xf87171, 0.5);
+        this.previewGraphics.strokeRect(cx + 4, cy + 4, tile - 8, tile - 8);
+      }
+
+      // Blue-white startup glint (Kunai quick cross glint on front edge; Katana wind-up pull arc)
+      const glintDist = isKatana ? radiusPx + 4 : tile * 0.5;
+      const glintX = interpX + dir.x * glintDist;
+      const glintY = interpY + dir.y * glintDist;
+      const sparkLen = (isKatana ? 13 : 10) * (0.65 + 0.35 * ratio);
+
+      this.fxGraphics.lineStyle(2.5, 0x38bdf8, 0.9);
+      this.fxGraphics.strokeCircle(glintX, glintY, 4 + ratio * 5);
+      this.fxGraphics.lineStyle(2.5, 0xe0f2fe, 1);
+      this.fxGraphics.lineBetween(glintX - sparkLen, glintY, glintX + sparkLen, glintY);
+      this.fxGraphics.lineBetween(glintX, glintY - sparkLen, glintX, glintY + sparkLen);
+
+      if (isKatana) {
+        // Katana draw-back wind-up telegraph arc
+        this.fxGraphics.lineStyle(3, 0x93c5fd, 0.85);
+        this.fxGraphics.beginPath();
+        this.fxGraphics.arc(
+          interpX,
+          interpY,
+          radiusPx + 9,
+          baseAngle - 1.15,
+          baseAngle - 1.15 + 0.9 * ratio,
+          false,
+        );
+        this.fxGraphics.strokePath();
+      }
+
+      this.actorGraphics.lineStyle(3, 0x7dd3fc, 0.9);
+      this.actorGraphics.beginPath();
+      this.actorGraphics.arc(
+        interpX,
+        interpY,
+        radiusPx + 6,
+        -Math.PI / 2,
+        -Math.PI / 2 + Math.PI * 2 * ratio,
+        false,
+      );
+      this.actorGraphics.strokePath();
+    } else if (frame.phase === 'active') {
+      // WYSIWYG 9-grid active tiles highlight (Kunai 1-tile vs Katana 3-tile cleave)
+      const progress = frame.phaseTick / Math.max(1, frame.phaseTotalTicks);
+      const fade = 1 - (progress - 1 / Math.max(1, frame.phaseTotalTicks)) * 0.25;
+      const outerColor = isKatana ? 0xfbbf24 : 0x38bdf8;
+      const coreColor = 0xfef9c3;
+
+      for (const cell of hitTiles.activeTiles) {
+        const cx = cell.x * tile;
+        const cy = cell.y * tile;
+        this.previewGraphics.fillStyle(outerColor, 0.28 * fade);
+        this.previewGraphics.fillRect(cx + 2, cy + 2, tile - 4, tile - 4);
+        this.previewGraphics.lineStyle(2.5, coreColor, 0.95 * fade);
+        this.previewGraphics.strokeRect(cx + 2, cy + 2, tile - 4, tile - 4);
+      }
+
+      // Blocked '#' cover cells: dark-red mark + crisp wall-clank spark preview
+      for (const cell of hitTiles.blockedTiles) {
+        const cx = cell.x * tile;
+        const cy = cell.y * tile;
+        this.previewGraphics.fillStyle(0xef4444, 0.24 * fade);
+        this.previewGraphics.fillRect(cx + 2, cy + 2, tile - 4, tile - 4);
+        this.previewGraphics.lineStyle(2, 0xf87171, 0.9 * fade);
+        this.previewGraphics.strokeRect(cx + 2, cy + 2, tile - 4, tile - 4);
+
+        // Spark at wall edge facing the attacker
+        const sparkX = (cell.x + 0.5 - dir.x * 0.45) * tile;
+        const sparkY = (cell.y + 0.5 - dir.y * 0.45) * tile;
+        const sLen = 8 * fade;
+        this.fxGraphics.lineStyle(2, 0xfde047, 0.95 * fade);
+        this.fxGraphics.lineBetween(sparkX - sLen, sparkY - sLen, sparkX + sLen, sparkY + sLen);
+        this.fxGraphics.lineBetween(sparkX + sLen, sparkY - sLen, sparkX - sLen, sparkY + sLen);
+      }
+
+      // Blade arc fitted tightly to the active 9-grid footprint (only rendered if >= 1 open cell)
+      if (hitTiles.activeTiles.length > 0) {
+        const arcRadius = isKatana ? tile * 1.32 : tile * 1.05;
+        const spread = isKatana ? 0.92 : 0.42;
+
+        this.fxGraphics.lineStyle(isKatana ? 9 : 6, outerColor, 0.72 * fade);
+        this.fxGraphics.beginPath();
+        this.fxGraphics.arc(interpX, interpY, arcRadius, baseAngle - spread, baseAngle + spread, false);
+        this.fxGraphics.strokePath();
+
+        this.fxGraphics.lineStyle(isKatana ? 3.5 : 2.5, coreColor, 1 * fade);
+        this.fxGraphics.beginPath();
+        this.fxGraphics.arc(interpX, interpY, arcRadius + 2, baseAngle - spread * 0.92, baseAngle + spread * 0.92, false);
+        this.fxGraphics.strokePath();
+      }
+    } else if (frame.phase === 'recovery') {
+      // Strictly NO solid slash arc during recovery (visuals stay 100% synced to active ticks!)
+      const ratio = 1 - frame.phaseTick / Math.max(1, frame.phaseTotalTicks);
+      const ringColor = fighter.attackStepCancelOpen ? 0x34d399 : 0x94a3b8;
+      this.actorGraphics.lineStyle(2.5, ringColor, 0.55 + 0.35 * ratio);
+      this.actorGraphics.strokeCircle(interpX, interpY, radiusPx + 5);
     }
   }
 
@@ -1202,13 +1409,20 @@ export class BootPreviewScene extends Phaser.Scene {
     }
 
     const dragPreview =
-      player && !player.isMoving && player.staggerTicks === 0 && player.respawnTicks === 0
+      player &&
+      !player.isMoving &&
+      player.staggerTicks === 0 &&
+      player.respawnTicks === 0
         ? this.inputMapper.getDragPreview(
             player.x,
             player.y,
             player.facing,
             this.getMovePreviewBudget(player),
           )
+        : null;
+    const queuedMove =
+      player && player.attackPhase !== 'none'
+        ? this.inputMapper.getQueuedMoveCommand()
         : null;
 
     if (player && player.respawnTicks === 0) {
@@ -1259,12 +1473,23 @@ export class BootPreviewScene extends Phaser.Scene {
           : dragPreview.spTruncated
             ? ' · 技上限'
             : '';
+        const preDragTag = player.attackPhase !== 'none' ? ' · 收刀即衝' : '';
         this.targetDistanceLabel
-          .setText(`${directionArrowSymbol(dragPreview.direction)} ${steps} 格 (${costLabel}${suffix})`)
+          .setText(`${directionArrowSymbol(dragPreview.direction)} ${steps} 格 (${costLabel}${suffix}${preDragTag})`)
           .setColor(dragPreview.spTruncated ? '#fef08a' : '#e0f2fe')
           .setBackgroundColor(dragPreview.spTruncated ? '#78350fe6' : '#0c4a6ee6')
           .setPosition(targetCenterX, dragPreview.targetTile.y * tile - 4)
           .setVisible(true);
+      } else if (queuedMove !== null) {
+        // Queued dash released during attack recovery -> fires automatically on recovery completion tick
+        const qx = (queuedMove.x + 0.5) * tile;
+        const qy = (queuedMove.y + 0.5) * tile;
+        this.previewGraphics.fillStyle(0x34d399, 0.28);
+        this.previewGraphics.fillRect(queuedMove.x * tile + 2, queuedMove.y * tile + 2, tile - 4, tile - 4);
+        this.previewGraphics.lineStyle(2.5, 0x6ee7b7, 0.95);
+        this.previewGraphics.strokeRect(queuedMove.x * tile + 2, queuedMove.y * tile + 2, tile - 4, tile - 4);
+        this.previewGraphics.lineStyle(2, 0x6ee7b7, 0.8);
+        this.previewGraphics.lineBetween(interpX, interpY, qx, qy);
       }
 
       // 2a. Out-of-SP warning when dragging outside deadzone with 0 reachable tiles
@@ -1469,7 +1694,11 @@ export class BootPreviewScene extends Phaser.Scene {
 
       // 6. 4-way facing chevron
       const displayFacing =
-        !player.isMoving && dragPreview ? dragPreview.direction : player.facing;
+        player.attackPhase !== 'none' && player.attackDir !== null
+          ? player.attackDir
+          : !player.isMoving && dragPreview
+            ? dragPreview.direction
+            : player.facing;
       const dir = directionToUnitVector(displayFacing);
       const perpX = -dir.y;
       const perpY = dir.x;
@@ -1511,6 +1740,11 @@ export class BootPreviewScene extends Phaser.Scene {
     }
 
     this.renderEffects();
+    if (player && player.respawnTicks === 0 && player.attackPhase !== 'none') {
+      const interpX = (player.prevX + (player.x - player.prevX) * alpha) * tile;
+      const interpY = (player.prevY + (player.y - player.prevY) * alpha) * tile;
+      this.renderWeaponFsmPreview(player, interpX, interpY);
+    }
 
     const snapshot = buildDebugOverlaySnapshot({
       config: this.gameConfig,

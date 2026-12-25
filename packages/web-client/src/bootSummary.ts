@@ -18,7 +18,7 @@ export function buildBootSummary(config: GameConfigBundle): BootSummaryItem[] {
     },
     {
       label: '已載入武器（M1）',
-      value: `${weapons.kunai.name}（${weapons.kunai.rangeTiles} 格 / ${weapons.kunai.damage} 傷）、${weapons.katana.name}（${weapons.katana.rangeTiles} 格 / ${weapons.katana.damage} 傷）`,
+      value: `${weapons.kunai.name}（身前 ${weapons.kunai.hitCells.length} 格 / ${weapons.kunai.damage} 傷 / ${weapons.kunai.spCost} SP）、${weapons.katana.name}（橫掃 ${weapons.katana.hitCells.length} 格 / ${weapons.katana.damage} 傷 / ${weapons.katana.spCost} SP）`,
     },
     {
       label: '已載入忍術與規則',

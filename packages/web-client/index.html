@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>《忍影亂鬥》Shinobi Clash — S1.1-U3 衝撞、魂飛魄散與互撞彈回</title>
+  <title>《忍影亂鬥》Shinobi Clash — S1.2-U1 雙武器 FSM 與右鍵零延遲揮砍</title>
   <style>
     * { box-sizing: border-box; }
     html, body {
@@ -388,6 +388,30 @@
       border-color: #facc15;
     }
 
+    .hud-status.attack-startup {
+      background: #0c4a6e;
+      color: #bae6fd;
+      border-color: #38bdf8;
+    }
+
+    .hud-status.attack-active {
+      background: #713f12;
+      color: #fef08a;
+      border-color: #facc15;
+    }
+
+    .hud-status.attack-recovery {
+      background: #1e293b;
+      color: #cbd5e1;
+      border-color: #64748b;
+    }
+
+    .hud-status.attack-cancel {
+      background: #064e3b;
+      color: #a7f3d0;
+      border-color: #34d399;
+    }
+
     .hotbar {
       display: flex;
       align-items: center;
@@ -406,6 +430,75 @@
       border: 1px dashed #334155;
       color: #64748b;
       gap: 2px;
+      padding: 0;
+      font-family: inherit;
+    }
+
+    .hotbar-slot.weapon-slot {
+      width: 78px;
+      background: #172554;
+      border: 1.5px solid #38bdf8;
+      color: #e0f2fe;
+      cursor: pointer;
+      transition: background-color 0.12s ease, border-color 0.12s ease, box-shadow 0.12s ease;
+    }
+
+    .hotbar-slot.weapon-slot:hover {
+      background: #1e3a8a;
+      border-color: #7dd3fc;
+    }
+
+    .hotbar-slot.weapon-slot.katana {
+      background: #312e81;
+      border-color: #a78bfa;
+      color: #ede9fe;
+    }
+
+    .hotbar-slot.weapon-slot.katana:hover {
+      background: #3730a3;
+      border-color: #c4b5fd;
+    }
+
+    .hotbar-slot.weapon-slot.startup {
+      border-color: #7dd3fc;
+      box-shadow: 0 0 10px rgba(125, 211, 252, 0.55);
+    }
+
+    .hotbar-slot.weapon-slot.active {
+      background: #713f12;
+      border-color: #fde047;
+      color: #fef9c3;
+      box-shadow: 0 0 14px rgba(250, 204, 21, 0.7);
+    }
+
+    .hotbar-slot.weapon-slot.recovery {
+      background: #1e293b;
+      border-color: #94a3b8;
+      color: #cbd5e1;
+    }
+
+    .hotbar-slot.weapon-slot.recovery.cancel-open {
+      border-color: #34d399;
+      box-shadow: 0 0 10px rgba(52, 211, 153, 0.5);
+    }
+
+    .hotbar-slot.weapon-slot.no-sp {
+      background: #450a0a;
+      border-color: #ef4444;
+      color: #fca5a5;
+    }
+
+    .hotbar-slot.weapon-slot .slot-key {
+      color: #bae6fd;
+    }
+
+    .hotbar-slot.weapon-slot.katana .slot-key {
+      color: #ddd6fe;
+    }
+
+    .hotbar-slot.weapon-slot .slot-name {
+      font-weight: 700;
+      font-size: 11px;
     }
 
     .slot-key {
@@ -510,7 +603,7 @@
       </div>
 
       <div class="match-right">
-        <span class="stage-pill">M1 / S1.1-U3 衝撞與互撞</span>
+        <span class="stage-pill">M1 / S1.2-U1 雙武器 FSM</span>
         <button id="summary-toggle" class="info-btn" type="button" aria-expanded="false">
           設定摘要
         </button>
@@ -564,11 +657,16 @@
 
       <div class="dock-right">
         <span id="hud-sp-status" class="hud-status">可衝 12 格 · 8 SP/格</span>
-        <div class="hotbar" title="原型 HUD 預留槽位，將於 S1.2–S1.5 依序啟用">
-          <div class="hotbar-slot">
-            <span class="slot-key">RMB</span>
-            <span class="slot-name">武器 S1.2</span>
-          </div>
+        <div class="hotbar" title="右鍵 / Space 零延遲揮砍，點擊武器槽或按 [Tab] 切換苦無 ⇄ 太刀；其餘槽位於 S1.3–S1.5 啟用">
+          <button
+            id="hud-weapon-slot"
+            class="hotbar-slot weapon-slot"
+            type="button"
+            title="右鍵 / Space 零延遲揮砍；點擊或按 [Tab] 切換苦無 ⇄ 太刀"
+          >
+            <span class="slot-key">RMB · Tab</span>
+            <span id="hud-weapon-name" class="slot-name">苦無 3SP</span>
+          </button>
           <div class="hotbar-slot">
             <span class="slot-key">Q</span>
             <span class="slot-name">鋼鐵 S1.3</span>

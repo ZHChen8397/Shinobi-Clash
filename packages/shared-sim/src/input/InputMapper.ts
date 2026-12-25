@@ -1,4 +1,4 @@
-import type { Direction4, TileCoord } from '../types/config.js';
+import type { Direction4, TileCoord, WeaponId } from '../types/config.js';
 import type { FighterInput } from '../types/sim.js';
 import {
   directionToStep,
@@ -229,6 +229,15 @@ export function resolveCardinalGridTarget(
  * - Releasing inside `dragDeadzoneTiles` cancels the move; holding inside deadzone flags `holdInDeadzone`.
  * - Pointer hover updates 4-quadrant facing when stationary.
  */
+export interface SampleInputOptions {
+  /**
+   * When true while `isActionLocked` is active (e.g., mid-weapon-attack before the final
+   * recovery tick), preserves any queued `moveCommand` from a pre-armed drag release so
+   * the dash launches with zero dead ticks as soon as recovery finishes.
+   */
+  retainPendingMove?: boolean;
+}
+
 export class InputMapper {
   private readonly dragStartRadiusTiles: number;
   private readonly dragDeadzoneTiles: number;
@@ -240,6 +249,8 @@ export class InputMapper {
   private dragArmed = false;
   private pointerWorld: PointerPosition | null = null;
   private pendingMoveCommand: TileCoord | null = null;
+  private pendingAttackCommand = false;
+  private pendingWeaponSwitch: WeaponId | null = null;
 
   constructor(options: InputMapperOptions = {}) {
     this.dragDeadzoneTiles = options.dragDeadzoneTiles ?? 0.5;
@@ -263,6 +274,10 @@ export class InputMapper {
 
   isDragArmed(): boolean {
     return this.dragArmed;
+  }
+
+  getQueuedMoveCommand(): TileCoord | null {
+    return this.pendingMoveCommand ? { ...this.pendingMoveCommand } : null;
   }
 
   setPointerWorldPosition(x: number, y: number): void {
@@ -296,6 +311,7 @@ export class InputMapper {
       return false;
     }
     this.dragArmed = true;
+    this.pendingMoveCommand = null;
     return true;
   }
 
@@ -365,25 +381,67 @@ export class InputMapper {
     });
   }
 
+  /**
+   * Zero-latency weapon attack trigger (right-click press or optional keyboard binding).
+   * Works anywhere on canvas without requiring start-radius proximity.
+   * Keeps an active `dragArmed` hold intact so the player can slash while holding left-drag
+   * (pre-aiming a dash outside deadzone or emergency-slashing out of deadzone charge);
+   * only clears any stale queued move command.
+   */
+  triggerAttack(canAttack = true): boolean {
+    if (!canAttack) {
+      return false;
+    }
+    this.pendingMoveCommand = null;
+    this.pendingAttackCommand = true;
+    return true;
+  }
+
+  requestWeaponSwitch(weaponId: WeaponId): void {
+    this.pendingWeaponSwitch = weaponId;
+  }
+
   resetInput(): void {
     this.dragArmed = false;
     this.pendingMoveCommand = null;
+    this.pendingAttackCommand = false;
+    this.pendingWeaponSwitch = null;
   }
 
   sampleInput(
     playerX: number,
     playerY: number,
     currentFacing: Direction4,
-    isMoving = false,
+    isActionLocked = false,
+    options?: SampleInputOptions,
   ): FighterInput {
-    const moveCommand = isMoving ? null : this.pendingMoveCommand;
-    this.pendingMoveCommand = null;
+    const attackCommand = isActionLocked ? false : this.pendingAttackCommand;
+    this.pendingAttackCommand = false;
+
+    const weaponSwitch = isActionLocked ? null : this.pendingWeaponSwitch;
+    this.pendingWeaponSwitch = null;
+
+    let moveCommand: TileCoord | null;
+    if (attackCommand) {
+      moveCommand = null;
+      this.pendingMoveCommand = null;
+    } else if (isActionLocked) {
+      moveCommand = null;
+      if (!options?.retainPendingMove) {
+        this.pendingMoveCommand = null;
+      }
+    } else {
+      moveCommand = this.pendingMoveCommand;
+      this.pendingMoveCommand = null;
+    }
 
     if (this.pointerWorld === null) {
       return {
         moveCommand,
         holdInDeadzone: false,
         facingOverride: null,
+        attackCommand,
+        weaponSwitch,
       };
     }
 
@@ -399,12 +457,18 @@ export class InputMapper {
     );
 
     const holdInDeadzone =
-      !isMoving && moveCommand === null && this.dragArmed && dist <= this.dragDeadzoneTiles;
+      !isActionLocked &&
+      !attackCommand &&
+      moveCommand === null &&
+      this.dragArmed &&
+      dist <= this.dragDeadzoneTiles;
 
     return {
       moveCommand,
       holdInDeadzone,
       facingOverride,
+      attackCommand,
+      weaponSwitch,
     };
   }
 }

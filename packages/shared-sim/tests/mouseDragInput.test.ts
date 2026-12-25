@@ -29,6 +29,8 @@ describe('[S0.2-U2] shared-sim — 純 4 方位格線拖曳放開與 InputMapper
       moveCommand: null,
       holdInDeadzone: false,
       facingOverride: 'N',
+      attackCommand: false,
+      weaponSwitch: null,
     });
 
     // Right click inside start radius is reserved for S1.2 attack and must not arm drag

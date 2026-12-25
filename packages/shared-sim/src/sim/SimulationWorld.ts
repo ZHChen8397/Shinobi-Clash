@@ -1,4 +1,4 @@
-import type { Direction4, GameConfigBundle, TeamId, TileCoord } from '../types/config.js';
+import type { Direction4, GameConfigBundle, TeamId, TileCoord, WeaponId } from '../types/config.js';
 import {
   IDLE_FIGHTER_INPUT,
   type ApplyHitParams,
@@ -26,6 +26,12 @@ import {
   isLowSpWarning,
   normalizeZero,
 } from './resources.js';
+import {
+  canAffordWeaponAttack,
+  computeWeaponAttackSpCost,
+  getWeaponTotalTicks,
+  resolveWeaponAttackFrame,
+} from './weaponAttack.js';
 
 function clamp(value: number, min: number, max: number): number {
   if (value < min) return min;
@@ -64,6 +70,10 @@ function cloneEvent(event: WorldEvent): WorldEvent {
         ...event,
         tile: { ...event.tile },
       };
+    case 'weapon_attack_start':
+      return { ...event };
+    case 'weapon_attack_denied':
+      return { ...event };
   }
 }
 
@@ -156,6 +166,17 @@ export class SimulationWorld {
     fighter.chargeHoldTicks = 0;
   }
 
+  private clearFighterAttack(fighter: FighterState): void {
+    fighter.attackWeaponId = null;
+    fighter.attackPhase = 'none';
+    fighter.attackDir = null;
+    fighter.attackTick = 0;
+    fighter.attackTotalTicks = 0;
+    fighter.attackSpPaid = 0;
+    fighter.attackRefunded = false;
+    fighter.attackStepCancelOpen = false;
+  }
+
   spawnFighter(params: SpawnFighterParams): FighterState {
     if (this.fighters.has(params.id)) {
       throw new Error(`Fighter "${params.id}" already exists in SimulationWorld`);
@@ -189,6 +210,10 @@ export class SimulationWorld {
     }
 
     const { maxHp, maxSp, maxSoul, lowSpWarningRatio } = this.config.balance.fighter;
+    const weaponId: WeaponId = params.weaponId ?? 'kunai';
+    if (!this.config.weapons[weaponId]) {
+      throw new Error(`Unknown weaponId "${weaponId}"`);
+    }
     const hp = clampResource(params.hp ?? maxHp, maxHp);
     const sp = clampResource(params.sp ?? maxSp, maxSp);
     const soul = clampResource(params.soul ?? 0, maxSoul);
@@ -212,6 +237,15 @@ export class SimulationWorld {
       coins: this.config.balance.economy.startingCoins,
       lowSpWarning: isLowSpWarning(sp, maxSp, lowSpWarningRatio),
       infiniteSpTicks,
+      weaponId,
+      attackWeaponId: null,
+      attackPhase: 'none',
+      attackDir: null,
+      attackTick: 0,
+      attackTotalTicks: 0,
+      attackSpPaid: 0,
+      attackRefunded: false,
+      attackStepCancelOpen: false,
       isMoving: false,
       moveKind: 'none',
       moveStartTick: -1,
@@ -262,6 +296,7 @@ export class SimulationWorld {
     fighter.vy = 0;
     this.clearFighterMotion(fighter);
     this.clearFighterCharge(fighter);
+    this.clearFighterAttack(fighter);
     fighter.staggerTicks = 0;
     fighter.invulnerableTicks = 0;
     fighter.respawnTicks = 0;
@@ -299,6 +334,25 @@ export class SimulationWorld {
     const { maxSp, lowSpWarningRatio } = this.config.balance.fighter;
     fighter.sp = maxSp;
     fighter.lowSpWarning = isLowSpWarning(fighter.sp, maxSp, lowSpWarningRatio);
+  }
+
+  setFighterWeapon(id: string, weaponId: WeaponId, force = false): boolean {
+    const fighter = this.fighters.get(id);
+    if (!fighter || !this.config.weapons[weaponId]) return false;
+    if (
+      !force &&
+      (fighter.isMoving ||
+        fighter.attackPhase !== 'none' ||
+        fighter.staggerTicks > 0 ||
+        fighter.respawnTicks > 0)
+    ) {
+      return false;
+    }
+    if (force) {
+      this.clearFighterAttack(fighter);
+    }
+    fighter.weaponId = weaponId;
+    return true;
   }
 
   /**
@@ -375,6 +429,7 @@ export class SimulationWorld {
       chargeBroken = true;
       staggerTicksApplied = breakStaggerTicks;
       this.clearFighterCharge(fighter);
+      this.clearFighterAttack(fighter);
       fighter.staggerTicks = Math.max(fighter.staggerTicks, breakStaggerTicks);
 
       const prevSp = fighter.sp;
@@ -395,6 +450,7 @@ export class SimulationWorld {
       respawnTicksApplied = this.config.balance.match.respawnTicks;
       this.clearFighterMotion(fighter);
       this.clearFighterCharge(fighter);
+      this.clearFighterAttack(fighter);
       fighter.vx = 0;
       fighter.vy = 0;
       fighter.respawnTicks = respawnTicksApplied;
@@ -420,6 +476,7 @@ export class SimulationWorld {
       respawnTicksApplied = this.config.balance.dashCollision.vanishRespawnTicks;
       this.clearFighterMotion(fighter);
       this.clearFighterCharge(fighter);
+      this.clearFighterAttack(fighter);
       fighter.vx = 0;
       fighter.vy = 0;
       fighter.respawnTicks = respawnTicksApplied;
@@ -483,6 +540,7 @@ export class SimulationWorld {
     fighter.facing = tile.x < this.config.map.width / 2 ? 'E' : 'W';
     this.clearFighterMotion(fighter);
     this.clearFighterCharge(fighter);
+    this.clearFighterAttack(fighter);
     fighter.staggerTicks = 0;
     fighter.respawnTicks = 0;
     fighter.respawnReason = 'none';
@@ -598,6 +656,7 @@ export class SimulationWorld {
     fighter.vy = 0;
     fighter.facing = dashDir;
     this.clearFighterCharge(fighter);
+    this.clearFighterAttack(fighter);
 
     fighter.isMoving = true;
     fighter.moveKind = 'bounce';
@@ -690,6 +749,7 @@ export class SimulationWorld {
         fighter.vy = 0;
         this.clearFighterMotion(fighter);
         this.clearFighterCharge(fighter);
+        this.clearFighterAttack(fighter);
         if (fighter.staggerTicks > 0) {
           fighter.staggerTicks -= 1;
         }
@@ -707,15 +767,98 @@ export class SimulationWorld {
 
       const input = inputsByFighter[id] ?? IDLE_FIGHTER_INPUT;
 
-      // Operation lock during 破氣硬直: blocks movement, charging, and facing changes for exact breakStaggerTicks
+      // Operation lock during 破氣硬直: blocks movement, attack, charging, and facing changes for exact breakStaggerTicks
       if (fighter.staggerTicks > 0) {
         fighter.vx = 0;
         fighter.vy = 0;
         this.clearFighterMotion(fighter);
         this.clearFighterCharge(fighter);
+        this.clearFighterAttack(fighter);
         fighter.staggerTicks -= 1;
         motionById.set(fighter.id, { kind: 'none', dir: null, startTick: -1 });
         continue;
+      }
+
+      // Active weapon attack FSM progression (startup -> active -> recovery -> complete)
+      if (fighter.attackPhase !== 'none' && fighter.attackWeaponId !== null) {
+        const activeWeapon = this.config.weapons[fighter.attackWeaponId];
+        fighter.attackTick += 1;
+        const nextFrame = resolveWeaponAttackFrame(activeWeapon, fighter.attackTick);
+        if (nextFrame.phase === 'none') {
+          this.clearFighterAttack(fighter);
+        } else {
+          fighter.attackPhase = nextFrame.phase;
+          fighter.attackStepCancelOpen = nextFrame.stepCancelOpen;
+          fighter.vx = 0;
+          fighter.vy = 0;
+          this.clearFighterMotion(fighter);
+          this.clearFighterCharge(fighter);
+          motionById.set(fighter.id, { kind: 'none', dir: null, startTick: -1 });
+          continue;
+        }
+      }
+
+      // Apply weapon switch only when stationary and not mid-attack
+      if (
+        !fighter.isMoving &&
+        fighter.attackPhase === 'none' &&
+        input.weaponSwitch !== undefined &&
+        input.weaponSwitch !== null &&
+        input.weaponSwitch !== fighter.weaponId &&
+        this.config.weapons[input.weaponSwitch] !== undefined
+      ) {
+        fighter.weaponId = input.weaponSwitch;
+      }
+
+      // Zero-latency weapon attack initiation (right-click / optional keyboard binding)
+      if (!fighter.isMoving && fighter.attackPhase === 'none' && input.attackCommand === true) {
+        if (input.facingOverride !== null) {
+          fighter.facing = input.facingOverride;
+        }
+        const weapon = this.config.weapons[fighter.weaponId];
+        if (canAffordWeaponAttack(fighter.sp, fighter.infiniteSpTicks, weapon)) {
+          const spCost = computeWeaponAttackSpCost(fighter.infiniteSpTicks, weapon);
+          fighter.sp = clampResource(fighter.sp - spCost, maxSp);
+          this.clearFighterMotion(fighter);
+          this.clearFighterCharge(fighter);
+
+          const totalTicks = getWeaponTotalTicks(weapon);
+          const firstFrame = resolveWeaponAttackFrame(weapon, 1);
+          fighter.attackWeaponId = weapon.id;
+          fighter.attackPhase = firstFrame.phase;
+          fighter.attackDir = fighter.facing;
+          fighter.attackTick = 1;
+          fighter.attackTotalTicks = totalTicks;
+          fighter.attackSpPaid = spCost;
+          fighter.attackRefunded = false;
+          fighter.attackStepCancelOpen = firstFrame.stepCancelOpen;
+          fighter.vx = 0;
+          fighter.vy = 0;
+
+          this.tickEvents.push({
+            type: 'weapon_attack_start',
+            tick: currentTick,
+            fighterId: fighter.id,
+            weaponId: weapon.id,
+            dir: fighter.facing,
+            spCost,
+            startupTicks: weapon.startupTicks,
+            activeTicks: weapon.activeTicks,
+            recoveryTicks: weapon.recoveryTicks,
+          });
+          motionById.set(fighter.id, { kind: 'none', dir: null, startTick: -1 });
+          continue;
+        } else {
+          this.tickEvents.push({
+            type: 'weapon_attack_denied',
+            tick: currentTick,
+            fighterId: fighter.id,
+            weaponId: weapon.id,
+            reason: 'insufficient_sp',
+            requiredSp: weapon.spCost,
+            currentSp: fighter.sp,
+          });
+        }
       }
 
       // Accept a new 4-way grid move command ONLY when stationary (transit is strictly locked).

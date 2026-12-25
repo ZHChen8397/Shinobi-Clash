@@ -296,6 +296,25 @@ export class DebugOverlayRenderer {
     this.underGraphics.lineStyle(1.5, 0x4ade80, 0.75);
     this.underGraphics.strokeRect(occPxX + 1, occPxY + 1, tile - 2, tile - 2);
 
+    // 4b. Weapon 9-grid attack cells during startup / active phases
+    if (actor.attackPhase === 'startup' || actor.attackPhase === 'active') {
+      const isActive = actor.attackPhase === 'active';
+      for (const cell of actor.attackActiveTiles) {
+        const cx = cell.x * tile;
+        const cy = cell.y * tile;
+        this.underGraphics.fillStyle(isActive ? 0xfacc15 : 0x38bdf8, isActive ? 0.22 : 0.1);
+        this.underGraphics.fillRect(cx + 2, cy + 2, tile - 4, tile - 4);
+        this.underGraphics.lineStyle(isActive ? 2.5 : 1.5, isActive ? 0xfef08a : 0x7dd3fc, isActive ? 0.98 : 0.7);
+        this.underGraphics.strokeRect(cx + 2, cy + 2, tile - 4, tile - 4);
+      }
+      for (const cell of actor.attackBlockedTiles) {
+        const cx = cell.x * tile;
+        const cy = cell.y * tile;
+        this.underGraphics.lineStyle(2, 0xf87171, 0.9);
+        this.underGraphics.strokeRect(cx + 3, cy + 3, tile - 6, tile - 6);
+      }
+    }
+
     // 5. Generous drag-start circle (1.0 tile) & deadzone circle (0.5 tile)
     const startRadiusPx = actor.dragStartRadiusTiles * tile;
     const deadzoneRadiusPx = actor.dragDeadzoneTiles * tile;
