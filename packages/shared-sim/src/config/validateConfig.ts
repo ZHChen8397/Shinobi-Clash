@@ -42,11 +42,14 @@ export function validateBalanceConfig(balance: BalanceConfig): string[] {
   if (!isPositiveInt(balance.fighter.dashDurationTicks) || balance.fighter.dashDurationTicks > 30) {
     errors.push('fighter dashDurationTicks 必須為 1~30 之間的正整數 Tick');
   }
-  if (balance.fighter.moveSpCostPerSec <= 0) {
-    errors.push('必須符合原版移動即耗技（moveSpCostPerSec > 0）');
+  if (balance.fighter.moveSpCostPerTile <= 0) {
+    errors.push('必須符合原版移動即耗技（moveSpCostPerTile > 0）');
   }
   if (balance.fighter.zeroSpMoveFactor < 0 || balance.fighter.zeroSpMoveFactor > 1) {
     errors.push('zeroSpMoveFactor 必須介於 0 與 1 之間');
+  }
+  if (balance.fighter.lowSpWarningRatio <= 0 || balance.fighter.lowSpWarningRatio >= 1) {
+    errors.push('lowSpWarningRatio 必須介於 (0, 1) 之間');
   }
   if (!isPositiveInt(balance.charge.startupTicks) || !isPositiveInt(balance.charge.breakStaggerTicks)) {
     errors.push('charge.startupTicks 與 breakStaggerTicks 必須為正整數 Tick');

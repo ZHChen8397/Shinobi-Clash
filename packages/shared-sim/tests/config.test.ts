@@ -15,7 +15,7 @@ describe('[S0.1] shared-sim — 資料驅動設定與驗證', () => {
     expect(validateGameConfig(config)).toEqual([]);
     expect(config.balance.tickRate).toBe(30);
     expect(config.balance.fighter.dashDurationTicks).toBeGreaterThan(0);
-    expect(config.balance.fighter.moveSpCostPerSec).toBeGreaterThan(0);
+    expect(config.balance.fighter.moveSpCostPerTile).toBeGreaterThan(0);
     expect(config.balance.fighter.dragDeadzoneTiles).toBeGreaterThanOrEqual(
       config.balance.fighter.collisionRadiusTiles,
     );

@@ -9,7 +9,7 @@
     "dragStartRadiusTiles": 1.0,
     "dragDeadzoneTiles": 0.5,
     "dashDurationTicks": 4,
-    "moveSpCostPerSec": 8,
+    "moveSpCostPerTile": 8,
     "zeroSpMoveFactor": 0,
     "lowSpWarningRatio": 0.2
   },

@@ -3,85 +3,553 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>《忍影亂鬥》Shinobi Clash — S0.2-U4 F3 Debug 判定框與即時遙測</title>
+  <title>《忍影亂鬥》Shinobi Clash — S1.1-U1 體技魂與移動耗技</title>
   <style>
     * { box-sizing: border-box; }
-    body {
+    html, body {
       margin: 0;
-      padding: 16px;
-      min-height: 100vh;
-      background: #0f172a;
+      padding: 0;
+      width: 100%;
+      height: 100dvh;
+      overflow: hidden;
+      background: #090f1d;
       color: #e2e8f0;
       font-family: "Segoe UI", "Microsoft JhengHei", system-ui, sans-serif;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    body.is-dragging #match-bar,
+    body.is-dragging #combat-hud {
+      pointer-events: none;
+    }
+
+    .app-shell {
       display: flex;
       flex-direction: column;
       align-items: center;
-      gap: 12px;
-    }
-    .header {
       width: 100%;
-      max-width: 1008px;
-      display: flex;
-      flex-wrap: wrap;
+      height: 100dvh;
+      padding: 6px 12px 8px;
+      gap: 6px;
+    }
+
+    /* ===== Top Bar: Match Scoreboard & Timer (B Layout) ===== */
+    .match-bar {
+      flex: 0 0 auto;
+      width: 100%;
+      max-width: 1120px;
+      min-height: 38px;
+      display: grid;
+      grid-template-columns: 1fr auto 1fr;
       align-items: center;
-      justify-content: space-between;
+      gap: 10px;
+      padding: 5px 12px;
+      background: #0f172a;
+      border: 1px solid #263449;
+      border-radius: 10px;
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3);
+    }
+
+    .match-left {
+      display: flex;
+      align-items: center;
       gap: 8px;
-      padding: 12px 16px;
+      min-width: 0;
+    }
+
+    .brand-title {
+      font-size: 13px;
+      font-weight: 700;
+      color: #f8fafc;
+      white-space: nowrap;
+    }
+
+    .map-pill {
+      font-size: 11px;
+      color: #94a3b8;
       background: #1e293b;
       border: 1px solid #334155;
-      border-radius: 12px;
+      border-radius: 6px;
+      padding: 2px 7px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
-    .title {
-      font-size: 16px;
+
+    .scoreboard {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-family: Consolas, "Courier New", monospace;
+      font-variant-numeric: tabular-nums;
+      background: #020617;
+      border: 1px solid #334155;
+      border-radius: 8px;
+      padding: 3px 12px;
+    }
+
+    .team-score {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 13px;
       font-weight: 700;
     }
-    .badge {
-      font-size: 12px;
-      padding: 3px 10px;
+
+    .team-score.red { color: #fca5a5; }
+    .team-score.blue { color: #93c5fd; }
+
+    .score-num {
+      font-size: 15px;
+      color: #f8fafc;
+      min-width: 20px;
+      text-align: center;
+    }
+
+    .match-timer {
+      font-size: 14px;
+      font-weight: 700;
+      color: #fef08a;
+      padding: 0 8px;
+      border-left: 1px solid #334155;
+      border-right: 1px solid #334155;
+    }
+
+    .match-right {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 8px;
+    }
+
+    .stage-pill {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 3px 8px;
       border-radius: 999px;
       background: #064e3b;
       color: #6ee7b7;
       border: 1px solid #047857;
+      white-space: nowrap;
     }
-    #game-container {
-      border-radius: 12px;
-      overflow: hidden;
+
+    .info-btn {
+      font-family: inherit;
+      font-size: 11px;
+      font-weight: 600;
+      color: #cbd5e1;
+      background: #1e293b;
       border: 1px solid #334155;
-      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
-      line-height: 0;
+      border-radius: 6px;
+      padding: 4px 9px;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background-color 0.12s ease, border-color 0.12s ease;
     }
-    #summary-panel {
+
+    .info-btn:hover {
+      background: #334155;
+      border-color: #475569;
+    }
+
+    /* ===== Center Stage: Auto-Fit 21:15 Playable Arena (0% HUD Overlap) ===== */
+    .arena-stage {
+      flex: 1 1 0;
+      min-height: 0;
       width: 100%;
-      max-width: 1008px;
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      max-width: 1360px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      position: relative;
+      overflow: hidden;
+    }
+
+    #game-container {
+      width: 100%;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    #game-container canvas {
+      display: block;
+      border-radius: 10px;
+      border: 1px solid #334155;
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+    }
+
+    /* ===== Bottom Dock: Personal Combat HUD (體/技/魂 + 金幣 + 技能/道具槽位) ===== */
+    .combat-dock {
+      flex: 0 0 auto;
+      width: 100%;
+      max-width: 1120px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      padding: 8px 14px;
+      background: #0f172a;
+      border: 1.5px solid #263449;
+      border-radius: 12px;
+      box-shadow: 0 -4px 18px rgba(0, 0, 0, 0.35);
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+
+    .combat-dock.low-sp {
+      border-color: #ef4444;
+      box-shadow: 0 0 0 1px rgba(239, 68, 68, 0.35), 0 0 18px rgba(127, 29, 29, 0.4);
+    }
+
+    .combat-dock.infinite-sp {
+      border-color: #22d3ee;
+      box-shadow: 0 0 0 1px rgba(34, 211, 238, 0.35), 0 0 18px rgba(8, 51, 68, 0.45);
+    }
+
+    .hud-gauges {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex: 1 1 480px;
+      min-width: 0;
+    }
+
+    .gauge-item {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      flex: 1 1 0;
+      min-width: 112px;
+    }
+
+    .gauge-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      font-family: Consolas, "Courier New", monospace;
+      font-size: 12px;
+      line-height: 1;
+    }
+
+    .gauge-name { font-weight: 700; }
+    .gauge-name.hp { color: #86efac; }
+    .gauge-name.sp { color: #7dd3fc; }
+    .gauge-name.soul { color: #d8b4fe; }
+
+    .gauge-val {
+      color: #cbd5e1;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .gauge-track {
+      position: relative;
+      height: 12px;
+      border-radius: 999px;
+      background: #1e293b;
+      border: 1px solid #475569;
+      overflow: hidden;
+    }
+
+    .gauge-fill {
+      height: 100%;
+      width: 100%;
+      border-radius: 999px;
+      transition: width 0.05s linear, background-color 0.15s ease;
+    }
+
+    .gauge-fill.hp { background: #22c55e; }
+    .gauge-fill.sp { background: #38bdf8; }
+    .gauge-fill.soul { background: #c084fc; }
+
+    .gauge-tick {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      width: 2px;
+      background: rgba(254, 240, 138, 0.9);
+      pointer-events: none;
+    }
+
+    .coin-box {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 4px 10px;
+      border-radius: 8px;
+      background: #1e1b10;
+      border: 1px solid #92400e;
+      font-family: Consolas, "Courier New", monospace;
+      font-variant-numeric: tabular-nums;
+      min-width: 64px;
+    }
+
+    .coin-label {
+      font-size: 10px;
+      color: #fcd34d;
+      line-height: 1.1;
+    }
+
+    .coin-val {
+      font-size: 14px;
+      font-weight: 700;
+      color: #fef3c7;
+      line-height: 1.2;
+    }
+
+    .dock-right {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-shrink: 0;
+    }
+
+    .hud-status {
+      font-family: Consolas, "Courier New", monospace;
+      font-size: 12px;
+      font-weight: 700;
+      padding: 6px 10px;
+      border-radius: 8px;
+      background: #172554;
+      color: #bae6fd;
+      border: 1px solid #1d4ed8;
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .hud-status.warn {
+      background: #450a0a;
+      color: #fca5a5;
+      border-color: #dc2626;
+    }
+
+    .hud-status.empty {
+      background: #7f1d1d;
+      color: #fecaca;
+      border-color: #ef4444;
+    }
+
+    .hud-status.limp {
+      background: #78350f;
+      color: #fde68a;
+      border-color: #f59e0b;
+    }
+
+    .hud-status.infinite {
+      background: #083344;
+      color: #67e8f9;
+      border-color: #06b6d4;
+    }
+
+    .hotbar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .hotbar-slot {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      width: 56px;
+      height: 44px;
+      border-radius: 8px;
+      background: #131d31;
+      border: 1px dashed #334155;
+      color: #64748b;
+      gap: 2px;
+    }
+
+    .slot-key {
+      font-family: Consolas, "Courier New", monospace;
+      font-size: 10px;
+      font-weight: 700;
+      color: #94a3b8;
+      line-height: 1;
+    }
+
+    .slot-name {
+      font-size: 10px;
+      line-height: 1.1;
+    }
+
+    /* ===== Collapsible S0.1 Config Summary Drawer ===== */
+    .summary-drawer {
+      position: fixed;
+      top: 50px;
+      right: 16px;
+      width: min(420px, calc(100vw - 32px));
+      background: #0f172af2;
+      border: 1px solid #334155;
+      border-radius: 12px;
+      padding: 12px;
+      box-shadow: 0 16px 40px rgba(0, 0, 0, 0.6);
+      z-index: 50;
+      display: none;
+      flex-direction: column;
       gap: 10px;
     }
+
+    .summary-drawer.open {
+      display: flex;
+    }
+
+    .drawer-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 13px;
+      font-weight: 700;
+      color: #f8fafc;
+    }
+
+    #summary-panel {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 8px;
+    }
+
     .stat-card {
       background: #1e293b;
       border: 1px solid #334155;
-      border-radius: 10px;
-      padding: 10px 14px;
-      font-size: 13px;
-      line-height: 1.5;
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-size: 12px;
+      line-height: 1.45;
     }
+
     .stat-label {
       color: #94a3b8;
-      font-size: 12px;
+      font-size: 11px;
     }
+
     .stat-value {
       font-weight: 600;
       color: #f8fafc;
     }
+
+    @media (max-width: 900px) {
+      .map-pill,
+      .hotbar {
+        display: none;
+      }
+      .combat-dock {
+        padding: 6px 10px;
+        gap: 8px;
+      }
+    }
   </style>
 </head>
 <body>
-  <header class="header">
-    <div class="title">《忍影亂鬥》Shinobi Clash — S0.2-U4 F3 Debug 判定框與即時遙測</div>
-    <span class="badge">M0 / S0.2-U4・F3 Debug Hitboxes, 4-Quadrant & Live Telemetry</span>
-  </header>
-  <div id="game-container"></div>
-  <section id="summary-panel"></section>
+  <div class="app-shell">
+    <!-- Top Slim Match Bar -->
+    <header id="match-bar" class="match-bar" aria-label="賽局比分與時間列">
+      <div class="match-left">
+        <span class="brand-title">《忍影亂鬥》Shinobi Clash</span>
+        <span id="hud-map-name" class="map-pill">忍影練武場 01</span>
+      </div>
+
+      <div class="scoreboard" title="3v3 擊殺計分與倒數時間（S1.5 串接實戰結算）">
+        <div class="team-score red">
+          <span>紅</span>
+          <span id="hud-red-score" class="score-num">00</span>
+        </div>
+        <span id="hud-match-timer" class="match-timer">04:00</span>
+        <div class="team-score blue">
+          <span id="hud-blue-score" class="score-num">00</span>
+          <span>藍</span>
+        </div>
+      </div>
+
+      <div class="match-right">
+        <span class="stage-pill">M1 / S1.1-U1 原型 HUD</span>
+        <button id="summary-toggle" class="info-btn" type="button" aria-expanded="false">
+          設定摘要
+        </button>
+      </div>
+    </header>
+
+    <!-- Center Responsive Playable Arena (Phaser Scale.FIT) -->
+    <main class="arena-stage">
+      <div id="game-container"></div>
+    </main>
+
+    <!-- Bottom Personal Combat Dock -->
+    <footer id="combat-hud" class="combat-dock" aria-label="個人戰鬥資源與快捷欄">
+      <div class="hud-gauges">
+        <div class="gauge-item">
+          <div class="gauge-head">
+            <span class="gauge-name hp">體 HP</span>
+            <span id="hud-hp-val" class="gauge-val">100 / 100</span>
+          </div>
+          <div class="gauge-track">
+            <div id="hud-hp-fill" class="gauge-fill hp" style="width: 100%"></div>
+          </div>
+        </div>
+
+        <div class="gauge-item">
+          <div class="gauge-head">
+            <span class="gauge-name sp">技 SP</span>
+            <span id="hud-sp-val" class="gauge-val">100 / 100</span>
+          </div>
+          <div class="gauge-track">
+            <div id="hud-sp-fill" class="gauge-fill sp" style="width: 100%"></div>
+            <div id="hud-sp-warn-tick" class="gauge-tick" style="left: 20%"></div>
+          </div>
+        </div>
+
+        <div class="gauge-item">
+          <div class="gauge-head">
+            <span class="gauge-name soul">魂 氣</span>
+            <span id="hud-soul-val" class="gauge-val">0 / 100</span>
+          </div>
+          <div class="gauge-track">
+            <div id="hud-soul-fill" class="gauge-fill soul" style="width: 0%"></div>
+          </div>
+        </div>
+
+        <div class="coin-box" title="局內金幣（S1.4 錢鏢消耗與搶幣經濟）">
+          <span class="coin-label">金幣</span>
+          <span id="hud-coins-val" class="coin-val">60</span>
+        </div>
+      </div>
+
+      <div class="dock-right">
+        <span id="hud-sp-status" class="hud-status">可衝 12 格 · 8 SP/格</span>
+        <div class="hotbar" title="原型 HUD 預留槽位，將於 S1.2–S1.5 依序啟用">
+          <div class="hotbar-slot">
+            <span class="slot-key">RMB</span>
+            <span class="slot-name">武器 S1.2</span>
+          </div>
+          <div class="hotbar-slot">
+            <span class="slot-key">Q</span>
+            <span class="slot-name">鋼鐵 S1.3</span>
+          </div>
+          <div class="hotbar-slot">
+            <span class="slot-key">E</span>
+            <span class="slot-name">錢鏢 S1.4</span>
+          </div>
+          <div class="hotbar-slot">
+            <span class="slot-key">1 / 2</span>
+            <span class="slot-name">道具 S1.5</span>
+          </div>
+        </div>
+      </div>
+    </footer>
+  </div>
+
+  <!-- Collapsible Config Summary Drawer (S0.1) -->
+  <aside id="summary-drawer" class="summary-drawer" aria-label="設定摘要抽屜">
+    <div class="drawer-header">
+      <span>載入設定摘要（data/*.json）</span>
+      <button id="summary-close" class="info-btn" type="button">關閉</button>
+    </div>
+    <section id="summary-panel"></section>
+  </aside>
+
   <script type="module" src="/src/main.ts"></script>
 </body>
 </html>

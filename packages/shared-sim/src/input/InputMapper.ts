@@ -29,6 +29,13 @@ export interface InputMapperOptions {
   map?: GridMapView;
 }
 
+export interface MovePreviewBudget {
+  /** Maximum steps allowed by current SP (undefined / Infinity = uncapped). */
+  maxMoveSteps?: number;
+  /** SP cost per tile for preview cost estimation. */
+  spCostPerTile?: number;
+}
+
 export interface CardinalDragPreview {
   originTile: TileCoord;
   direction: Direction4;
@@ -37,6 +44,9 @@ export interface CardinalDragPreview {
   pathTiles: TileCoord[];
   blocked: boolean;
   blockedTile: TileCoord | null;
+  spTruncated: boolean;
+  spInsufficient: boolean;
+  estimatedSpCost: number;
 }
 
 export interface ResolveCardinalGridTargetParams {
@@ -50,6 +60,8 @@ export interface ResolveCardinalGridTargetParams {
   mapHeight: number;
   map?: GridMapView;
   fallbackFacing: Direction4;
+  maxMoveSteps?: number;
+  spCostPerTile?: number;
 }
 
 function clampInt(value: number, min: number, max: number): number {
@@ -107,6 +119,10 @@ export function resolveCardinalGridTarget(
   );
 
   if (dist <= params.deadzoneTiles) {
+    const spInsufficient =
+      params.maxMoveSteps !== undefined &&
+      Number.isFinite(params.maxMoveSteps) &&
+      Math.trunc(params.maxMoveSteps) <= 0;
     return {
       originTile,
       direction,
@@ -115,6 +131,9 @@ export function resolveCardinalGridTarget(
       pathTiles: [],
       blocked: false,
       blockedTile: null,
+      spTruncated: false,
+      spInsufficient,
+      estimatedSpCost: 0,
     };
   }
 
@@ -134,37 +153,59 @@ export function resolveCardinalGridTarget(
       break;
   }
 
+  let pathTiles: TileCoord[];
+  let blocked: boolean;
+  let blockedTile: TileCoord | null;
+
   if (params.map) {
     const ray = traceCardinalGridPath(params.map, originTile, direction, requestedSteps);
-    return {
-      originTile,
-      direction,
-      inDeadzone: false,
-      targetTile: ray.targetTile,
-      pathTiles: ray.pathTiles,
-      blocked: ray.blocked,
-      blockedTile: ray.blockedTile,
-    };
+    pathTiles = ray.pathTiles;
+    blocked = ray.blocked;
+    blockedTile = ray.blockedTile;
+  } else {
+    // Fallback when only mapWidth/mapHeight is supplied (outer wall clamp only)
+    const step = directionToStep(direction);
+    pathTiles = [];
+    blocked = false;
+    blockedTile = null;
+
+    for (let i = 1; i <= requestedSteps; i += 1) {
+      const nx = originTileX + step.dx * i;
+      const ny = originTileY + step.dy * i;
+      if (nx < minX || nx > maxX || ny < minY || ny > maxY) {
+        blocked = true;
+        blockedTile = { x: nx, y: ny };
+        break;
+      }
+      pathTiles.push({ x: nx, y: ny });
+    }
   }
 
-  // Fallback when only mapWidth/mapHeight is supplied (outer wall clamp only)
-  const step = directionToStep(direction);
-  const pathTiles: TileCoord[] = [];
-  let blocked = false;
-  let blockedTile: TileCoord | null = null;
+  let spTruncated = false;
+  let spInsufficient = false;
 
-  for (let i = 1; i <= requestedSteps; i += 1) {
-    const nx = originTileX + step.dx * i;
-    const ny = originTileY + step.dy * i;
-    if (nx < minX || nx > maxX || ny < minY || ny > maxY) {
-      blocked = true;
-      blockedTile = { x: nx, y: ny };
-      break;
+  if (params.maxMoveSteps !== undefined && Number.isFinite(params.maxMoveSteps)) {
+    const safeMax = Math.max(0, Math.trunc(params.maxMoveSteps));
+    if (safeMax === 0) {
+      spInsufficient = true;
+      if (pathTiles.length > 0) {
+        spTruncated = true;
+        pathTiles = [];
+        blocked = false;
+        blockedTile = null;
+      }
+    } else if (pathTiles.length > safeMax) {
+      spTruncated = true;
+      pathTiles = pathTiles.slice(0, safeMax);
+      blocked = false;
+      blockedTile = null;
     }
-    pathTiles.push({ x: nx, y: ny });
   }
 
   const lastTile = pathTiles.length > 0 ? (pathTiles[pathTiles.length - 1] ?? null) : null;
+  const costPerTile = params.spCostPerTile ?? 0;
+  const estimatedSpCost =
+    costPerTile > 0 ? Math.round(pathTiles.length * costPerTile * 1000) / 1000 : 0;
 
   return {
     originTile,
@@ -174,6 +215,9 @@ export function resolveCardinalGridTarget(
     pathTiles,
     blocked,
     blockedTile,
+    spTruncated,
+    spInsufficient,
+    estimatedSpCost,
   };
 }
 
@@ -260,6 +304,7 @@ export class InputMapper {
     playerX: number,
     playerY: number,
     currentFacing: Direction4,
+    budget?: MovePreviewBudget,
   ): boolean {
     if (button !== MOUSE_BUTTON_LEFT) {
       return false;
@@ -284,6 +329,8 @@ export class InputMapper {
       mapHeight: this.mapHeight,
       map: this.map,
       fallbackFacing: currentFacing,
+      maxMoveSteps: budget?.maxMoveSteps,
+      spCostPerTile: budget?.spCostPerTile,
     });
 
     if (!preview.inDeadzone && preview.targetTile !== null) {
@@ -297,6 +344,7 @@ export class InputMapper {
     playerX: number,
     playerY: number,
     currentFacing: Direction4,
+    budget?: MovePreviewBudget,
   ): CardinalDragPreview | null {
     if (!this.dragArmed || this.pointerWorld === null) {
       return null;
@@ -312,6 +360,8 @@ export class InputMapper {
       mapHeight: this.mapHeight,
       map: this.map,
       fallbackFacing: currentFacing,
+      maxMoveSteps: budget?.maxMoveSteps,
+      spCostPerTile: budget?.spCostPerTile,
     });
   }
 

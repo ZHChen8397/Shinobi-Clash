@@ -24,6 +24,8 @@ export interface FighterState {
   sp: number;
   soul: number;
   coins: number;
+  lowSpWarning: boolean;
+  infiniteSpTicks: number;
   isMoving: boolean;
   moveDir: Direction4 | null;
   moveStartX: number | null;
@@ -32,6 +34,8 @@ export interface FighterState {
   moveTargetY: number | null;
   moveElapsedTicks: number;
   moveDurationTicks: number;
+  moveSpCostTotal: number;
+  moveSpSpent: number;
   isHoldingDeadzone: boolean;
 }
 
@@ -42,6 +46,10 @@ export interface SpawnFighterParams {
   x?: number;
   y?: number;
   facing?: Direction4;
+  hp?: number;
+  sp?: number;
+  soul?: number;
+  infiniteSpTicks?: number;
 }
 
 export interface WorldSnapshot {

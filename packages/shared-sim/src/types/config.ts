@@ -19,7 +19,7 @@ export interface BalanceConfig {
     dragStartRadiusTiles: number;
     dragDeadzoneTiles: number;
     dashDurationTicks: number;
-    moveSpCostPerSec: number;
+    moveSpCostPerTile: number;
     zeroSpMoveFactor: number;
     lowSpWarningRatio: number;
   };

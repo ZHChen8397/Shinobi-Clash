@@ -115,12 +115,12 @@ describe('[S0.2-U1] shared-sim — 30Hz 固定步長確定性核心與頻率監�
       worldA.step({ alpha: inputAlpha, beta: inputBeta });
       worldB.step({ beta: inputBeta, alpha: inputAlpha });
 
-      // Diverge by 1 tick moveCommand at tick 950 (when alpha is stationary at (10, 7))
+      // Diverge by 1 tick moveCommand at tick 20 (when alpha is stationary with SP available)
       const mutatedAlpha: FighterInput =
-        t === 950
+        t === 20
           ? {
               ...inputAlpha,
-              moveCommand: { x: 10, y: 12 },
+              moveCommand: { x: 4, y: 10 },
             }
           : inputAlpha;
       worldMutated.step({ alpha: mutatedAlpha, beta: inputBeta });

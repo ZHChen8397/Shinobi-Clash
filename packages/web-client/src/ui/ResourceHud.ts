@@ -1,0 +1,127 @@
+import {
+  computeMoveSpBudget,
+  type FighterState,
+  type GameConfigBundle,
+} from '@shinobi-clash/shared-sim';
+
+/**
+ * Drives the Layout-B Bottom Combat Dock outside the playable arena canvas:
+ * - 0% map obstruction across the entire 21×15 grid
+ * - Real-time 體 (HP) / 技 (SP) / 魂 (Soul) gauges, coins, and SP reach budget
+ * - Toggles `body.is-dragging` during active canvas drags so North/South overshoot
+ *   never accidentally triggers clicks or hover traps on top/bottom HUD bars
+ */
+export class ResourceHud {
+  private readonly config: GameConfigBundle;
+  private readonly barEl: HTMLElement | null;
+  private readonly hpValEl: HTMLElement | null;
+  private readonly hpFillEl: HTMLElement | null;
+  private readonly spValEl: HTMLElement | null;
+  private readonly spFillEl: HTMLElement | null;
+  private readonly spWarnTickEl: HTMLElement | null;
+  private readonly soulValEl: HTMLElement | null;
+  private readonly soulFillEl: HTMLElement | null;
+  private readonly coinsValEl: HTMLElement | null;
+  private readonly statusEl: HTMLElement | null;
+
+  constructor(config: GameConfigBundle) {
+    this.config = config;
+    const hasDocument = typeof document !== 'undefined';
+    this.barEl = hasDocument ? document.getElementById('combat-hud') : null;
+    this.hpValEl = hasDocument ? document.getElementById('hud-hp-val') : null;
+    this.hpFillEl = hasDocument ? document.getElementById('hud-hp-fill') : null;
+    this.spValEl = hasDocument ? document.getElementById('hud-sp-val') : null;
+    this.spFillEl = hasDocument ? document.getElementById('hud-sp-fill') : null;
+    this.spWarnTickEl = hasDocument ? document.getElementById('hud-sp-warn-tick') : null;
+    this.soulValEl = hasDocument ? document.getElementById('hud-soul-val') : null;
+    this.soulFillEl = hasDocument ? document.getElementById('hud-soul-fill') : null;
+    this.coinsValEl = hasDocument ? document.getElementById('hud-coins-val') : null;
+    this.statusEl = hasDocument ? document.getElementById('hud-sp-status') : null;
+
+    if (this.spWarnTickEl) {
+      const pct = Math.round(config.balance.fighter.lowSpWarningRatio * 100);
+      this.spWarnTickEl.style.left = `${pct}%`;
+    }
+  }
+
+  setDragging(isDragging: boolean): void {
+    if (typeof document !== 'undefined' && document.body) {
+      document.body.classList.toggle('is-dragging', isDragging);
+    }
+  }
+
+  render(fighter: FighterState | undefined, timeMs: number, isDragging = false): void {
+    this.setDragging(isDragging);
+    if (!fighter || !this.barEl) return;
+
+    const fighterCfg = this.config.balance.fighter;
+    const hpRatio = Math.max(0, Math.min(1, fighter.hp / fighterCfg.maxHp));
+    const spRatio = Math.max(0, Math.min(1, fighter.sp / fighterCfg.maxSp));
+    const soulRatio = Math.max(0, Math.min(1, fighter.soul / fighterCfg.maxSoul));
+    const budget = computeMoveSpBudget(fighter.sp, fighter.infiniteSpTicks, fighterCfg);
+    const pulse = 0.55 + 0.45 * Math.sin(timeMs * 0.014);
+
+    this.barEl.classList.toggle('infinite-sp', fighter.infiniteSpTicks > 0);
+    this.barEl.classList.toggle(
+      'low-sp',
+      fighter.infiniteSpTicks === 0 && fighter.lowSpWarning,
+    );
+
+    if (this.hpValEl) {
+      this.hpValEl.textContent = `${Math.round(fighter.hp)} / ${fighterCfg.maxHp}`;
+    }
+    if (this.hpFillEl) {
+      this.hpFillEl.style.width = `${(hpRatio * 100).toFixed(1)}%`;
+      this.hpFillEl.style.backgroundColor =
+        hpRatio > 0.5 ? '#22c55e' : hpRatio > 0.25 ? '#f59e0b' : '#ef4444';
+    }
+
+    if (this.spValEl) {
+      this.spValEl.textContent = `${Math.round(fighter.sp)} / ${fighterCfg.maxSp}`;
+    }
+    if (this.spFillEl) {
+      this.spFillEl.style.width = `${(spRatio * 100).toFixed(1)}%`;
+      this.spFillEl.style.backgroundColor =
+        fighter.infiniteSpTicks > 0
+          ? '#22d3ee'
+          : fighter.lowSpWarning
+            ? '#ef4444'
+            : '#38bdf8';
+      this.spFillEl.style.opacity =
+        fighter.infiniteSpTicks === 0 && fighter.lowSpWarning
+          ? pulse.toFixed(2)
+          : '1';
+    }
+
+    if (this.soulValEl) {
+      this.soulValEl.textContent = `${Math.round(fighter.soul)} / ${fighterCfg.maxSoul}`;
+    }
+    if (this.soulFillEl) {
+      this.soulFillEl.style.width = `${(soulRatio * 100).toFixed(1)}%`;
+    }
+
+    if (this.coinsValEl) {
+      this.coinsValEl.textContent = String(fighter.coins);
+    }
+
+    if (this.statusEl) {
+      this.statusEl.className = 'hud-status';
+      if (fighter.infiniteSpTicks > 0) {
+        const sec = (fighter.infiniteSpTicks / this.config.balance.tickRate).toFixed(1);
+        this.statusEl.classList.add('infinite');
+        this.statusEl.textContent = `無限技 ${sec}s · 不限距離`;
+      } else if (!budget.canMove) {
+        this.statusEl.classList.add('empty');
+        this.statusEl.textContent = `技耗盡 · 強制停步 (<${fighterCfg.moveSpCostPerTile} SP)`;
+      } else if (budget.isZeroSpLimp) {
+        this.statusEl.classList.add('limp');
+        this.statusEl.textContent = `低技跛行 · 限 1 格 (${budget.dashDurationTicks}T)`;
+      } else if (fighter.lowSpWarning) {
+        this.statusEl.classList.add('warn');
+        this.statusEl.textContent = `低技警告 · 可衝 ${budget.maxTiles} 格 (${fighterCfg.moveSpCostPerTile} SP/格)`;
+      } else {
+        this.statusEl.textContent = `可衝 ${budget.maxTiles} 格 · ${fighterCfg.moveSpCostPerTile} SP/格`;
+      }
+    }
+  }
+}

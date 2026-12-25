@@ -1,4 +1,5 @@
 import {
+  computeMoveSpBudget,
   isTileWalkable,
   resolveQuadrantFacing,
   type CardinalDragPreview,
@@ -95,6 +96,15 @@ export interface DebugActorTelemetry {
   speedTilesPerSec: number;
   facing: Direction4;
   stateLabel: string;
+  hp: number;
+  maxHp: number;
+  sp: number;
+  maxSp: number;
+  soul: number;
+  maxSoul: number;
+  lowSpWarning: boolean;
+  infiniteSpTicks: number;
+  maxSpTiles: number;
   isMoving: boolean;
   moveDir: Direction4 | null;
   moveElapsedTicks: number;
@@ -340,6 +350,11 @@ export function buildDebugOverlaySnapshot(
     config.map.height,
     activeQuadrant,
   );
+  const spBudget = computeMoveSpBudget(
+    fighter.sp,
+    fighter.infiniteSpTicks,
+    config.balance.fighter,
+  );
 
   return {
     sim,
@@ -356,6 +371,15 @@ export function buildDebugOverlaySnapshot(
       speedTilesPerSec: Math.hypot(fighter.vx, fighter.vy),
       facing: fighter.facing,
       stateLabel,
+      hp: fighter.hp,
+      maxHp: config.balance.fighter.maxHp,
+      sp: fighter.sp,
+      maxSp: config.balance.fighter.maxSp,
+      soul: fighter.soul,
+      maxSoul: config.balance.fighter.maxSoul,
+      lowSpWarning: fighter.lowSpWarning,
+      infiniteSpTicks: fighter.infiniteSpTicks,
+      maxSpTiles: spBudget.maxTiles,
       isMoving: fighter.isMoving,
       moveDir: fighter.moveDir,
       moveElapsedTicks: fighter.moveElapsedTicks,
@@ -406,7 +430,7 @@ export function formatCompactHudLine(
 ): string {
   const { sim, actor } = snapshot;
   const tileStr = actor
-    ? `Tile: (${actor.occupiedTile.x}, ${actor.occupiedTile.y}) | Facing: ${actor.facing}`
+    ? `Tile: (${actor.occupiedTile.x}, ${actor.occupiedTile.y}) | Face: ${actor.facing} | HP:${Math.round(actor.hp)} SP:${Math.round(actor.sp)} 魂:${Math.round(actor.soul)}`
     : 'No Actor';
   const debugTag = debugEnabled ? '[F3] Debug: ON' : '[F3] Debug: OFF';
   return `Sim: ${sim.simHz.toFixed(1).padStart(5, ' ')} Hz | Render: ${sim.renderFps.toFixed(1).padStart(5, ' ')} FPS | Tick: #${String(sim.tick).padStart(6, '0')} | ${tileStr} | ${debugTag}`;
@@ -424,7 +448,9 @@ export function formatDebugTelemetryLines(snapshot: DebugOverlaySnapshot): strin
     return [lineSim, '[ACTOR] None'];
   }
 
-  const lineActor = `[ACTOR] ${actor.id}(${actor.team}) | Tile: (${actor.occupiedTile.x},${actor.occupiedTile.y}) | Logic: (${actor.logicX.toFixed(2)}, ${actor.logicY.toFixed(2)}) | Vel: (${actor.vx.toFixed(1)}, ${actor.vy.toFixed(1)}) [${actor.speedTilesPerSec.toFixed(1)} 格/s] | Face: ${actor.facing} | ${actor.stateLabel}`;
+  const spCapLabel = Number.isFinite(actor.maxSpTiles) ? `${actor.maxSpTiles}` : 'INF';
+  const spTag = actor.infiniteSpTicks > 0 ? '[INF]' : actor.lowSpWarning ? '[LOW]' : '';
+  const lineActor = `[ACTOR] ${actor.id}(${actor.team}) | HP:${actor.hp.toFixed(0)}/${actor.maxHp} SP:${actor.sp.toFixed(1)}/${actor.maxSp}${spTag}(≤${spCapLabel}格) 魂:${actor.soul.toFixed(0)} | Tile:(${actor.occupiedTile.x},${actor.occupiedTile.y}) Logic:(${actor.logicX.toFixed(2)},${actor.logicY.toFixed(2)}) | Face:${actor.facing} | ${actor.stateLabel}`;
 
   const adj = actor.adjacentWalkable;
   const adjStr = `N:${adj.N ? '.' : '#'} S:${adj.S ? '.' : '#'} E:${adj.E ? '.' : '#'} W:${adj.W ? '.' : '#'}`;
@@ -443,13 +469,22 @@ export function formatDebugTelemetryLines(snapshot: DebugOverlaySnapshot): strin
   if (input.dragPreview !== null) {
     const pv = input.dragPreview;
     if (pv.inDeadzone) {
-      lineRay = `[RAYCAST] IN DEADZONE（放開取消 / S1.1 長按集氣）| Quad: ${pv.direction}`;
+      lineRay = `[RAYCAST] IN DEADZONE（放開取消 / S1.1-U2 長按集氣）| Quad: ${pv.direction}`;
     } else {
-      const targetStr = pv.targetTile ? `(${pv.targetTile.x},${pv.targetTile.y})` : 'NONE(貼牆)';
+      const targetStr = pv.targetTile
+        ? `(${pv.targetTile.x},${pv.targetTile.y})`
+        : pv.spInsufficient
+          ? 'NONE(技不足)'
+          : 'NONE(貼牆)';
       const blockStr = pv.blocked && pv.blockedTile
         ? `YES @(${pv.blockedTile.x},${pv.blockedTile.y})`
         : 'NO';
-      lineRay = `[RAYCAST] Dir: ${pv.direction} | Steps: ${pv.pathTiles.length} | Target: ${targetStr} | CoverBlock: ${blockStr}`;
+      const spStr = pv.spInsufficient
+        ? 'INSUFFICIENT'
+        : pv.spTruncated
+          ? `CAP(-${pv.estimatedSpCost}SP)`
+          : `-${pv.estimatedSpCost}SP`;
+      lineRay = `[RAYCAST] Dir: ${pv.direction} | Steps: ${pv.pathTiles.length} | Target: ${targetStr} | CoverBlock: ${blockStr} | SP: ${spStr}`;
     }
   } else if (actor.isMoving && actor.moveTarget !== null) {
     lineRay = `[RAYCAST] LOCKED DASH → Dir: ${actor.moveDir ?? actor.facing} | Target: (${Math.floor(actor.moveTarget.x)},${Math.floor(actor.moveTarget.y)}) | Progress: ${actor.moveElapsedTicks}/${actor.moveDurationTicks}T`;

@@ -165,6 +165,8 @@ describe('[S0.2-U4] web-client — F3 Debug 判定框與即時遙測', () => {
     expect(lines[0]).toContain('[F3 DEBUG]');
     expect(lines[0]).toContain('Alpha: 0.50');
     expect(lines[1]).toContain('player_1(red)');
+    expect(lines[1]).toContain('HP:100/100');
+    expect(lines[1]).toContain('SP:100.0/100');
     expect(lines[2]).toContain('Body R=0.38');
     expect(lines[2]).toContain('Start R=1.00');
     expect(lines[2]).toContain('Deadzone R=0.50');

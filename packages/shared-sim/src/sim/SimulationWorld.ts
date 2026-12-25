@@ -8,10 +8,12 @@ import {
 } from '../types/sim.js';
 import { isTileWalkable, traceCardinalGridPath } from './gridCollision.js';
 import { computeWorldStateHash } from './hash.js';
-
-function normalizeZero(value: number): number {
-  return Object.is(value, -0) ? 0 : value;
-}
+import {
+  clampResource,
+  computeMoveSpBudget,
+  isLowSpWarning,
+  normalizeZero,
+} from './resources.js';
 
 function clamp(value: number, min: number, max: number): number {
   if (value < min) return min;
@@ -86,6 +88,12 @@ export class SimulationWorld {
       throw new Error(`Spawn tile (${spawnTileX}, ${spawnTileY}) is blocked by cover or wall`);
     }
 
+    const { maxHp, maxSp, maxSoul, lowSpWarningRatio } = this.config.balance.fighter;
+    const hp = clampResource(params.hp ?? maxHp, maxHp);
+    const sp = clampResource(params.sp ?? maxSp, maxSp);
+    const soul = clampResource(params.soul ?? 0, maxSoul);
+    const infiniteSpTicks = Math.max(0, Math.trunc(params.infiniteSpTicks ?? 0));
+
     const fighter: FighterState = {
       id: params.id,
       team: params.team,
@@ -97,10 +105,12 @@ export class SimulationWorld {
       vy: 0,
       radius,
       facing: params.facing ?? (params.team === 'red' ? 'E' : 'W'),
-      hp: this.config.balance.fighter.maxHp,
-      sp: this.config.balance.fighter.maxSp,
-      soul: 0,
+      hp,
+      sp,
+      soul,
       coins: this.config.balance.economy.startingCoins,
+      lowSpWarning: isLowSpWarning(sp, maxSp, lowSpWarningRatio),
+      infiniteSpTicks,
       isMoving: false,
       moveDir: null,
       moveStartX: null,
@@ -109,6 +119,8 @@ export class SimulationWorld {
       moveTargetY: null,
       moveElapsedTicks: 0,
       moveDurationTicks: 0,
+      moveSpCostTotal: 0,
+      moveSpSpent: 0,
       isHoldingDeadzone: false,
     };
 
@@ -116,7 +128,13 @@ export class SimulationWorld {
     return cloneFighter(fighter);
   }
 
-  resetFighterPosition(id: string, tileX: number, tileY: number, facing?: Direction4): void {
+  resetFighterPosition(
+    id: string,
+    tileX: number,
+    tileY: number,
+    facing?: Direction4,
+    resetResources = false,
+  ): void {
     const fighter = this.fighters.get(id);
     if (!fighter) return;
     const minX = 1;
@@ -139,10 +157,27 @@ export class SimulationWorld {
     fighter.moveTargetY = null;
     fighter.moveElapsedTicks = 0;
     fighter.moveDurationTicks = 0;
+    fighter.moveSpCostTotal = 0;
+    fighter.moveSpSpent = 0;
     fighter.isHoldingDeadzone = false;
     if (facing !== undefined) {
       fighter.facing = facing;
     }
+    if (resetResources) {
+      const { maxHp, maxSp, lowSpWarningRatio } = this.config.balance.fighter;
+      fighter.hp = maxHp;
+      fighter.sp = maxSp;
+      fighter.soul = 0;
+      fighter.infiniteSpTicks = 0;
+      fighter.lowSpWarning = isLowSpWarning(fighter.sp, maxSp, lowSpWarningRatio);
+    }
+  }
+
+  grantInfiniteSp(id: string, durationTicks: number): void {
+    const fighter = this.fighters.get(id);
+    if (!fighter) return;
+    const ticks = Math.max(0, Math.trunc(durationTicks));
+    fighter.infiniteSpTicks = Math.max(fighter.infiniteSpTicks, ticks);
   }
 
   getFighter(id: string): FighterState | undefined {
@@ -157,7 +192,8 @@ export class SimulationWorld {
   }
 
   step(inputsByFighter: Readonly<Record<string, FighterInput>> = {}): WorldSnapshot {
-    const dashDurationTicks = this.config.balance.fighter.dashDurationTicks;
+    const fighterCfg = this.config.balance.fighter;
+    const { maxSp, lowSpWarningRatio } = fighterCfg;
     const minTileX = 1;
     const maxTileX = Math.max(1, this.config.map.width - 2);
     const minTileY = 1;
@@ -199,25 +235,41 @@ export class SimulationWorld {
             requestedSteps = Math.abs(diffY);
           }
 
-          // Authoritative 4-way grid cover raycast (stops cleanly in front of '#' cover or border)
-          const ray = traceCardinalGridPath(
-            this.config.map,
-            { x: curTileX, y: curTileY },
-            moveDir,
-            requestedSteps,
-          );
-
           fighter.facing = moveDir;
-          if (ray.targetTile !== null) {
-            fighter.isMoving = true;
-            fighter.moveDir = moveDir;
-            fighter.moveStartX = fighter.x;
-            fighter.moveStartY = fighter.y;
-            fighter.moveTargetX = ray.targetTile.x + 0.5;
-            fighter.moveTargetY = ray.targetTile.y + 0.5;
-            fighter.moveElapsedTicks = 0;
-            fighter.moveDurationTicks = dashDurationTicks;
-            fighter.isHoldingDeadzone = false;
+
+          // Authoritative SP distance cap & zeroSpMoveFactor check
+          const budget = computeMoveSpBudget(fighter.sp, fighter.infiniteSpTicks, fighterCfg);
+          const allowedSteps = Number.isFinite(budget.maxTiles)
+            ? Math.min(requestedSteps, budget.maxTiles)
+            : requestedSteps;
+
+          if (allowedSteps > 0) {
+            // Authoritative 4-way grid cover raycast (stops cleanly in front of '#' cover or border)
+            const ray = traceCardinalGridPath(
+              this.config.map,
+              { x: curTileX, y: curTileY },
+              moveDir,
+              allowedSteps,
+            );
+
+            if (ray.targetTile !== null) {
+              const actualSteps = ray.pathTiles.length;
+              const totalSpCost = budget.isZeroSpLimp
+                ? fighter.sp
+                : Math.min(fighter.sp, actualSteps * budget.spCostPerTile);
+
+              fighter.isMoving = true;
+              fighter.moveDir = moveDir;
+              fighter.moveStartX = fighter.x;
+              fighter.moveStartY = fighter.y;
+              fighter.moveTargetX = ray.targetTile.x + 0.5;
+              fighter.moveTargetY = ray.targetTile.y + 0.5;
+              fighter.moveElapsedTicks = 0;
+              fighter.moveDurationTicks = budget.dashDurationTicks;
+              fighter.moveSpCostTotal = totalSpCost;
+              fighter.moveSpSpent = 0;
+              fighter.isHoldingDeadzone = false;
+            }
           }
         }
       }
@@ -235,6 +287,8 @@ export class SimulationWorld {
         if (fighter.moveElapsedTicks >= fighter.moveDurationTicks) {
           fighter.x = normalizeZero(fighter.moveTargetX);
           fighter.y = normalizeZero(fighter.moveTargetY);
+          const remainingSpCost = fighter.moveSpCostTotal - fighter.moveSpSpent;
+          fighter.sp = clampResource(fighter.sp - remainingSpCost, maxSp);
           fighter.isMoving = false;
           fighter.moveDir = null;
           fighter.moveStartX = null;
@@ -243,6 +297,8 @@ export class SimulationWorld {
           fighter.moveTargetY = null;
           fighter.moveElapsedTicks = 0;
           fighter.moveDurationTicks = 0;
+          fighter.moveSpCostTotal = 0;
+          fighter.moveSpSpent = 0;
         } else {
           // Quadratic ease-out: bursts rapidly out of origin and snaps crisply into target tile
           const u = fighter.moveElapsedTicks / fighter.moveDurationTicks;
@@ -253,6 +309,10 @@ export class SimulationWorld {
           fighter.y = normalizeZero(
             fighter.moveStartY + (fighter.moveTargetY - fighter.moveStartY) * eased,
           );
+          const targetSpSpent = fighter.moveSpCostTotal * eased;
+          const deltaSp = targetSpSpent - fighter.moveSpSpent;
+          fighter.sp = clampResource(fighter.sp - deltaSp, maxSp);
+          fighter.moveSpSpent = targetSpSpent;
         }
 
         fighter.vx = normalizeZero((fighter.x - fighter.prevX) * this.tickRate);
@@ -269,11 +329,18 @@ export class SimulationWorld {
         fighter.moveTargetY = null;
         fighter.moveElapsedTicks = 0;
         fighter.moveDurationTicks = 0;
+        fighter.moveSpCostTotal = 0;
+        fighter.moveSpSpent = 0;
         fighter.isHoldingDeadzone = input.holdInDeadzone;
         if (input.facingOverride !== null) {
           fighter.facing = input.facingOverride;
         }
       }
+
+      if (fighter.infiniteSpTicks > 0) {
+        fighter.infiniteSpTicks -= 1;
+      }
+      fighter.lowSpWarning = isLowSpWarning(fighter.sp, maxSp, lowSpWarningRatio);
     }
 
     this.tick += 1;

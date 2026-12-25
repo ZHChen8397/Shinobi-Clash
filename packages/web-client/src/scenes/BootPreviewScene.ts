@@ -5,8 +5,11 @@ import {
   MOUSE_BUTTON_LEFT,
   RateMonitor,
   SimulationWorld,
+  computeMoveSpBudget,
   type Direction4,
+  type FighterState,
   type GameConfigBundle,
+  type MovePreviewBudget,
 } from '@shinobi-clash/shared-sim';
 import {
   DebugOverlayController,
@@ -15,6 +18,7 @@ import {
   formatDebugTelemetryLines,
 } from '../debug/debugOverlayModel.js';
 import { DebugOverlayRenderer } from '../debug/DebugOverlayRenderer.js';
+import { ResourceHud } from '../ui/ResourceHud.js';
 
 const LOCAL_PLAYER_ID = 'player_1';
 
@@ -52,6 +56,8 @@ export class BootPreviewScene extends Phaser.Scene {
   private inputMapper!: InputMapper;
   private debugController!: DebugOverlayController;
   private debugOverlay!: DebugOverlayRenderer;
+  private resourceHud!: ResourceHud;
+  private lastTimeMs = 0;
 
   private previewGraphics!: Phaser.GameObjects.Graphics;
   private actorGraphics!: Phaser.GameObjects.Graphics;
@@ -99,6 +105,7 @@ export class BootPreviewScene extends Phaser.Scene {
 
     this.debugController = new DebugOverlayController(false);
     this.debugOverlay = new DebugOverlayRenderer(this, this.gameConfig);
+    this.resourceHud = new ResourceHud(this.gameConfig);
 
     this.previewGraphics = this.add.graphics().setDepth(15);
     this.actorGraphics = this.add.graphics().setDepth(20);
@@ -137,11 +144,12 @@ export class BootPreviewScene extends Phaser.Scene {
       .setDepth(35);
 
     const dashTicks = this.gameConfig.balance.fighter.dashDurationTicks;
+    const spPerTile = this.gameConfig.balance.fighter.moveSpCostPerTile;
     this.add
       .text(
         16,
         this.gameConfig.map.height * this.gameConfig.map.tileSizePx - 36,
-        `角色 1 格寬容圈內左鍵拖曳→放開即 4 方位 ${dashTicks}-Tick 衝刺 | 遇 # 掩體停於掩體前一格（無滑牆）| [F3] Debug 判定框與遙測 | [R] 重置`,
+        `左鍵拖曳→放開 4 方位 ${dashTicks}-Tick 衝刺（${spPerTile} SP/格，依技截斷距離）| [T] 測試 5s 無限技 | [F3] Debug | [R] 重置體技魂`,
         {
           fontSize: '12px',
           color: '#cbd5e1',
@@ -168,12 +176,25 @@ export class BootPreviewScene extends Phaser.Scene {
       this.world.step({ [LOCAL_PLAYER_ID]: input });
     });
 
+    this.lastTimeMs = time;
     this.lastAlpha = stepResult.alpha;
     this.lastTicksExecuted = stepResult.ticksExecuted;
     this.lastDroppedMs = stepResult.droppedMs;
 
     const stats = this.rateMonitor.recordFrame(time, stepResult.ticksExecuted);
     this.renderFrame(stats.simHz, stats.renderFps, this.lastAlpha);
+  }
+
+  private getMovePreviewBudget(player: FighterState): MovePreviewBudget {
+    const spBudget = computeMoveSpBudget(
+      player.sp,
+      player.infiniteSpTicks,
+      this.gameConfig.balance.fighter,
+    );
+    return {
+      maxMoveSteps: spBudget.maxTiles,
+      spCostPerTile: spBudget.spCostPerTile,
+    };
   }
 
   private updatePointerFromClientCoords(clientX: number, clientY: number): void {
@@ -213,7 +234,13 @@ export class BootPreviewScene extends Phaser.Scene {
       this.inputMapper.setPointerWorldPosition(pointer.x / tile, pointer.y / tile);
       const player = this.world.getFighter(LOCAL_PLAYER_ID);
       if (!player) return;
-      this.inputMapper.handlePointerUp(pointer.button, player.x, player.y, player.facing);
+      this.inputMapper.handlePointerUp(
+        pointer.button,
+        player.x,
+        player.y,
+        player.facing,
+        this.getMovePreviewBudget(player),
+      );
     });
 
     // Keep tracking & committing cleanly even if the user drags past canvas border before releasing
@@ -233,6 +260,7 @@ export class BootPreviewScene extends Phaser.Scene {
             player.x,
             player.y,
             player.facing,
+            this.getMovePreviewBudget(player),
           );
         } else {
           this.inputMapper.resetInput();
@@ -248,7 +276,12 @@ export class BootPreviewScene extends Phaser.Scene {
       }
       if (!event.repeat && event.code === 'KeyR') {
         this.inputMapper.resetInput();
-        this.world.resetFighterPosition(LOCAL_PLAYER_ID, spawn.x, spawn.y, 'E');
+        this.world.resetFighterPosition(LOCAL_PLAYER_ID, spawn.x, spawn.y, 'E', true);
+        return;
+      }
+      if (!event.repeat && event.code === 'KeyT') {
+        // S1.1-U1 sandbox test key: grant 5 seconds (150 ticks) of infinite SP (神水 preview)
+        this.world.grantInfiniteSp(LOCAL_PLAYER_ID, this.gameConfig.balance.tickRate * 5);
       }
     };
 
@@ -262,6 +295,7 @@ export class BootPreviewScene extends Phaser.Scene {
     window.addEventListener('blur', this.onWindowBlur);
 
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+      this.resourceHud.setDragging(false);
       if (this.onWindowPointerMove) {
         window.removeEventListener('pointermove', this.onWindowPointerMove);
       }
@@ -357,7 +391,12 @@ export class BootPreviewScene extends Phaser.Scene {
 
     const dragPreview =
       player && !player.isMoving
-        ? this.inputMapper.getDragPreview(player.x, player.y, player.facing)
+        ? this.inputMapper.getDragPreview(
+            player.x,
+            player.y,
+            player.facing,
+            this.getMovePreviewBudget(player),
+          )
         : null;
 
     if (player) {
@@ -405,18 +444,21 @@ export class BootPreviewScene extends Phaser.Scene {
           const cell = dragPreview.pathTiles[i];
           if (!cell) continue;
           const isFinal = i === dragPreview.pathTiles.length - 1;
-          this.previewGraphics.fillStyle(0x38bdf8, isFinal ? 0.36 : 0.18);
+          const tileColor = isFinal && dragPreview.spTruncated ? 0xf59e0b : 0x38bdf8;
+          const borderColor = isFinal && dragPreview.spTruncated ? 0xfcd34d : isFinal ? 0x7dd3fc : 0x38bdf8;
+          this.previewGraphics.fillStyle(tileColor, isFinal ? 0.36 : 0.18);
           this.previewGraphics.fillRect(cell.x * tile + 2, cell.y * tile + 2, tile - 4, tile - 4);
-          this.previewGraphics.lineStyle(isFinal ? 2.5 : 1.5, isFinal ? 0x7dd3fc : 0x38bdf8, isFinal ? 1 : 0.7);
+          this.previewGraphics.lineStyle(isFinal ? 2.5 : 1.5, borderColor, isFinal ? 1 : 0.7);
           this.previewGraphics.strokeRect(cell.x * tile + 2, cell.y * tile + 2, tile - 4, tile - 4);
         }
 
         const targetCenterX = (dragPreview.targetTile.x + 0.5) * tile;
         const targetCenterY = (dragPreview.targetTile.y + 0.5) * tile;
 
-        this.previewGraphics.lineStyle(2.5, 0x7dd3fc, 0.9);
+        const lineColor = dragPreview.spTruncated ? 0xfcd34d : 0x7dd3fc;
+        this.previewGraphics.lineStyle(2.5, lineColor, 0.9);
         this.previewGraphics.lineBetween(interpX, interpY, targetCenterX, targetCenterY);
-        this.previewGraphics.fillStyle(0xe0f2fe, 0.95);
+        this.previewGraphics.fillStyle(dragPreview.spTruncated ? 0xfef08a : 0xe0f2fe, 0.95);
         this.previewGraphics.fillCircle(targetCenterX, targetCenterY, 4.5);
 
         if (pointer !== null) {
@@ -425,10 +467,32 @@ export class BootPreviewScene extends Phaser.Scene {
         }
 
         const steps = dragPreview.pathTiles.length;
-        const suffix = dragPreview.blocked ? ' (掩體截斷)' : '';
+        const costLabel =
+          player.infiniteSpTicks > 0
+            ? '無限技'
+            : `-${Math.round(dragPreview.estimatedSpCost)} SP`;
+        const suffix = dragPreview.blocked
+          ? ' · 掩體截斷'
+          : dragPreview.spTruncated
+            ? ' · 技上限'
+            : '';
         this.targetDistanceLabel
-          .setText(`${directionArrowSymbol(dragPreview.direction)} ${steps} 格${suffix}`)
+          .setText(`${directionArrowSymbol(dragPreview.direction)} ${steps} 格 (${costLabel}${suffix})`)
+          .setColor(dragPreview.spTruncated ? '#fef08a' : '#e0f2fe')
+          .setBackgroundColor(dragPreview.spTruncated ? '#78350fe6' : '#0c4a6ee6')
           .setPosition(targetCenterX, dragPreview.targetTile.y * tile - 4)
+          .setVisible(true);
+      }
+
+      // 2a. Out-of-SP warning when dragging outside deadzone with 0 reachable tiles
+      if (dragPreview && !dragPreview.inDeadzone && dragPreview.spInsufficient) {
+        this.previewGraphics.lineStyle(2.5, 0xef4444, 0.95);
+        this.previewGraphics.strokeCircle(interpX, interpY, radiusPx + 7);
+        this.targetDistanceLabel
+          .setText('技不足 · 強制停步（[R] 回滿 / U2 集氣）')
+          .setColor('#fecaca')
+          .setBackgroundColor('#7f1d1df0')
+          .setPosition(interpX, interpY - startRadiusPx - 8)
           .setVisible(true);
       }
 
@@ -445,9 +509,11 @@ export class BootPreviewScene extends Phaser.Scene {
         this.previewGraphics.lineBetween(bx + pad, by + pad, bx + tile - pad, by + tile - pad);
         this.previewGraphics.lineBetween(bx + tile - pad, by + pad, bx + pad, by + tile - pad);
 
-        if (dragPreview.targetTile === null) {
+        if (dragPreview.targetTile === null && !dragPreview.spInsufficient) {
           this.targetDistanceLabel
             .setText('掩體阻擋')
+            .setColor('#fecaca')
+            .setBackgroundColor('#7f1d1de6')
             .setPosition(bx + tile * 0.5, by - 4)
             .setVisible(true);
         }
@@ -496,10 +562,37 @@ export class BootPreviewScene extends Phaser.Scene {
       }
 
       // 5. Ninja body
+      if (player.infiniteSpTicks > 0) {
+        this.actorGraphics.lineStyle(3, 0x22d3ee, 0.8);
+        this.actorGraphics.strokeCircle(interpX, interpY, radiusPx + 4);
+      } else if (player.lowSpWarning) {
+        const pulse = 0.45 + 0.55 * Math.sin(this.lastTimeMs * 0.015);
+        this.actorGraphics.lineStyle(2.5, 0xef4444, pulse);
+        this.actorGraphics.strokeCircle(interpX, interpY, radiusPx + 4);
+      }
       this.actorGraphics.fillStyle(player.isMoving ? 0xf97316 : 0xef4444, 0.95);
       this.actorGraphics.fillCircle(interpX, interpY, radiusPx);
       this.actorGraphics.lineStyle(2, 0xfef2f2, 1);
       this.actorGraphics.strokeCircle(interpX, interpY, radiusPx);
+
+      // 5b. Compact overhead/underfoot SP gauge directly below the ninja
+      const miniBarW = 34;
+      const miniBarH = 4;
+      const miniBarX = interpX - miniBarW / 2;
+      const miniBarY = interpY + radiusPx + 6;
+      const spRatio = Math.max(0, Math.min(1, player.sp / this.gameConfig.balance.fighter.maxSp));
+      this.actorGraphics.fillStyle(0x020617, 0.85);
+      this.actorGraphics.fillRect(miniBarX - 1, miniBarY - 1, miniBarW + 2, miniBarH + 2);
+      if (spRatio > 0) {
+        const miniColor =
+          player.infiniteSpTicks > 0
+            ? 0x22d3ee
+            : player.lowSpWarning
+              ? 0xef4444
+              : 0x38bdf8;
+        this.actorGraphics.fillStyle(miniColor, 1);
+        this.actorGraphics.fillRect(miniBarX, miniBarY, Math.round(miniBarW * spRatio), miniBarH);
+      }
 
       // 6. 4-way facing chevron
       const displayFacing =
@@ -542,6 +635,7 @@ export class BootPreviewScene extends Phaser.Scene {
     });
 
     this.debugOverlay.render(debugEnabled, snapshot);
+    this.resourceHud.render(player, this.lastTimeMs, this.inputMapper.isDragArmed());
     this.telemetryText.setText(
       debugEnabled
         ? formatDebugTelemetryLines(snapshot).join('\n')
