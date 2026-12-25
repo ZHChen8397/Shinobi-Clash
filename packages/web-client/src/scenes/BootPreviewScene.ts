@@ -39,6 +39,7 @@ const CENTER_LANE_BLUE_TILE: TileCoord = { x: 11, y: 7 };
 
 const BLUE_ATTACK_TELEGRAPH_TICKS = 18; // 0.6s clear telegraph before Blue launches an active dash
 const BLUE_ATTACK_INTERVAL_TICKS = 75; // 2.5s cadence in auto-attack mode
+const ATTACK_RETRIGGER_BUFFER_TICKS = 3; // 100ms micro-buffer at the end of recovery/cooldown for crisp consecutive swings
 
 type DummySparringMode = 'idle' | 'clash_0t' | 'late_2t' | 'blue_attack';
 
@@ -305,10 +306,15 @@ export class BootPreviewScene extends Phaser.Scene {
     const nextWeaponId: WeaponId = player.weaponId === 'kunai' ? 'katana' : 'kunai';
     const nextCfg = this.gameConfig.weapons[nextWeaponId];
     this.inputMapper.requestWeaponSwitch(nextWeaponId);
+    const cadenceTicks =
+      nextCfg.startupTicks +
+      nextCfg.activeTicks +
+      nextCfg.recoveryTicks +
+      nextCfg.cooldownTicks;
     this.spawnFloatingBanner(
       player.x,
       player.y,
-      `切換武器：${nextCfg.name}（${nextCfg.hitCells.length} 格 / ${nextCfg.startupTicks}-${nextCfg.activeTicks}-${nextCfg.recoveryTicks}T / ${nextCfg.spCost} SP）`,
+      `切換武器：${nextCfg.name}（${nextCfg.hitCells.length} 格 / 硬直 ${nextCfg.recoveryTicks}T / 週期 ${cadenceTicks}T / ${nextCfg.spCost} SP）`,
       nextWeaponId === 'katana' ? '#ddd6fe' : '#bae6fd',
       nextWeaponId === 'katana' ? '#312e81f2' : '#0c4a6ef2',
       780,
@@ -665,6 +671,15 @@ export class BootPreviewScene extends Phaser.Scene {
     }
   }
 
+  private getRemainingTicksBeforeNextAttack(fighter: FighterState): number {
+    if (fighter.attackPhase !== 'none' && fighter.attackWeaponId !== null) {
+      const activeWeapon = this.gameConfig.weapons[fighter.attackWeaponId];
+      const remainingBodyTicks = Math.max(0, fighter.attackTotalTicks - fighter.attackTick);
+      return remainingBodyTicks + activeWeapon.cooldownTicks;
+    }
+    return fighter.attackCooldownTicks;
+  }
+
   update(time: number, delta: number): void {
     this.lastTimeMs = time;
 
@@ -678,6 +693,11 @@ export class BootPreviewScene extends Phaser.Scene {
       const isMidAttackNotEnding =
         player.attackPhase !== 'none' && player.attackTick < player.attackTotalTicks;
       const playerActionLocked = isHardLocked || isMidAttackNotEnding;
+      const remainingBeforeAttack = this.getRemainingTicksBeforeNextAttack(player);
+      const retainPendingAttack =
+        !isHardLocked &&
+        remainingBeforeAttack > 0 &&
+        remainingBeforeAttack <= ATTACK_RETRIGGER_BUFFER_TICKS;
 
       if ((player.staggerTicks > 0 || player.respawnTicks > 0) && this.inputMapper.isDragArmed()) {
         this.inputMapper.resetInput();
@@ -687,7 +707,10 @@ export class BootPreviewScene extends Phaser.Scene {
         player.y,
         player.facing,
         playerActionLocked,
-        { retainPendingMove: isMidAttackNotEnding },
+        {
+          retainPendingMove: isMidAttackNotEnding,
+          retainPendingAttack,
+        },
       );
       const dummyInput = this.computeDummyInput(player, playerInput, dummy);
 
@@ -747,9 +770,9 @@ export class BootPreviewScene extends Phaser.Scene {
       if (!player) return;
       const canAttack =
         !player.isMoving &&
-        player.attackPhase === 'none' &&
         player.staggerTicks === 0 &&
-        player.respawnTicks === 0;
+        player.respawnTicks === 0 &&
+        this.getRemainingTicksBeforeNextAttack(player) <= ATTACK_RETRIGGER_BUFFER_TICKS;
       if (pointer.button === MOUSE_BUTTON_RIGHT) {
         this.inputMapper.triggerAttack(canAttack);
         return;
@@ -817,9 +840,9 @@ export class BootPreviewScene extends Phaser.Scene {
         if (!player) return;
         const canAct =
           !player.isMoving &&
-          player.attackPhase === 'none' &&
           player.staggerTicks === 0 &&
-          player.respawnTicks === 0;
+          player.respawnTicks === 0 &&
+          this.getRemainingTicksBeforeNextAttack(player) <= ATTACK_RETRIGGER_BUFFER_TICKS;
         this.inputMapper.triggerAttack(canAct);
         return;
       }
@@ -1048,14 +1071,45 @@ export class BootPreviewScene extends Phaser.Scene {
     }
   }
 
-  private renderWeaponFsmPreview(fighter: FighterState, interpX: number, interpY: number): void {
+  private renderWeaponFsmPreview(
+    fighter: FighterState,
+    interpX: number,
+    interpY: number,
+    alpha: number,
+  ): void {
+    const tile = this.gameConfig.map.tileSizePx;
+    const radiusPx = fighter.radius * tile;
+
     if (fighter.attackPhase === 'none' || fighter.attackWeaponId === null || fighter.attackDir === null) {
+      // Subtle smooth radial cooldown indicator when movement is free but weapon is on post-recovery cooldown
+      if (fighter.attackCooldownTicks > 0 && fighter.attackCooldownTotalTicks > 0) {
+        const remainRatio = Math.max(
+          0,
+          Math.min(1, (fighter.attackCooldownTicks - alpha) / fighter.attackCooldownTotalTicks),
+        );
+        if (remainRatio > 0.01) {
+          this.actorGraphics.lineStyle(2, 0x94a3b8, 0.55);
+          this.actorGraphics.beginPath();
+          this.actorGraphics.arc(
+            interpX,
+            interpY,
+            radiusPx + 4,
+            -Math.PI / 2,
+            -Math.PI / 2 + Math.PI * 2 * remainRatio,
+            false,
+          );
+          this.actorGraphics.strokePath();
+        }
+      }
       return;
     }
 
-    const tile = this.gameConfig.map.tileSizePx;
     const weapon = this.gameConfig.weapons[fighter.attackWeaponId];
     const frame = resolveWeaponAttackFrame(weapon, fighter.attackTick);
+    const smoothProgress = Math.max(
+      0,
+      Math.min(1, (frame.phaseTick - 1 + alpha) / Math.max(1, frame.phaseTotalTicks)),
+    );
     const originTile: TileCoord = {
       x: Math.floor(fighter.x),
       y: Math.floor(fighter.y),
@@ -1063,12 +1117,11 @@ export class BootPreviewScene extends Phaser.Scene {
     const hitTiles = resolveWeaponHitTiles(originTile, fighter.attackDir, weapon, this.gameConfig.map);
     const dir = directionToUnitVector(fighter.attackDir);
     const baseAngle = Math.atan2(dir.y, dir.x);
-    const radiusPx = fighter.radius * tile;
     const isKatana = weapon.id === 'katana';
 
     if (frame.phase === 'startup') {
-      // Preview upcoming 9-grid cells faintly during startup so reach & shape are WYSIWYG
-      const ratio = frame.phaseTick / Math.max(1, frame.phaseTotalTicks);
+      // Smooth sub-tick interpolated startup preview so 60/144/240Hz displays stay fluid
+      const ratio = smoothProgress;
       for (const cell of hitTiles.activeTiles) {
         const cx = cell.x * tile;
         const cy = cell.y * tile;
@@ -1124,8 +1177,7 @@ export class BootPreviewScene extends Phaser.Scene {
       this.actorGraphics.strokePath();
     } else if (frame.phase === 'active') {
       // WYSIWYG 9-grid active tiles highlight (Kunai 1-tile vs Katana 3-tile cleave)
-      const progress = frame.phaseTick / Math.max(1, frame.phaseTotalTicks);
-      const fade = 1 - (progress - 1 / Math.max(1, frame.phaseTotalTicks)) * 0.25;
+      const fade = 1 - smoothProgress * 0.28;
       const outerColor = isKatana ? 0xfbbf24 : 0x38bdf8;
       const coreColor = 0xfef9c3;
 
@@ -1160,22 +1212,30 @@ export class BootPreviewScene extends Phaser.Scene {
       if (hitTiles.activeTiles.length > 0) {
         const arcRadius = isKatana ? tile * 1.32 : tile * 1.05;
         const spread = isKatana ? 0.92 : 0.42;
+        const sweepEnd = baseAngle - spread + spread * 2 * Math.min(1, 0.45 + smoothProgress * 0.65);
 
         this.fxGraphics.lineStyle(isKatana ? 9 : 6, outerColor, 0.72 * fade);
         this.fxGraphics.beginPath();
-        this.fxGraphics.arc(interpX, interpY, arcRadius, baseAngle - spread, baseAngle + spread, false);
+        this.fxGraphics.arc(interpX, interpY, arcRadius, baseAngle - spread, sweepEnd, false);
         this.fxGraphics.strokePath();
 
         this.fxGraphics.lineStyle(isKatana ? 3.5 : 2.5, coreColor, 1 * fade);
         this.fxGraphics.beginPath();
-        this.fxGraphics.arc(interpX, interpY, arcRadius + 2, baseAngle - spread * 0.92, baseAngle + spread * 0.92, false);
+        this.fxGraphics.arc(
+          interpX,
+          interpY,
+          arcRadius + 2,
+          baseAngle - spread * 0.92,
+          Math.min(baseAngle + spread * 0.92, sweepEnd),
+          false,
+        );
         this.fxGraphics.strokePath();
       }
     } else if (frame.phase === 'recovery') {
       // Strictly NO solid slash arc during recovery (visuals stay 100% synced to active ticks!)
-      const ratio = 1 - frame.phaseTick / Math.max(1, frame.phaseTotalTicks);
+      const ratio = 1 - smoothProgress;
       const ringColor = fighter.attackStepCancelOpen ? 0x34d399 : 0x94a3b8;
-      this.actorGraphics.lineStyle(2.5, ringColor, 0.55 + 0.35 * ratio);
+      this.actorGraphics.lineStyle(2.5, ringColor, 0.45 + 0.4 * ratio);
       this.actorGraphics.strokeCircle(interpX, interpY, radiusPx + 5);
     }
   }
@@ -1740,10 +1800,14 @@ export class BootPreviewScene extends Phaser.Scene {
     }
 
     this.renderEffects();
-    if (player && player.respawnTicks === 0 && player.attackPhase !== 'none') {
+    if (
+      player &&
+      player.respawnTicks === 0 &&
+      (player.attackPhase !== 'none' || player.attackCooldownTicks > 0)
+    ) {
       const interpX = (player.prevX + (player.x - player.prevX) * alpha) * tile;
       const interpY = (player.prevY + (player.y - player.prevY) * alpha) * tile;
-      this.renderWeaponFsmPreview(player, interpX, interpY);
+      this.renderWeaponFsmPreview(player, interpX, interpY, alpha);
     }
 
     const snapshot = buildDebugOverlaySnapshot({

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  getWeaponCadenceTicks,
   loadDefaultGameConfig,
   validateBalanceConfig,
   validateGameConfig,
@@ -30,8 +31,8 @@ describe('[S0.1] shared-sim — 資料驅動設定與驗證', () => {
     const { balance, weapons } = loadDefaultGameConfig();
     const tickSec = 1 / balance.tickRate;
 
-    const kunaiCycleSec = (weapons.kunai.startupTicks + weapons.kunai.activeTicks + weapons.kunai.recoveryTicks) * tickSec;
-    const katanaCycleSec = (weapons.katana.startupTicks + weapons.katana.activeTicks + weapons.katana.recoveryTicks) * tickSec;
+    const kunaiCycleSec = getWeaponCadenceTicks(weapons.kunai) * tickSec;
+    const katanaCycleSec = getWeaponCadenceTicks(weapons.katana) * tickSec;
 
     const kunaiDps = weapons.kunai.damage / kunaiCycleSec;
     const katanaDps = weapons.katana.damage / katanaCycleSec;
@@ -92,6 +93,10 @@ describe('[S0.1] shared-sim — 資料驅動設定與驗證', () => {
     const badWeapons = structuredClone(config.weapons);
     badWeapons.kunai.startupTicks = 2.5;
     expect(validateWeaponsConfig(badWeapons).length).toBeGreaterThan(0);
+
+    const badWeaponCooldown = structuredClone(config.weapons);
+    badWeaponCooldown.kunai.cooldownTicks = -1;
+    expect(validateWeaponsConfig(badWeaponCooldown).length).toBeGreaterThan(0);
 
     const badWeaponCancel = structuredClone(config.weapons);
     badWeaponCancel.kunai.stepCancelWindowTicks = badWeaponCancel.kunai.recoveryTicks + 1;

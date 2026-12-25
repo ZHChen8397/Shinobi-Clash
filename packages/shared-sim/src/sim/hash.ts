@@ -89,6 +89,8 @@ export function computeWorldStateHash(snapshot: WorldSnapshot): string {
     hasher.writeFloat64(f.attackSpPaid);
     hasher.writeBool(f.attackRefunded);
     hasher.writeBool(f.attackStepCancelOpen);
+    hasher.writeInt32(f.attackCooldownTicks);
+    hasher.writeInt32(f.attackCooldownTotalTicks);
     hasher.writeBool(f.isMoving);
     hasher.writeString(f.moveKind);
     hasher.writeInt32(f.moveStartTick);

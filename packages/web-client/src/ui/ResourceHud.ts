@@ -30,6 +30,7 @@ export class ResourceHud {
   private readonly blueScoreEl: HTMLElement | null;
   private readonly weaponSlotEl: HTMLButtonElement | null;
   private readonly weaponNameEl: HTMLElement | null;
+  private readonly weaponCdFillEl: HTMLElement | null;
 
   constructor(config: GameConfigBundle) {
     this.config = config;
@@ -50,6 +51,7 @@ export class ResourceHud {
       ? (document.getElementById('hud-weapon-slot') as HTMLButtonElement | null)
       : null;
     this.weaponNameEl = hasDocument ? document.getElementById('hud-weapon-name') : null;
+    this.weaponCdFillEl = hasDocument ? document.getElementById('hud-weapon-cd-fill') : null;
 
     if (this.spWarnTickEl) {
       const pct = Math.round(config.balance.fighter.lowSpWarningRatio * 100);
@@ -169,6 +171,13 @@ export class ResourceHud {
       equippedWeapon,
     );
 
+    const isOnCooldown = fighter.attackPhase === 'none' && fighter.attackCooldownTicks > 0;
+    const cdRatio =
+      isOnCooldown && fighter.attackCooldownTotalTicks > 0
+        ? Math.max(0, Math.min(1, fighter.attackCooldownTicks / fighter.attackCooldownTotalTicks))
+        : 0;
+    const cdSec = (fighter.attackCooldownTicks / this.config.balance.tickRate).toFixed(2);
+
     if (this.weaponSlotEl) {
       this.weaponSlotEl.classList.toggle('katana', fighter.weaponId === 'katana');
       this.weaponSlotEl.classList.toggle('startup', fighter.attackPhase === 'startup');
@@ -178,14 +187,20 @@ export class ResourceHud {
         'cancel-open',
         fighter.attackPhase === 'recovery' && fighter.attackStepCancelOpen,
       );
+      this.weaponSlotEl.classList.toggle('cooldown', isOnCooldown);
       this.weaponSlotEl.classList.toggle(
         'no-sp',
-        fighter.attackPhase === 'none' && !canAffordWeapon,
+        fighter.attackPhase === 'none' && !isOnCooldown && !canAffordWeapon,
       );
+    }
+    if (this.weaponCdFillEl) {
+      this.weaponCdFillEl.style.height = isOnCooldown ? `${(cdRatio * 100).toFixed(1)}%` : '0%';
     }
     if (this.weaponNameEl) {
       const costText = fighter.infiniteSpTicks > 0 ? '免費' : `${equippedWeapon.spCost}SP`;
-      this.weaponNameEl.textContent = `${equippedWeapon.name} ${costText}`;
+      this.weaponNameEl.textContent = isOnCooldown
+        ? `${equippedWeapon.name} ${cdSec}s`
+        : `${equippedWeapon.name} ${costText}`;
     }
 
     if (this.statusEl) {
@@ -234,9 +249,13 @@ export class ResourceHud {
         this.statusEl.textContent = `低技跛行 · 限 1 格 (${budget.dashDurationTicks}T)`;
       } else if (fighter.lowSpWarning) {
         this.statusEl.classList.add('warn');
-        this.statusEl.textContent = `低技警告 · 可衝 ${budget.maxTiles} 格 (${fighterCfg.moveSpCostPerTile} SP/格)`;
+        this.statusEl.textContent = isOnCooldown
+          ? `低技警告 · 可衝 ${budget.maxTiles} 格 · 揮刀冷卻 ${cdSec}s`
+          : `低技警告 · 可衝 ${budget.maxTiles} 格 (${fighterCfg.moveSpCostPerTile} SP/格)`;
       } else {
-        this.statusEl.textContent = `可衝 ${budget.maxTiles} 格 · ${fighterCfg.moveSpCostPerTile} SP/格`;
+        this.statusEl.textContent = isOnCooldown
+          ? `可衝 ${budget.maxTiles} 格 · 揮刀冷卻 ${cdSec}s`
+          : `可衝 ${budget.maxTiles} 格 · ${fighterCfg.moveSpCostPerTile} SP/格`;
       }
     }
   }

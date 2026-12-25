@@ -10,12 +10,13 @@
     ],
     "startupTicks": 2,
     "activeTicks": 2,
-    "recoveryTicks": 3,
+    "recoveryTicks": 1,
+    "cooldownTicks": 14,
     "damage": 14,
     "spCost": 3,
     "spRefundOnHit": true,
     "stepCancelable": true,
-    "stepCancelWindowTicks": 2,
+    "stepCancelWindowTicks": 1,
     "canDeflectProjectile": true
   },
   "katana": {
@@ -30,13 +31,14 @@
       { "forward": 1, "lateral": 1 }
     ],
     "startupTicks": 3,
-    "activeTicks": 4,
-    "recoveryTicks": 6,
+    "activeTicks": 3,
+    "recoveryTicks": 1,
+    "cooldownTicks": 25,
     "damage": 22,
     "spCost": 5,
     "spRefundOnHit": true,
     "stepCancelable": true,
-    "stepCancelWindowTicks": 4,
+    "stepCancelWindowTicks": 1,
     "canDeflectProjectile": true
   }
 }

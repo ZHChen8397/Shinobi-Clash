@@ -4,6 +4,7 @@ import {
   InputMapper,
   MOUSE_BUTTON_LEFT,
   SimulationWorld,
+  getWeaponCadenceTicks,
   getWeaponTotalTicks,
   loadDefaultGameConfig,
   resolveWeaponAttackFrame,
@@ -75,6 +76,43 @@ describe('[S1.2-U1] shared-sim — 雙武器九宮格 FSM、右鍵零延遲輸�
     mapper.triggerAttack(true);
     expect(mapper.sampleInput(dashing.x, dashing.y, dashing.facing, true).attackCommand).toBe(false);
     expect(mapper.sampleInput(dashing.x, dashing.y, dashing.facing, false).attackCommand).toBe(false);
+
+    // Same-tick Mode 2 combo: holding left-drag, tap RMB then release LMB within the SAME 33ms tick
+    // must preserve the newly released move and launch it with 0 dead ticks on recovery completion!
+    const world2 = new SimulationWorld(config);
+    world2.spawnFighter({ id: 'p1', team: 'red', tile: { x: 6, y: 7 }, facing: 'E', weaponId: 'katana' });
+    const mapper2 = new InputMapper({
+      dragStartRadiusTiles: config.balance.fighter.dragStartRadiusTiles,
+      dragDeadzoneTiles: config.balance.fighter.dragDeadzoneTiles,
+      map: config.map,
+    });
+    mapper2.setPointerWorldPosition(6.6, 7.5);
+    expect(mapper2.handlePointerDown(MOUSE_BUTTON_LEFT, 6.5, 7.5, true)).toBe(true);
+    mapper2.setPointerWorldPosition(10.4, 7.5);
+    expect(mapper2.triggerAttack(true)).toBe(true);
+    expect(mapper2.handlePointerUp(MOUSE_BUTTON_LEFT, 6.5, 7.5, 'E')).toBe(true);
+    expect(mapper2.getQueuedMoveCommand()).toEqual({ x: 10, y: 7 });
+
+    const sameTickSample = mapper2.sampleInput(6.5, 7.5, 'E', false);
+    expect(sameTickSample.attackCommand).toBe(true);
+    expect(sameTickSample.moveCommand).toBeNull();
+    expect(mapper2.getQueuedMoveCommand()).toEqual({ x: 10, y: 7 });
+    world2.step({ p1: sameTickSample });
+
+    for (let i = 1; i < getWeaponTotalTicks(config.weapons.katana); i += 1) {
+      const f = world2.getFighter('p1')!;
+      const isMidNotEnding = f.attackPhase !== 'none' && f.attackTick < f.attackTotalTicks;
+      const inp = mapper2.sampleInput(f.x, f.y, f.facing, isMidNotEnding, {
+        retainPendingMove: isMidNotEnding,
+      });
+      world2.step({ p1: inp });
+    }
+    const postKatana = world2.getFighter('p1')!;
+    const dashLaunch = mapper2.sampleInput(postKatana.x, postKatana.y, postKatana.facing, false);
+    expect(dashLaunch.moveCommand).toEqual({ x: 10, y: 7 });
+    world2.step({ p1: dashLaunch });
+    expect(world2.getFighter('p1')!.isMoving).toBe(true);
+    expect(world2.getFighter('p1')!.moveTargetX).toBe(10.5);
   });
 
   it('左鍵按住不放期間右鍵揮刀（方案 1）：死區外應維持拖曳預覽待放開才衝刺，死區內應中斷集氣且收刀後重走 5T 起手', () => {
@@ -117,8 +155,13 @@ describe('[S1.2-U1] shared-sim — 雙武器九宮格 FSM、右鍵零延遲輸�
     });
 
     // Now pull pointer back into deadzone while still holding left button -> charge startup (5T) -> charging
+    // Also wait out any remaining post-recovery weapon cooldown before testing Case 2's emergency slash
     mapper.setPointerWorldPosition(6.6, 7.5);
-    for (let i = 0; i <= config.balance.charge.startupTicks + 1; i += 1) {
+    const chargeAndCooldownTicks = Math.max(
+      config.balance.charge.startupTicks + 2,
+      config.weapons.kunai.cooldownTicks,
+    );
+    for (let i = 0; i < chargeAndCooldownTicks; i += 1) {
       const f = world.getFighter('p1')!;
       world.step({ p1: mapper.sampleInput(f.x, f.y, f.facing, false) });
     }
@@ -262,7 +305,8 @@ describe('[S1.2-U1] shared-sim — 雙武器九宮格 FSM、右鍵零延遲輸�
 
     expect(observedPhases).toEqual(expectedPhaseSeq(kunai));
 
-    // Exact tick after recovery ends: immediately switch to Katana & slash East
+    // Exact tick after recovery ends: body is IMMEDIATELY unlocked (can switch weapon & turn/move),
+    // while post-recovery attackCooldownTicks blocks re-swinging and is NOT reset by weapon switch!
     world.step({
       p1: {
         moveCommand: null,
@@ -272,6 +316,39 @@ describe('[S1.2-U1] shared-sim — 雙武器九宮格 FSM、右鍵零延遲輸�
         weaponSwitch: 'katana',
       },
     });
+    const postRecovery = world.getFighter('p1')!;
+    expect(postRecovery.weaponId).toBe('katana');
+    expect(postRecovery.attackPhase).toBe('none');
+    expect(postRecovery.facing).toBe('E');
+
+    if (kunai.cooldownTicks > 0) {
+      expect(postRecovery.attackCooldownTicks).toBe(kunai.cooldownTicks - 1);
+      // Wait remaining cooldown ticks; attacking during cooldown must stay blocked
+      for (let c = 1; c < kunai.cooldownTicks; c += 1) {
+        world.step({
+          p1: {
+            moveCommand: null,
+            holdInDeadzone: false,
+            facingOverride: 'E',
+            attackCommand: true,
+            weaponSwitch: null,
+          },
+        });
+        expect(world.getFighter('p1')!.attackPhase).toBe('none');
+      }
+      expect(world.getFighter('p1')!.attackCooldownTicks).toBe(0);
+      // Exact tick cooldown hits 0 (total cadence = 2+2+4+11 = 19T): Katana swing launches cleanly
+      world.step({
+        p1: {
+          moveCommand: null,
+          holdInDeadzone: false,
+          facingOverride: 'E',
+          attackCommand: true,
+          weaponSwitch: null,
+        },
+      });
+    }
+
     const katanaStart = world.getFighter('p1')!;
     const katanaTotal = getWeaponTotalTicks(katana);
     expect(katanaStart.weaponId).toBe('katana');
@@ -294,6 +371,66 @@ describe('[S1.2-U1] shared-sim — 雙武器九宮格 FSM、右鍵零延遲輸�
     expect(done.attackWeaponId).toBeNull();
     expect(done.attackTick).toBe(0);
     expect(done.attackStepCancelOpen).toBe(false);
+    expect(done.attackCooldownTicks).toBe(Math.max(0, katana.cooldownTicks - 1));
+  });
+
+  it('收招硬直與揮刀冷卻分離＋冷卻尾端微緩衝：收招後應立即解鎖移動／集氣而不卡頓，且冷卻尾端點擊應於就緒當 Tick 精準出刀', () => {
+    const config = loadDefaultGameConfig();
+    const { katana } = config.weapons;
+    const world = new SimulationWorld(config);
+    world.spawnFighter({ id: 'p1', team: 'red', tile: { x: 6, y: 7 }, facing: 'E', weaponId: 'katana' });
+
+    const mapper = new InputMapper({
+      dragStartRadiusTiles: config.balance.fighter.dragStartRadiusTiles,
+      dragDeadzoneTiles: config.balance.fighter.dragDeadzoneTiles,
+      map: config.map,
+    });
+
+    // Launch Katana swing at tick 0
+    world.step({
+      p1: { moveCommand: null, holdInDeadzone: false, facingOverride: 'E', attackCommand: true },
+    });
+    // Advance remaining body animation ticks (ticks 2..total)
+    for (let i = 1; i < getWeaponTotalTicks(katana); i += 1) {
+      world.step({ p1: IDLE_FIGHTER_INPUT });
+    }
+
+    // Immediately on recovery completion tick, fighter can dash freely while weapon cooldown ticks down!
+    world.step({
+      p1: { moveCommand: { x: 9, y: 7 }, holdInDeadzone: false, facingOverride: null },
+    });
+    const dashingOnCooldown = world.getFighter('p1')!;
+    expect(dashingOnCooldown.attackPhase).toBe('none');
+    expect(dashingOnCooldown.isMoving).toBe(true);
+    expect(dashingOnCooldown.moveDir).toBe('E');
+    expect(dashingOnCooldown.attackCooldownTicks).toBe(katana.cooldownTicks - 1);
+
+    // Let dash finish and cooldown drain down to 2 ticks remaining
+    while (world.getFighter('p1')!.attackCooldownTicks > 2) {
+      world.step({ p1: IDLE_FIGHTER_INPUT });
+    }
+    const nearReady = world.getFighter('p1')!;
+    expect(nearReady.isMoving).toBe(false);
+    expect(nearReady.attackCooldownTicks).toBe(2);
+
+    // Click right-mouse 2 ticks before cooldown finishes -> buffered via retainPendingAttack and fires on exact tick 0!
+    mapper.setPointerWorldPosition(nearReady.x, nearReady.y - 2);
+    expect(mapper.triggerAttack(true)).toBe(true);
+    for (let i = 0; i < 2; i += 1) {
+      const f = world.getFighter('p1')!;
+      const inp = mapper.sampleInput(f.x, f.y, f.facing, false, { retainPendingAttack: true });
+      expect(inp.attackCommand).toBe(false);
+      world.step({ p1: inp });
+    }
+    const readyFighter = world.getFighter('p1')!;
+    expect(readyFighter.attackCooldownTicks).toBe(0);
+    const fireInp = mapper.sampleInput(readyFighter.x, readyFighter.y, readyFighter.facing, false, {
+      retainPendingAttack: false,
+    });
+    expect(fireInp.attackCommand).toBe(true);
+    world.step({ p1: fireInp });
+    expect(world.getFighter('p1')!.attackPhase).toBe('startup');
+    expect(world.getFighter('p1')!.attackDir).toBe('N');
   });
 
   it('武器微額耗技（苦無 3 SP／太刀 5 SP）、技不足拒絕與無限技免費揮砍：應精準扣技、SP 不足時發出 weapon_attack_denied 且不進入前搖', () => {
@@ -335,7 +472,7 @@ describe('[S1.2-U1] shared-sim — 雙武器九宮格 FSM、右鍵零延遲輸�
     expect(world.getFighter('p1')!.sp).toBe(1);
     expect(world.getFighter('p1')!.attackSpPaid).toBe(3);
 
-    for (let i = 1; i <= getWeaponTotalTicks(config.weapons.kunai); i += 1) {
+    for (let i = 1; i < getWeaponCadenceTicks(config.weapons.kunai); i += 1) {
       world.step({ p1: IDLE_FIGHTER_INPUT });
     }
     world.grantInfiniteSp('p1', 30);
@@ -460,7 +597,7 @@ describe('[S1.2-U1] shared-sim — 雙武器九宮格 FSM、右鍵零延遲輸�
         const p1 = world.getFighter('p1')!;
         let p1Input: FighterInput = IDLE_FIGHTER_INPUT;
 
-        if (t % 90 === 5) {
+        if (t % 110 === 5) {
           p1Input = {
             moveCommand: null,
             holdInDeadzone: false,
@@ -468,14 +605,14 @@ describe('[S1.2-U1] shared-sim — 雙武器九宮格 FSM、右鍵零延遲輸�
             attackCommand: true,
             weaponSwitch: p1.weaponId === 'kunai' ? 'katana' : 'kunai',
           };
-        } else if (t % 25 === 0) {
+        } else if (t % 35 === 0) {
           p1Input = {
             moveCommand: null,
             holdInDeadzone: false,
-            facingOverride: (['N', 'E', 'S', 'W'] as const)[(t / 25) % 4]!,
+            facingOverride: (['N', 'E', 'S', 'W'] as const)[(t / 35) % 4]!,
             attackCommand: true,
           };
-        } else if (t % 60 === 35 && p1.sp >= 24) {
+        } else if (t % 60 === 20 && p1.sp >= 24) {
           const nextX = p1.x < 7 ? 7 : 4;
           p1Input = {
             moveCommand: { x: nextX, y: 7 },

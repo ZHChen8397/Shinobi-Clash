@@ -111,9 +111,10 @@ export function validateWeaponsConfig(weapons: WeaponsConfigMap): string[] {
     if (
       !isPositiveInt(weapon.startupTicks) ||
       !isPositiveInt(weapon.activeTicks) ||
-      !isPositiveInt(weapon.recoveryTicks)
+      !isPositiveInt(weapon.recoveryTicks) ||
+      !isNonNegativeInt(weapon.cooldownTicks)
     ) {
-      errors.push(`武器 ${key} 的前搖/判定/後搖必須為正整數 Tick`);
+      errors.push(`武器 ${key} 的前搖/判定/後搖必須為正整數 Tick，且冷卻必須為非負整數 Tick`);
     }
     if (weapon.rangeTiles <= 0 || weapon.widthTiles <= 0 || weapon.damage <= 0 || weapon.spCost < 0) {
       errors.push(`武器 ${key} 的範圍/傷害/耗技數值不合法`);

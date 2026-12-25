@@ -44,6 +44,10 @@ export interface FighterState {
   attackSpPaid: number;
   attackRefunded: boolean;
   attackStepCancelOpen: boolean;
+  /** Remaining ticks before the fighter can initiate another weapon swing (counts down after recovery while free to move). */
+  attackCooldownTicks: number;
+  /** Initial cooldown ticks of the last completed swing (used for smooth HUD/arc ratio display). */
+  attackCooldownTotalTicks: number;
   isMoving: boolean;
   moveKind: MoveKind;
   moveStartTick: number;

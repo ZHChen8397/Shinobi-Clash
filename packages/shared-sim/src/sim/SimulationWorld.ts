@@ -246,6 +246,8 @@ export class SimulationWorld {
       attackSpPaid: 0,
       attackRefunded: false,
       attackStepCancelOpen: false,
+      attackCooldownTicks: 0,
+      attackCooldownTotalTicks: 0,
       isMoving: false,
       moveKind: 'none',
       moveStartTick: -1,
@@ -297,6 +299,8 @@ export class SimulationWorld {
     this.clearFighterMotion(fighter);
     this.clearFighterCharge(fighter);
     this.clearFighterAttack(fighter);
+    fighter.attackCooldownTicks = 0;
+    fighter.attackCooldownTotalTicks = 0;
     fighter.staggerTicks = 0;
     fighter.invulnerableTicks = 0;
     fighter.respawnTicks = 0;
@@ -350,6 +354,8 @@ export class SimulationWorld {
     }
     if (force) {
       this.clearFighterAttack(fighter);
+      fighter.attackCooldownTicks = 0;
+      fighter.attackCooldownTotalTicks = 0;
     }
     fighter.weaponId = weaponId;
     return true;
@@ -541,6 +547,8 @@ export class SimulationWorld {
     this.clearFighterMotion(fighter);
     this.clearFighterCharge(fighter);
     this.clearFighterAttack(fighter);
+    fighter.attackCooldownTicks = 0;
+    fighter.attackCooldownTotalTicks = 0;
     fighter.staggerTicks = 0;
     fighter.respawnTicks = 0;
     fighter.respawnReason = 'none';
@@ -779,13 +787,15 @@ export class SimulationWorld {
         continue;
       }
 
-      // Active weapon attack FSM progression (startup -> active -> recovery -> complete)
+      // Active weapon attack FSM progression (startup -> active -> recovery -> complete + post-recovery cooldown)
       if (fighter.attackPhase !== 'none' && fighter.attackWeaponId !== null) {
         const activeWeapon = this.config.weapons[fighter.attackWeaponId];
         fighter.attackTick += 1;
         const nextFrame = resolveWeaponAttackFrame(activeWeapon, fighter.attackTick);
         if (nextFrame.phase === 'none') {
           this.clearFighterAttack(fighter);
+          fighter.attackCooldownTicks = activeWeapon.cooldownTicks;
+          fighter.attackCooldownTotalTicks = activeWeapon.cooldownTicks;
         } else {
           fighter.attackPhase = nextFrame.phase;
           fighter.attackStepCancelOpen = nextFrame.stepCancelOpen;
@@ -798,7 +808,7 @@ export class SimulationWorld {
         }
       }
 
-      // Apply weapon switch only when stationary and not mid-attack
+      // Apply weapon switch only when stationary and not mid-attack (preserves remaining weapon cooldown)
       if (
         !fighter.isMoving &&
         fighter.attackPhase === 'none' &&
@@ -811,7 +821,12 @@ export class SimulationWorld {
       }
 
       // Zero-latency weapon attack initiation (right-click / optional keyboard binding)
-      if (!fighter.isMoving && fighter.attackPhase === 'none' && input.attackCommand === true) {
+      if (
+        !fighter.isMoving &&
+        fighter.attackPhase === 'none' &&
+        fighter.attackCooldownTicks === 0 &&
+        input.attackCommand === true
+      ) {
         if (input.facingOverride !== null) {
           fighter.facing = input.facingOverride;
         }
@@ -1184,6 +1199,12 @@ export class SimulationWorld {
         }
         if (fighter.infiniteSpTicks > 0) {
           fighter.infiniteSpTicks -= 1;
+        }
+        if (fighter.attackPhase === 'none' && fighter.attackCooldownTicks > 0) {
+          fighter.attackCooldownTicks -= 1;
+          if (fighter.attackCooldownTicks === 0) {
+            fighter.attackCooldownTotalTicks = 0;
+          }
         }
       }
       fighter.lowSpWarning = isLowSpWarning(fighter.sp, maxSp, lowSpWarningRatio);

@@ -236,6 +236,12 @@ export interface SampleInputOptions {
    * the dash launches with zero dead ticks as soon as recovery finishes.
    */
   retainPendingMove?: boolean;
+  /**
+   * When true during the final few ticks of weapon recovery or cooldown (never during
+   * hard locks like moving/stagger/respawn), preserves a freshly pressed right-click so
+   * consecutive swings fire cleanly on the exact ready tick without dropped clicks.
+   */
+  retainPendingAttack?: boolean;
 }
 
 export class InputMapper {
@@ -415,16 +421,27 @@ export class InputMapper {
     isActionLocked = false,
     options?: SampleInputOptions,
   ): FighterInput {
-    const attackCommand = isActionLocked ? false : this.pendingAttackCommand;
-    this.pendingAttackCommand = false;
+    let attackCommand: boolean;
+    if (isActionLocked) {
+      attackCommand = false;
+      if (!options?.retainPendingAttack) {
+        this.pendingAttackCommand = false;
+      }
+    } else if (options?.retainPendingAttack) {
+      attackCommand = false;
+    } else {
+      attackCommand = this.pendingAttackCommand;
+      this.pendingAttackCommand = false;
+    }
 
     const weaponSwitch = isActionLocked ? null : this.pendingWeaponSwitch;
     this.pendingWeaponSwitch = null;
 
     let moveCommand: TileCoord | null;
     if (attackCommand) {
+      // Preserve a move queued by releasing LMB *after* RMB within the same 33ms tick
+      // (triggerAttack already cleared any stale move queued prior to RMB)
       moveCommand = null;
-      this.pendingMoveCommand = null;
     } else if (isActionLocked) {
       moveCommand = null;
       if (!options?.retainPendingMove) {

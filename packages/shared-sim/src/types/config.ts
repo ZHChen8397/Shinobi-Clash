@@ -84,7 +84,10 @@ export interface WeaponConfig {
   hitCells: WeaponHitCellOffset[];
   startupTicks: number;
   activeTicks: number;
+  /** Short post-swing body recovery lock (movement/turning/charging locked; S1.3 揮刀走 window sits here). */
   recoveryTicks: number;
+  /** Post-recovery weapon swing cooldown (free to move/turn/charge/switch, cannot re-swing until 0). */
+  cooldownTicks: number;
   damage: number;
   spCost: number;
   /** Refund the swing's spent SP in full on hitting an enemy or deflecting a projectile. */

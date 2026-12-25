@@ -80,6 +80,13 @@ export function getWeaponTotalTicks(weapon: WeaponConfig): number {
 }
 
 /**
+ * Full swing-to-swing cadence in ticks (body animation + post-recovery weapon cooldown).
+ */
+export function getWeaponCadenceTicks(weapon: WeaponConfig): number {
+  return getWeaponTotalTicks(weapon) + weapon.cooldownTicks;
+}
+
+/**
  * Resolves the deterministic weapon attack FSM phase for a 1-indexed `attackTick`.
  * - `1 .. startupTicks`: `'startup'`
  * - `startupTicks + 1 .. startupTicks + activeTicks`: `'active'`

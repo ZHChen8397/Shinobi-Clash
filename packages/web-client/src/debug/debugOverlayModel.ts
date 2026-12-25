@@ -139,6 +139,8 @@ export interface DebugActorTelemetry {
   attackPhaseTotalTicks: number;
   attackSpPaid: number;
   attackStepCancelOpen: boolean;
+  attackCooldownTicks: number;
+  attackCooldownTotalTicks: number;
   attackActiveTiles: TileCoord[];
   attackBlockedTiles: TileCoord[];
   isMoving: boolean;
@@ -499,6 +501,8 @@ export function buildDebugOverlaySnapshot(
       attackPhaseTotalTicks: attackFrame?.phaseTotalTicks ?? 0,
       attackSpPaid: fighter.attackSpPaid,
       attackStepCancelOpen: fighter.attackStepCancelOpen,
+      attackCooldownTicks: fighter.attackCooldownTicks,
+      attackCooldownTotalTicks: fighter.attackCooldownTotalTicks,
       attackActiveTiles: attackTiles.activeTiles,
       attackBlockedTiles: attackTiles.blockedTiles,
       isMoving: fighter.isMoving,
@@ -655,7 +659,9 @@ export function formatDebugTelemetryLines(snapshot: DebugOverlaySnapshot): strin
   const lineWeapon =
     actor.attackPhase !== 'none'
       ? `[WEAPON] ${actor.weaponName}(${actor.weaponId}) | Phase: ${actor.attackPhase.toUpperCase()} (${actor.attackPhaseTick}/${actor.attackPhaseTotalTicks}T, Total ${actor.attackTick}/${actor.attackTotalTicks}T) | Dir: ${actor.attackDir ?? actor.facing} | Cells: ${actor.attackActiveTiles.length}/${totalHitCells} | Paid: ${actor.attackSpPaid}SP | StepCancel: ${weaponStepCancelTag}`
-      : `[WEAPON] ${actor.weaponName}(${actor.weaponId}) | Phase: IDLE | StepCancel: CLOSED`;
+      : actor.attackCooldownTicks > 0
+        ? `[WEAPON] ${actor.weaponName}(${actor.weaponId}) | Phase: COOLDOWN (${actor.attackCooldownTicks}/${actor.attackCooldownTotalTicks}T) | StepCancel: CLOSED`
+        : `[WEAPON] ${actor.weaponName}(${actor.weaponId}) | Phase: IDLE | StepCancel: CLOSED`;
 
   return [lineSim, lineActor, lineHitbox, lineInput, lineRay, lineWeapon];
 }
