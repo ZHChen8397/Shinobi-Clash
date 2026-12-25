@@ -22,7 +22,7 @@ export function buildBootSummary(config: GameConfigBundle): BootSummaryItem[] {
     },
     {
       label: '已載入忍術與規則',
-      value: `${skills.steel.name}（${skills.steel.spCost} SP / ${skills.steel.startupTicks}T 無敵 / ${skills.steel.recoveryGapTicks}T 空隙 / ${(skills.steel.durationTicks / balance.tickRate).toFixed(1)}s 減傷 ${Math.round(skills.steel.damageReduction * 100)}% / ${skills.steel.cooldownTicks === 0 ? '無 CD' : `CD ${(skills.steel.cooldownTicks / balance.tickRate).toFixed(0)}s`}）、${skills.coinShuriken.name}（${skills.coinShuriken.speedTilesPerSec} 格/s・擊退 ${skills.coinShuriken.knockbackTiles}）`,
+      value: `${skills.steel.name}（${skills.steel.spCost} SP / ${skills.steel.startupTicks}T 無敵 / ${skills.steel.recoveryGapTicks}T 空隙 / ${(skills.steel.durationTicks / balance.tickRate).toFixed(1)}s 減傷 ${Math.round(skills.steel.damageReduction * 100)}% / ${skills.steel.cooldownTicks === 0 ? '無 CD' : `CD ${(skills.steel.cooldownTicks / balance.tickRate).toFixed(0)}s`}）、${skills.coinShuriken.name}（${skills.coinShuriken.damage} 傷 / ${skills.coinShuriken.coinCost} 幣 / ${skills.coinShuriken.startupTicks}T 無敵擋鏢銷毀 / ${skills.coinShuriken.recoveryGapTicks}T 破綻 / ${skills.coinShuriken.speedTilesPerSec} 格/s 全直線・擊退 ${skills.coinShuriken.knockbackTiles}）`,
     },
   ];
 }

@@ -277,6 +277,7 @@ export class InputMapper {
   private pendingAttackCommand = false;
   private pendingWeaponSwitch: WeaponId | null = null;
   private pendingSkillSlotCommand: number | null = null;
+  private pendingShurikenThrowDir: Direction4 | null = null;
 
   constructor(options: InputMapperOptions = {}) {
     this.dragDeadzoneTiles = options.dragDeadzoneTiles ?? 0.5;
@@ -438,7 +439,24 @@ export class InputMapper {
     this.dragArmed = false;
     this.pendingMoveCommand = null;
     this.pendingAttackCommand = false;
+    this.pendingShurikenThrowDir = null;
     this.pendingSkillSlotCommand = slotIndex;
+    return true;
+  }
+
+  /**
+   * One-shot directional throw trigger for a held Coin Shuriken (left-click in chosen 4-way quadrant).
+   * Cancels any drag/attack state so clicking to throw never starts a movement dash.
+   */
+  triggerShurikenThrow(dir: Direction4, canThrow = true): boolean {
+    if (!canThrow) {
+      return false;
+    }
+    this.dragArmed = false;
+    this.pendingMoveCommand = null;
+    this.pendingAttackCommand = false;
+    this.pendingSkillSlotCommand = null;
+    this.pendingShurikenThrowDir = dir;
     return true;
   }
 
@@ -460,6 +478,7 @@ export class InputMapper {
     this.pendingAttackCommand = false;
     this.pendingWeaponSwitch = null;
     this.pendingSkillSlotCommand = null;
+    this.pendingShurikenThrowDir = null;
   }
 
   sampleInput(
@@ -508,6 +527,9 @@ export class InputMapper {
     const weaponSwitch = isActionLocked ? null : this.pendingWeaponSwitch;
     this.pendingWeaponSwitch = null;
 
+    const shurikenThrowDir = this.pendingShurikenThrowDir;
+    this.pendingShurikenThrowDir = null;
+
     let moveCommand: TileCoord | null;
     if (isActionLocked) {
       moveCommand = null;
@@ -531,6 +553,7 @@ export class InputMapper {
         attackCommand,
         weaponSwitch,
         skillSlotCommand,
+        shurikenThrowDir,
       };
     }
 
@@ -549,6 +572,7 @@ export class InputMapper {
       !isActionLocked &&
       !attackCommand &&
       skillSlotCommand === null &&
+      shurikenThrowDir === null &&
       moveCommand === null &&
       this.dragArmed &&
       dist <= this.dragDeadzoneTiles;
@@ -560,6 +584,7 @@ export class InputMapper {
       attackCommand,
       weaponSwitch,
       skillSlotCommand,
+      shurikenThrowDir,
     };
   }
 }

@@ -133,6 +133,19 @@ export interface SteelSkillConfig extends BaseSkillConfig {
 export interface CoinShurikenSkillConfig extends BaseSkillConfig {
   id: 'coinShuriken';
   type: 'projectile';
+  /** Maximum ticks a fighter can hold the drawn Coin Shuriken in hand (0 = unlimited hold until manual throw or scatter/kill). */
+  maxHoldTicks: number;
+  /** Fixed vulnerable post-throw recovery gap in ticks (default 3T = 100ms; no input buffer / no hold-to-repeat). */
+  recoveryGapTicks: number;
+  /** Extra lockout ticks added when mashing the same coinShuriken key during its recovery gap (0 = no delay extension, keeps clean 6T feel while still counting strikes toward misfire). */
+  jamPenaltyTicks: number;
+  /** Consecutive same-key premature presses within one lockout round that trigger classic 失手自爆 misfire (default 3). */
+  misfireMaxStrikes: number;
+  /** Self-damage dealt on classic 失手自爆 misfire (respects active Steel 50% mitigation, grants 0 Soul). */
+  misfireSelfDamage: number;
+  /** Stagger action-lock ticks applied on 失手自爆 misfire (default 15T = 500ms). */
+  misfireStaggerTicks: number;
+  /** Maximum travel range in tiles (0 = unlimited straight line until hitting a fighter, invulnerable block, or '#' cover/wall). */
   rangeTiles: number;
   speedTilesPerSec: number;
   projectileRadiusTiles: number;

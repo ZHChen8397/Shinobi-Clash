@@ -59,6 +59,8 @@ export function computeWorldStateHash(snapshot: WorldSnapshot): string {
   hasher.writeInt32(snapshot.tickRate);
   hasher.writeString(snapshot.mapId);
   hasher.writeInt32(snapshot.rngState | 0);
+  hasher.writeBool(snapshot.coinCostEnabled);
+  hasher.writeInt32(snapshot.nextProjectileSeq);
   hasher.writeInt32(snapshot.teamKills.red);
   hasher.writeInt32(snapshot.teamKills.blue);
 
@@ -110,6 +112,8 @@ export function computeWorldStateHash(snapshot: WorldSnapshot): string {
     hasher.writeFloat64(f.skillCastSpPaid);
     hasher.writeInt32(f.steelBuffTicks);
     hasher.writeInt32(f.steelBuffTotalTicks);
+    hasher.writeInt32(f.shurikenJamStrikes);
+    hasher.writeString(f.shurikenThrowBufferedDir ?? '');
     hasher.writeString(f.stepCancelPhase);
     hasher.writeString(f.stepCancelKind);
     hasher.writeInt32(f.stepCancelTimerTicks);
@@ -158,6 +162,26 @@ export function computeWorldStateHash(snapshot: WorldSnapshot): string {
     hasher.writeString(f.respawnReason);
     hasher.writeInt32(f.kills);
     hasher.writeInt32(f.deaths);
+  }
+
+  const sortedProjectiles = [...snapshot.projectiles].sort((a, b) => a.id.localeCompare(b.id));
+  hasher.writeInt32(sortedProjectiles.length);
+  for (const p of sortedProjectiles) {
+    hasher.writeString(p.id);
+    hasher.writeString(p.kind);
+    hasher.writeString(p.ownerId);
+    hasher.writeString(p.team);
+    hasher.writeString(p.dir);
+    hasher.writeFloat64(p.x);
+    hasher.writeFloat64(p.y);
+    hasher.writeFloat64(p.vx);
+    hasher.writeFloat64(p.vy);
+    hasher.writeFloat64(p.radius);
+    hasher.writeFloat64(p.damage);
+    hasher.writeFloat64(p.traveledTiles);
+    hasher.writeFloat64(p.maxRangeTiles);
+    hasher.writeInt32(p.spawnTick);
+    hasher.writeInt32(p.deflectedCount);
   }
 
   return hasher.digestHex();

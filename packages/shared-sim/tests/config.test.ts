@@ -122,6 +122,10 @@ describe('[S0.1] shared-sim — 資料驅動設定與驗證', () => {
     badSkills.coinShuriken.knockbackTiles = 1;
     expect(validateSkillsConfig(badSkills).length).toBeGreaterThan(0);
 
+    const badShurikenJam = structuredClone(config.skills);
+    badShurikenJam.coinShuriken.misfireMaxStrikes = 1;
+    expect(validateSkillsConfig(badShurikenJam).length).toBeGreaterThan(0);
+
     const badMap = structuredClone(config.map);
     badMap.rows[2] = '#..#..#.......#.....#';
     expect(validateMapConfig(badMap).length).toBeGreaterThan(0);

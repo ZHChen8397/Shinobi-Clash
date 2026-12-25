@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>《忍影亂鬥》Shinobi Clash — S1.3-U2 經典「忍走」核心 5 段時間軸引擎</title>
+  <title>《忍影亂鬥》Shinobi Clash — S1.4-U1 忍術「錢鏢」與尬鏢防巨集</title>
   <style>
     * { box-sizing: border-box; }
     html, body {
@@ -557,6 +557,32 @@
       border-color: #c084fc;
     }
 
+    .buff-pill.shuriken-cast {
+      background: #713f12;
+      color: #fef9c3;
+      border-color: #facc15;
+      box-shadow: 0 0 8px rgba(250, 204, 21, 0.5);
+    }
+
+    .buff-pill.shuriken-hold {
+      background: #422006;
+      color: #fde68a;
+      border-color: #f59e0b;
+    }
+
+    .buff-pill.shuriken-jam {
+      background: #7c2d12;
+      color: #fed7aa;
+      border-color: #f97316;
+    }
+
+    .buff-pill.misfire {
+      background: #991b1b;
+      color: #fef08a;
+      border-color: #f97316;
+      box-shadow: 0 0 8px rgba(249, 115, 22, 0.55);
+    }
+
     .hotbar {
       display: flex;
       align-items: stretch;
@@ -808,6 +834,42 @@
       color: #fca5a5;
     }
 
+    .hotbar-slot.skill-slot.shuriken {
+      background: #332106;
+      border-color: #f59e0b;
+      color: #fef3c7;
+    }
+
+    .hotbar-slot.skill-slot.shuriken .slot-key {
+      color: #fcd34d;
+    }
+
+    .hotbar-slot.skill-slot.shuriken:hover {
+      background: #523308;
+      border-color: #fde047;
+    }
+
+    .hotbar-slot.skill-slot.shuriken.casting {
+      background: #b45309;
+      border-color: #fef9c3;
+      color: #ffffff;
+      box-shadow: 0 0 14px rgba(250, 204, 21, 0.85);
+    }
+
+    .hotbar-slot.skill-slot.shuriken.holding {
+      background: #713f12;
+      border-color: #fde047;
+      color: #fef9c3;
+      box-shadow: 0 0 12px rgba(250, 204, 21, 0.65);
+    }
+
+    .hotbar-slot.skill-slot.shuriken.jammed {
+      background: #7c2d12;
+      border-color: #f97316;
+      color: #ffedd5;
+      box-shadow: 0 0 10px rgba(249, 115, 22, 0.7);
+    }
+
     .slot-key {
       font-family: Consolas, "Courier New", monospace;
       font-size: 10px;
@@ -910,7 +972,7 @@
       </div>
 
       <div class="match-right">
-        <span class="stage-pill">M1 / S1.3-U2 經典「忍走」</span>
+        <span class="stage-pill">M1 / S1.4-U1 忍術「錢鏢」</span>
         <button id="summary-toggle" class="info-btn" type="button" aria-expanded="false">
           設定摘要
         </button>
@@ -928,6 +990,8 @@
         <button id="sandbox-btn-faceoff" class="sandbox-btn" type="button" title="紅藍中路對位 (F8)">[F8] 對位</button>
         <button id="sandbox-btn-hit" class="sandbox-btn warn" type="button" title="模擬對紅忍造成 15 傷，測鋼鐵無敵/減傷50%/破氣 (F9)">[F9] 測受擊</button>
         <button id="sandbox-btn-inf-sp" class="sandbox-btn" type="button" title="授予紅忍 5 秒神水（移動免費無上限，開技照常扣 SP） (F10)">[F10] 神水</button>
+        <button id="sandbox-btn-coin-mode" class="sandbox-btn" type="button" title="切換錢鏢金幣消耗開關（扣幣制 ⇄ 免費尬鏢）">幣制:扣10幣</button>
+        <button id="sandbox-btn-add-coins" class="sandbox-btn" type="button" title="為紅藍雙方各補 +60 金幣方便測試錢鏢">+60幣</button>
       </div>
       <div class="sandbox-group">
         <button id="sandbox-btn-debug" class="sandbox-btn" type="button" title="切換 F3 Debug 判定框與遙測 (F3)">[F3] Debug</button>
@@ -1038,10 +1102,16 @@
                 <span class="slot-key">Q · 無CD</span>
                 <span id="hud-skill-name-0" class="slot-name">鋼鐵 25SP</span>
               </button>
-              <div class="hotbar-slot skill-placeholder" title="[W] 錢鏢（S1.4 啟用）">
-                <span class="slot-key">W</span>
-                <span class="slot-name">錢鏢</span>
-              </div>
+              <button
+                id="hud-skill-slot-1"
+                class="hotbar-slot skill-slot shuriken"
+                type="button"
+                title="按 [W] 拿鏢在手（前 5T 無敵擋鏢銷毀 · 無限持鏢 · 左鍵點方向或再按 [W] 丟出 · 不可取消 · 丟後 3T 極速破綻 · 搶按 3 次自爆）"
+              >
+                <div id="hud-skill-cd-fill-1" class="slot-cd-fill"></div>
+                <span id="hud-skill-key-1" class="slot-key">W · 10幣</span>
+                <span id="hud-skill-name-1" class="slot-name">錢鏢</span>
+              </button>
               <div class="hotbar-slot skill-placeholder" title="[E] 忍術槽 3（S2.1 自由配招）">
                 <span class="slot-key">E</span>
                 <span class="slot-name">忍術 3</span>

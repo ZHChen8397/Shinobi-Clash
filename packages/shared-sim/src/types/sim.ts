@@ -3,9 +3,10 @@ import type { Direction4, SkillId, TeamId, TileCoord, WeaponId } from './config.
 export type ChargePhase = 'none' | 'startup' | 'charging';
 export type MoveKind = 'none' | 'dash' | 'bounce' | 'step_cancel';
 export type RespawnReason = 'none' | 'scatter' | 'kill';
-export type StaggerReason = 'none' | 'charge_break' | 'intercept';
+export type StaggerReason = 'none' | 'charge_break' | 'intercept' | 'misfire';
 export type WeaponAttackPhase = 'none' | 'startup' | 'active' | 'recovery';
-export type SkillCastPhase = 'none' | 'startup';
+export type SkillCastPhase = 'none' | 'startup' | 'holding';
+export type ProjectileKind = 'coin_shuriken';
 export type StepCancelPhase = 'none' | 'link_gap' | 'transit' | 'landing_gap';
 export type StepCancelComboKind =
   | 'none'
@@ -25,6 +26,26 @@ export interface SkillSlotState {
   cooldownTotalTicks: number;
 }
 
+export interface ProjectileState {
+  id: string;
+  kind: ProjectileKind;
+  ownerId: string;
+  team: TeamId;
+  dir: Direction4;
+  x: number;
+  y: number;
+  prevX: number;
+  prevY: number;
+  vx: number;
+  vy: number;
+  radius: number;
+  damage: number;
+  traveledTiles: number;
+  maxRangeTiles: number;
+  spawnTick: number;
+  deflectedCount: number;
+}
+
 export interface FighterInput {
   /** Committed 4-way grid target tile emitted on drag release; ignored while already moving. */
   moveCommand: TileCoord | null;
@@ -38,6 +59,8 @@ export interface FighterInput {
   weaponSwitch?: WeaponId | null;
   /** Optional one-shot skill cast request by slot index (0 = Q, 1 = W, ...). */
   skillSlotCommand?: number | null;
+  /** Optional one-shot directional throw command for a held Coin Shuriken (left-click direction). */
+  shurikenThrowDir?: Direction4 | null;
 }
 
 export interface FighterState {
@@ -90,6 +113,10 @@ export interface FighterState {
   steelBuffTicks: number;
   /** Initial duration ticks of the active Steel buff (for HUD/ring progress display). */
   steelBuffTotalTicks: number;
+  /** Consecutive premature same-key Coin Shuriken presses during its lockout round (resets to 0 when lockout expires or on misfire). */
+  shurikenJamStrikes: number;
+  /** Buffered throw direction latched if left-clicked during the 5T Coin Shuriken draw startup. */
+  shurikenThrowBufferedDir: Direction4 | null;
   /** Current phase of the 5-stage classic 忍走 (Step-Cancel) timeline. */
   stepCancelPhase: StepCancelPhase;
   /** Active or armed 忍走 combo classification (weapon_step / skill_skill / skill_weapon / weapon_skill). */
@@ -281,6 +308,7 @@ export interface SkillCastStartEvent {
   slotIndex: number;
   skillId: SkillId;
   spCost: number;
+  coinCost: number;
   startupTicks: number;
 }
 
@@ -300,10 +328,82 @@ export interface SkillCastDeniedEvent {
   fighterId: string;
   slotIndex: number;
   skillId: SkillId;
-  reason: 'insufficient_sp' | 'on_cooldown' | 'recast_gap';
+  reason: 'insufficient_sp' | 'insufficient_coins' | 'on_cooldown' | 'recast_gap' | 'shuriken_jam';
   requiredSp: number;
   currentSp: number;
+  requiredCoins?: number;
+  currentCoins?: number;
   remainingCooldownTicks: number;
+}
+
+export interface ProjectileSpawnEvent {
+  type: 'projectile_spawn';
+  tick: number;
+  projectileId: string;
+  kind: ProjectileKind;
+  ownerId: string;
+  team: TeamId;
+  dir: Direction4;
+  x: number;
+  y: number;
+}
+
+export interface ProjectileHitEvent {
+  type: 'projectile_hit';
+  tick: number;
+  projectileId: string;
+  kind: ProjectileKind;
+  ownerId: string;
+  targetId: string;
+  dir: Direction4;
+  damageDealt: number;
+  steelMitigated: boolean;
+  soulGained: number;
+  chargeBroken: boolean;
+  chargeInterrupted: boolean;
+  extraSpPenalty: number;
+  remainingHp: number;
+  killed: boolean;
+  x: number;
+  y: number;
+}
+
+export interface ProjectileDestroyEvent {
+  type: 'projectile_destroy';
+  tick: number;
+  projectileId: string;
+  kind: ProjectileKind;
+  ownerId: string;
+  reason: 'wall' | 'range' | 'blocked_invuln';
+  hitTile: TileCoord | null;
+  blockedById: string | null;
+  x: number;
+  y: number;
+}
+
+export interface ShurikenJamEvent {
+  type: 'shuriken_jam';
+  tick: number;
+  fighterId: string;
+  slotIndex: number;
+  strikeCount: number;
+  maxStrikes: number;
+  penaltyTicks: number;
+  remainingLockTicks: number;
+}
+
+export interface ShurikenMisfireEvent {
+  type: 'shuriken_misfire';
+  tick: number;
+  fighterId: string;
+  slotIndex: number;
+  selfDamageDealt: number;
+  steelMitigated: boolean;
+  staggerTicks: number;
+  killed: boolean;
+  remainingHp: number;
+  x: number;
+  y: number;
 }
 
 export interface StepCancelQueuedEvent {
@@ -357,6 +457,11 @@ export type WorldEvent =
   | SkillCastStartEvent
   | SkillCastCompleteEvent
   | SkillCastDeniedEvent
+  | ProjectileSpawnEvent
+  | ProjectileHitEvent
+  | ProjectileDestroyEvent
+  | ShurikenJamEvent
+  | ShurikenMisfireEvent
   | StepCancelQueuedEvent
   | StepCancelStartEvent
   | StepCancelSecondActionEvent
@@ -374,6 +479,7 @@ export interface SpawnFighterParams {
   hp?: number;
   sp?: number;
   soul?: number;
+  coins?: number;
   infiniteSpTicks?: number;
   invulnerableTicks?: number;
   steelBuffTicks?: number;
@@ -389,8 +495,11 @@ export interface WorldSnapshot {
   tickRate: number;
   mapId: string;
   rngState: number;
+  coinCostEnabled: boolean;
+  nextProjectileSeq: number;
   teamKills: Record<TeamId, number>;
   fighters: FighterState[];
+  projectiles: ProjectileState[];
   events: WorldEvent[];
 }
 
@@ -401,4 +510,5 @@ export const IDLE_FIGHTER_INPUT: Readonly<FighterInput> = Object.freeze({
   attackCommand: false,
   weaponSwitch: null,
   skillSlotCommand: null,
+  shurikenThrowDir: null,
 });

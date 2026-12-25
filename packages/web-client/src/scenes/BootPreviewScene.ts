@@ -13,6 +13,7 @@ import {
   formatStepCancelComboLabel,
   isFighterInvulnerable,
   oppositeDirection,
+  resolveQuadrantFacing,
   resolveWeaponAttackFrame,
   resolveWeaponHitTiles,
   traceCardinalGridPath,
@@ -21,6 +22,7 @@ import {
   type FighterState,
   type GameConfigBundle,
   type MovePreviewBudget,
+  type ProjectileState,
   type TileCoord,
   type WeaponId,
   type WorldEvent,
@@ -43,6 +45,7 @@ const CENTER_LANE_BLUE_TILE: TileCoord = { x: 11, y: 7 };
 
 const BLUE_ATTACK_TELEGRAPH_TICKS = 18; // 0.6s clear telegraph before Blue launches an active dash
 const BLUE_ATTACK_INTERVAL_TICKS = 75; // 2.5s cadence in auto-attack mode
+const BLUE_SHURIKEN_INTERVAL_TICKS = 28; // ~0.93s cadence for Blue 尬鏢 sparring practice
 const ATTACK_RETRIGGER_BUFFER_TICKS = 3; // 100ms micro-buffer at the end of recovery/cooldown for crisp consecutive swings
 const HIT_STOP_NORMAL_MS = 48; // Render-only tactile freeze on regular melee hit
 const HIT_STOP_HEAVY_MS = 72; // Render-only tactile freeze on backstab / head-on intercept / kill
@@ -53,7 +56,8 @@ type DummySparringMode =
   | 'late_2t'
   | 'blue_attack'
   | 'blue_slash_kunai'
-  | 'blue_slash_katana';
+  | 'blue_slash_katana'
+  | 'blue_shuriken';
 
 interface ActiveBlueTelegraph {
   startTick: number;
@@ -82,7 +86,10 @@ interface VisualRingEffect {
     | 'steel_activate'
     | 'steel_block'
     | 'step_cancel'
-    | 'legacy_trigger';
+    | 'legacy_trigger'
+    | 'shuriken_hit'
+    | 'shuriken_jam'
+    | 'shuriken_misfire';
 }
 
 interface HitShakeEffect {
@@ -110,6 +117,16 @@ interface WallSparkBurst {
   durationMs: number;
   angles: number[];
   lengths: number[];
+}
+
+interface ShurikenImpactCoinBurst {
+  xPx: number;
+  yPx: number;
+  startMs: number;
+  durationMs: number;
+  kind: 'launch' | 'hit' | 'wall' | 'blocked_invuln';
+  dirX: number;
+  dirY: number;
 }
 
 interface HitStopSlashGhost {
@@ -173,6 +190,8 @@ function sparringModeLabel(mode: DummySparringMode): string {
       return '藍連揮·苦無';
     case 'blue_slash_katana':
       return '藍連揮·太刀';
+    case 'blue_shuriken':
+      return '藍尬鏢';
   }
 }
 
@@ -189,6 +208,8 @@ function nextSparringMode(mode: DummySparringMode): DummySparringMode {
     case 'blue_slash_kunai':
       return 'blue_slash_katana';
     case 'blue_slash_katana':
+      return 'blue_shuriken';
+    case 'blue_shuriken':
       return 'idle';
   }
 }
@@ -219,6 +240,7 @@ export class BootPreviewScene extends Phaser.Scene {
   private floatingBanners: FloatingBannerEffect[] = [];
   private impactMarks: ImpactMarkEffect[] = [];
   private wallSparks: WallSparkBurst[] = [];
+  private shurikenBursts: ShurikenImpactCoinBurst[] = [];
   private hitStopUntilMs = 0;
   private hitStopFrozenAlpha = 0;
   private hitStopSlashGhost: HitStopSlashGhost | null = null;
@@ -228,6 +250,8 @@ export class BootPreviewScene extends Phaser.Scene {
   private pendingCounterDash: PendingCounterDash | null = null;
   private blueTelegraph: ActiveBlueTelegraph | null = null;
   private nextBlueAutoAttackTick = 0;
+  private blueShurikenMixupIdx = 0;
+  private blueShurikenReleaseAfterTick = 0;
   private lastAlpha = 0;
   private lastTicksExecuted = 0;
   private lastDroppedMs = 0;
@@ -365,8 +389,10 @@ export class BootPreviewScene extends Phaser.Scene {
   }
 
   private refreshControlsHint(): void {
+    const shurikenCfg = this.gameConfig.skills.coinShuriken;
+    const costHint = this.world?.isCoinCostEnabled() ? `${shurikenCfg.coinCost}幣` : '免費';
     this.controlsHintText.setText(
-      `忍走：動作1中按第2動(先扣技) → 空檔(8T)內拖曳 → 落地第2段鋼鐵(8T無敵)可自由折角衝撞(≤2次)或按第3動接力 | 神水移動免費、開技照扣SP`,
+      `[W] 拿鏢在手(${costHint}·前5T無敵擋鏢銷毀) → 滑鼠選方位，左鍵點方向/[W]丟出(${shurikenCfg.damage}傷·全直線隱形·不可取消) | [F4] 藍尬鏢`,
     );
     this.syncSandboxToolbarLabels();
   }
@@ -391,11 +417,54 @@ export class BootPreviewScene extends Phaser.Scene {
       faceBtn.textContent = `[F6] 藍朝向:${faceTag}`;
       faceBtn.classList.toggle('active', this.dummyFacingLock !== null);
     }
+    const coinModeBtn = document.getElementById('sandbox-btn-coin-mode');
+    if (coinModeBtn && this.world) {
+      const enabled = this.world.isCoinCostEnabled();
+      coinModeBtn.textContent = enabled
+        ? `幣制:扣${this.gameConfig.skills.coinShuriken.coinCost}幣`
+        : '幣制:免費尬鏢';
+      coinModeBtn.classList.toggle('active', !enabled);
+    }
     const debugBtn = document.getElementById('sandbox-btn-debug');
     if (debugBtn) {
       const on = this.debugController.isEnabled();
       debugBtn.textContent = on ? '[F3] Debug:ON' : '[F3] Debug';
       debugBtn.classList.toggle('active', on);
+    }
+  }
+
+  private toggleCoinCostMode(): void {
+    const next = !this.world.isCoinCostEnabled();
+    this.world.setCoinCostEnabled(next);
+    this.refreshControlsHint();
+    const player = this.world.getFighter(LOCAL_PLAYER_ID);
+    if (player && player.respawnTicks === 0) {
+      this.spawnFloatingBanner(
+        player.x,
+        player.y,
+        next
+          ? `金幣消耗開啟（錢鏢每次 -${this.gameConfig.skills.coinShuriken.coinCost} 幣）`
+          : '免費尬鏢模式開啟（錢鏢 0 幣消耗）',
+        '#fef3c7',
+        '#78350ff2',
+        820,
+      );
+    }
+  }
+
+  private addSandboxCoins(): void {
+    this.world.addFighterCoins(LOCAL_PLAYER_ID, 60);
+    this.world.addFighterCoins(DUMMY_BLUE_ID, 60);
+    const player = this.world.getFighter(LOCAL_PLAYER_ID);
+    if (player && player.respawnTicks === 0) {
+      this.spawnFloatingBanner(
+        player.x,
+        player.y,
+        `紅藍補幣 +60（紅忍目前 ${player.coins} 幣）`,
+        '#fef08a',
+        '#713f12f2',
+        720,
+      );
     }
   }
 
@@ -573,7 +642,9 @@ export class BootPreviewScene extends Phaser.Scene {
           : before.stepCancelPostInvulnTicks > 0
             ? '忍走第2段鋼鐵無敵！完全格擋'
             : before.skillCastPhase === 'startup'
-              ? '鋼鐵變身無敵！完全格擋'
+              ? before.skillCastId === 'coinShuriken'
+                ? '錢鏢拿鏢無敵！完全格擋'
+                : '鋼鐵變身無敵！完全格擋'
               : '重生無敵！完全格擋',
         '#ecfeff',
         before.stepCancelPhase === 'transit' ? '#312e81f5' : '#0e7490f2',
@@ -622,6 +693,20 @@ export class BootPreviewScene extends Phaser.Scene {
   private triggerLocalSkillSlot(slotIndex: number): void {
     const player = this.world.getFighter(LOCAL_PLAYER_ID);
     if (!player) return;
+    const slot = player.skillSlots[slotIndex];
+    if (!slot) return;
+    // While drawing (5T) or holding a Coin Shuriken, forward the SAME W slot key to SimulationWorld:
+    // - during 'holding': throws immediately in current facing;
+    // - during 'startup' (Ticks 1..4): counts toward Option A 3-strike 失手自爆 rhythm guard;
+    // No other skill (like Q Steel) can cancel holding!
+    if (
+      player.skillCastId === 'coinShuriken' &&
+      (player.skillCastPhase === 'startup' || player.skillCastPhase === 'holding') &&
+      slot.slotIndex === player.skillCastSlotIndex
+    ) {
+      this.inputMapper.triggerSkillSlot(slotIndex, true);
+      return;
+    }
     const isIdleReady =
       !player.isMoving &&
       player.staggerTicks === 0 &&
@@ -629,13 +714,17 @@ export class BootPreviewScene extends Phaser.Scene {
       player.attackPhase === 'none' &&
       player.skillCastPhase === 'none' &&
       player.stepCancelPhase === 'none';
+    // S1.4-U1: Coin Shuriken strictly has NO input buffer during cast animations and is not queued as Action 2 yet (U2).
+    // While idle (including during its 6T recovery lockout), pressing W ALWAYS forwards to SimulationWorld
+    // so premature same-key mashing triggers the 3-strike misfire rhythm guard!
     const canQueueSecondAction =
+      slot.skillId === 'steel' &&
       !player.isMoving &&
       player.staggerTicks === 0 &&
       player.respawnTicks === 0 &&
       player.stepCancelPhase === 'none' &&
       player.queuedSecondAction === null &&
-      (player.skillCastPhase !== 'none' ||
+      ((player.skillCastPhase !== 'none' && player.skillCastId === 'steel') ||
         player.attackPhase !== 'none' ||
         player.stepCancelPostInvulnTicks > 0);
     this.inputMapper.triggerSkillSlot(slotIndex, isIdleReady || canQueueSecondAction);
@@ -913,6 +1002,59 @@ export class BootPreviewScene extends Phaser.Scene {
           dummy.attackPhase === 'none' && dummy.weaponId !== desiredWeapon
             ? desiredWeapon
             : null,
+      };
+    }
+
+    // Periodic Coin Shuriken sparring mode with varied hold-time mixups (0T / 10T / 20T)
+    if (this.sparringMode === 'blue_shuriken') {
+      const shurikenSlot = dummy.skillSlots.find((s) => s.skillId === 'coinShuriken');
+      if (
+        shurikenSlot &&
+        this.world.isCoinCostEnabled() &&
+        dummy.coins < this.gameConfig.skills.coinShuriken.coinCost
+      ) {
+        this.world.addFighterCoins(DUMMY_BLUE_ID, 60);
+      }
+      if (dummy.skillCastId === 'coinShuriken' && dummy.skillCastPhase === 'holding') {
+        const shouldThrowNow = currentTick >= this.blueShurikenReleaseAfterTick;
+        if (shouldThrowNow) {
+          this.nextBlueAutoAttackTick = currentTick + BLUE_SHURIKEN_INTERVAL_TICKS;
+          return {
+            moveCommand: null,
+            holdInDeadzone: false,
+            facingOverride: faceDir,
+            shurikenThrowDir: faceDir,
+          };
+        }
+        return {
+          moveCommand: null,
+          holdInDeadzone: false,
+          facingOverride: faceDir,
+        };
+      }
+      const canDrawNow =
+        player.respawnTicks === 0 &&
+        shurikenSlot !== undefined &&
+        dummy.skillCastPhase === 'none' &&
+        shurikenSlot.cooldownTicks === 0 &&
+        currentTick >= this.nextBlueAutoAttackTick;
+      if (canDrawNow && shurikenSlot) {
+        const mixupHolds = [0, 10, 20];
+        const holdTicks = mixupHolds[this.blueShurikenMixupIdx % mixupHolds.length] ?? 0;
+        this.blueShurikenMixupIdx += 1;
+        this.blueShurikenReleaseAfterTick =
+          currentTick + this.gameConfig.skills.coinShuriken.startupTicks + holdTicks;
+        return {
+          moveCommand: null,
+          holdInDeadzone: false,
+          facingOverride: faceDir,
+          skillSlotCommand: shurikenSlot.slotIndex,
+        };
+      }
+      return {
+        moveCommand: null,
+        holdInDeadzone: false,
+        facingOverride: faceDir,
       };
     }
 
@@ -1321,17 +1463,17 @@ export class BootPreviewScene extends Phaser.Scene {
             xPx: fighter.x * tile,
             yPx: fighter.y * tile,
             startMs: now,
-            durationMs: 280,
-            color: 0xe0f2fe,
+            durationMs: ev.skillId === 'coinShuriken' ? 200 : 280,
+            color: ev.skillId === 'coinShuriken' ? 0xfacc15 : 0xe0f2fe,
             startRadiusPx: 6,
-            endRadiusPx: 32,
+            endRadiusPx: ev.skillId === 'coinShuriken' ? 26 : 32,
             lineWidth: 3,
             kind: 'steel_activate',
           });
         }
       } else if (ev.type === 'skill_cast_complete') {
         const fighter = this.world.getFighter(ev.fighterId);
-        if (fighter) {
+        if (fighter && ev.skillId === 'steel') {
           this.ringEffects.push({
             xPx: fighter.x * tile,
             yPx: fighter.y * tile,
@@ -1353,6 +1495,209 @@ export class BootPreviewScene extends Phaser.Scene {
             820,
           );
         }
+      } else if (ev.type === 'projectile_spawn') {
+        const vec = directionToUnitVector(ev.dir);
+        this.shurikenBursts.push({
+          xPx: (ev.x + vec.x * 0.42) * tile,
+          yPx: (ev.y + vec.y * 0.42) * tile,
+          startMs: now,
+          durationMs: 110,
+          kind: 'launch',
+          dirX: vec.x,
+          dirY: vec.y,
+        });
+      } else if (ev.type === 'projectile_hit') {
+        const isHeavy = ev.killed || ev.chargeBroken;
+        const vec = directionToUnitVector(ev.dir);
+        this.shurikenBursts.push({
+          xPx: ev.x * tile,
+          yPx: ev.y * tile,
+          startMs: now,
+          durationMs: 240,
+          kind: 'hit',
+          dirX: vec.x,
+          dirY: vec.y,
+        });
+        this.hitStopUntilMs = Math.max(
+          this.hitStopUntilMs,
+          now + (isHeavy ? HIT_STOP_HEAVY_MS : HIT_STOP_NORMAL_MS),
+        );
+        this.hitStopFrozenAlpha = this.lastAlpha;
+        this.hitFlashUntilById.set(ev.targetId, now + (isHeavy ? 220 : 150));
+        this.triggerHitShake(ev.targetId, ev.dir, isHeavy ? 6.5 : 4.5, isHeavy ? 210 : 150);
+
+        this.ringEffects.push({
+          xPx: ev.x * tile,
+          yPx: ev.y * tile,
+          startMs: now,
+          durationMs: isHeavy ? 380 : 280,
+          color: ev.killed ? 0xef4444 : 0xfacc15,
+          startRadiusPx: 6,
+          endRadiusPx: isHeavy ? 46 : 36,
+          lineWidth: isHeavy ? 3.5 : 2.8,
+          kind: 'shuriken_hit',
+        });
+
+        if (ev.steelMitigated) {
+          this.spawnImpactMark(ev.x, ev.y, '防', '#38bdf8', '#082f49', 440);
+          this.ringEffects.push({
+            xPx: ev.x * tile,
+            yPx: ev.y * tile,
+            startMs: now,
+            durationMs: 320,
+            color: 0x22d3ee,
+            startRadiusPx: 12,
+            endRadiusPx: 36,
+            lineWidth: 3,
+            kind: 'steel_block',
+          });
+        } else {
+          this.spawnImpactMark(ev.x, ev.y, '!', '#fde047', '#020617', isHeavy ? 380 : 300);
+        }
+
+        const ownerLabel = this.fighterSideLabel(ev.ownerId);
+        const dmg = Math.round(ev.damageDealt);
+        const soulTag = ev.soulGained > 0 ? ` +${Math.round(ev.soulGained)}魂` : '';
+        const steelTag = ev.steelMitigated ? ' 【鋼鐵防 -50%】' : '';
+        const label = ev.killed
+          ? `${ownerLabel}錢鏢擊殺！-${dmg} HP${steelTag}${soulTag}`
+          : ev.chargeBroken
+            ? `${ownerLabel}錢鏢破氣！-${dmg} HP / -${Math.round(ev.extraSpPenalty)} SP${steelTag}`
+            : `${ownerLabel}錢鏢命中！-${dmg} HP${steelTag}${soulTag}`;
+        this.spawnFloatingBanner(
+          ev.x,
+          ev.y,
+          label,
+          ev.killed || ev.chargeBroken ? '#fef08a' : ev.steelMitigated ? '#cffafe' : '#fef3c7',
+          ev.killed ? '#991b1bf5' : ev.chargeBroken ? '#9a3412f5' : ev.steelMitigated ? '#155e75f2' : '#713f12f2',
+          isHeavy ? 960 : 760,
+        );
+      } else if (ev.type === 'projectile_destroy') {
+        if (ev.reason === 'blocked_invuln') {
+          this.shurikenBursts.push({
+            xPx: ev.x * tile,
+            yPx: ev.y * tile,
+            startMs: now,
+            durationMs: 260,
+            kind: 'blocked_invuln',
+            dirX: 0,
+            dirY: -1,
+          });
+          this.ringEffects.push({
+            xPx: ev.x * tile,
+            yPx: ev.y * tile,
+            startMs: now,
+            durationMs: 320,
+            color: 0xfef08a,
+            startRadiusPx: 8,
+            endRadiusPx: 42,
+            lineWidth: 3.5,
+            kind: 'steel_block',
+          });
+          this.spawnImpactMark(ev.x, ev.y, '擋!', '#fef08a', '#0c4a6e', 420);
+          const blockerLabel = ev.blockedById ? this.fighterSideLabel(ev.blockedById) : '';
+          this.spawnFloatingBanner(
+            ev.x,
+            ev.y,
+            `${blockerLabel}無敵擋下！來鏢銷毀`,
+            '#fef9c3',
+            '#0e7490f2',
+            740,
+          );
+        } else if (ev.reason === 'wall' && ev.hitTile !== null) {
+          const hitDir: Direction4 =
+            ev.hitTile.x > Math.floor(ev.x)
+              ? 'E'
+              : ev.hitTile.x < Math.floor(ev.x)
+                ? 'W'
+                : ev.hitTile.y > Math.floor(ev.y)
+                  ? 'S'
+                  : 'N';
+          const vec = directionToUnitVector(hitDir);
+          const baseAngle = Math.atan2(-vec.y, -vec.x);
+          const offsets = [-1.0, -0.55, 0, 0.55, 1.0];
+          this.shurikenBursts.push({
+            xPx: ev.x * tile,
+            yPx: ev.y * tile,
+            startMs: now,
+            durationMs: 220,
+            kind: 'wall',
+            dirX: -vec.x,
+            dirY: -vec.y,
+          });
+          this.wallSparks.push({
+            xPx: ev.x * tile,
+            yPx: ev.y * tile,
+            normalX: -vec.x,
+            normalY: -vec.y,
+            startMs: now,
+            durationMs: 220,
+            angles: offsets.map((o) => baseAngle + o),
+            lengths: [12, 16, 20, 16, 12],
+          });
+        }
+      } else if (ev.type === 'shuriken_jam') {
+        const fighter = this.world.getFighter(ev.fighterId);
+        if (fighter) {
+          if (ev.penaltyTicks > 0) {
+            this.hitFlashUntilById.set(ev.fighterId, now + 140);
+            this.triggerHitShake(ev.fighterId, fighter.facing, 3.5, 130);
+          }
+          this.ringEffects.push({
+            xPx: fighter.x * tile,
+            yPx: fighter.y * tile,
+            startMs: now,
+            durationMs: 220,
+            color: 0xf97316,
+            startRadiusPx: 10,
+            endRadiusPx: 28,
+            lineWidth: 2.5,
+            kind: 'shuriken_jam',
+          });
+          const label =
+            ev.penaltyTicks > 0
+              ? `卡拍！+${Math.round((ev.penaltyTicks / this.gameConfig.balance.tickRate) * 1000)}ms（搶按 ${ev.strikeCount}/${ev.maxStrikes}）`
+              : `搶按警示 (${ev.strikeCount}/${ev.maxStrikes}) · 第${ev.maxStrikes}次自爆`;
+          this.spawnFloatingBanner(
+            fighter.x,
+            fighter.y,
+            label,
+            '#ffedd5',
+            '#9a3412f0',
+            560,
+          );
+        }
+      } else if (ev.type === 'shuriken_misfire') {
+        this.hitFlashUntilById.set(ev.fighterId, now + 280);
+        this.triggerHitShake(ev.fighterId, 'N', 7.5, 260);
+        this.ringEffects.push({
+          xPx: ev.x * tile,
+          yPx: ev.y * tile,
+          startMs: now,
+          durationMs: 440,
+          color: 0xef4444,
+          startRadiusPx: 8,
+          endRadiusPx: 54,
+          lineWidth: 4,
+          kind: 'shuriken_misfire',
+        });
+        this.ringEffects.push({
+          xPx: ev.x * tile,
+          yPx: ev.y * tile,
+          startMs: now,
+          durationMs: 320,
+          color: 0xf97316,
+          startRadiusPx: 6,
+          endRadiusPx: 38,
+          lineWidth: 3,
+          kind: 'shuriken_misfire',
+        });
+        this.spawnImpactMark(ev.x, ev.y, '爆!', '#fb923c', '#450a0a', 480);
+        const steelTag = ev.steelMitigated ? ' 【鋼鐵防 -50%】' : '';
+        const label = ev.killed
+          ? `失手自爆陣亡！-${Math.round(ev.selfDamageDealt)} HP${steelTag}`
+          : `失手自爆！-${Math.round(ev.selfDamageDealt)} HP（硬直 ${ev.staggerTicks}T）${steelTag}`;
+        this.spawnFloatingBanner(ev.x, ev.y, label, '#fef08a', '#991b1bf5', 1050);
       } else if (ev.type === 'step_cancel_queued') {
         const fighter = this.world.getFighter(ev.fighterId);
         if (fighter && ev.fighterId === LOCAL_PLAYER_ID) {
@@ -1459,13 +1804,22 @@ export class BootPreviewScene extends Phaser.Scene {
           );
         }
       } else if (ev.type === 'skill_cast_denied') {
-        if (ev.reason === 'recast_gap') {
+        if (ev.reason === 'recast_gap' || ev.reason === 'shuriken_jam') {
           continue;
         }
         const fighter = this.world.getFighter(ev.fighterId);
         if (fighter) {
           const skillName = this.gameConfig.skills[ev.skillId].name;
-          if (ev.reason === 'insufficient_sp') {
+          if (ev.reason === 'insufficient_coins') {
+            this.spawnFloatingBanner(
+              fighter.x,
+              fighter.y,
+              `金幣不足！${skillName}需 ${ev.requiredCoins ?? this.gameConfig.skills.coinShuriken.coinCost} 幣`,
+              '#fef3c7',
+              '#78350ff5',
+              740,
+            );
+          } else if (ev.reason === 'insufficient_sp') {
             this.spawnFloatingBanner(
               fighter.x,
               fighter.y,
@@ -1542,22 +1896,30 @@ export class BootPreviewScene extends Phaser.Scene {
           this.inputMapper.cancelDrag();
         }
       }
+      const isMidSteelCastNotEnding =
+        isMidSkillCastNotEnding && player.skillCastId === 'steel';
+      const isShurikenActiveCast =
+        player.skillCastId === 'coinShuriken' &&
+        (player.skillCastPhase === 'startup' || player.skillCastPhase === 'holding');
+      const isHoldingShuriken =
+        player.skillCastId === 'coinShuriken' && player.skillCastPhase === 'holding';
       const playerInput = this.inputMapper.sampleInput(
         player.x,
         player.y,
         player.facing,
-        playerActionLocked,
+        playerActionLocked || isHoldingShuriken,
         {
           retainPendingMove:
             (isMidAttackNotEnding && player.queuedSecondAction === null) || isWaitingLinkGap,
           retainPendingAttack,
           allowSkillDuringLock:
-            !isHardLocked &&
-            (isMidAttackNotEnding || isMidSkillCastNotEnding) &&
-            player.queuedSecondAction === null,
+            isShurikenActiveCast ||
+            (!isHardLocked &&
+              (isMidAttackNotEnding || isMidSteelCastNotEnding) &&
+              player.queuedSecondAction === null),
           allowAttackDuringLock:
             !isHardLocked &&
-            isMidSkillCastNotEnding &&
+            isMidSteelCastNotEnding &&
             player.attackCooldownTicks === 0 &&
             player.queuedSecondAction === null,
           allowMoveWithAction: false,
@@ -1630,7 +1992,8 @@ export class BootPreviewScene extends Phaser.Scene {
         !player.isMoving &&
         player.staggerTicks === 0 &&
         player.respawnTicks === 0 &&
-        (player.skillCastPhase !== 'none' || player.stepCancelPostInvulnTicks > 0) &&
+        ((player.skillCastPhase !== 'none' && player.skillCastId === 'steel') ||
+          player.stepCancelPostInvulnTicks > 0) &&
         player.attackCooldownTicks === 0 &&
         player.queuedSecondAction === null;
       if (pointer.button === MOUSE_BUTTON_RIGHT) {
@@ -1638,6 +2001,23 @@ export class BootPreviewScene extends Phaser.Scene {
           canAttackIdle || canQueueWeaponDuringSkill,
           canQueueWeaponDuringSkill,
         );
+        return;
+      }
+      // While drawing or holding Coin Shuriken: left-click anywhere chooses direction & throws!
+      if (
+        pointer.button === MOUSE_BUTTON_LEFT &&
+        player.respawnTicks === 0 &&
+        player.staggerTicks === 0 &&
+        player.skillCastId === 'coinShuriken' &&
+        (player.skillCastPhase === 'startup' || player.skillCastPhase === 'holding')
+      ) {
+        const throwDir = resolveQuadrantFacing(
+          pointer.x / tile - player.x,
+          pointer.y / tile - player.y,
+          player.facing,
+          0.08,
+        );
+        this.inputMapper.triggerShurikenThrow(throwDir, true);
         return;
       }
       // S1.2-U1 pre-drag is allowed for standalone weapon slashes, while skill animations strictly lock dragging
@@ -1718,7 +2098,8 @@ export class BootPreviewScene extends Phaser.Scene {
           !player.isMoving &&
           player.staggerTicks === 0 &&
           player.respawnTicks === 0 &&
-          (player.skillCastPhase !== 'none' || player.stepCancelPostInvulnTicks > 0) &&
+          ((player.skillCastPhase !== 'none' && player.skillCastId === 'steel') ||
+            player.stepCancelPostInvulnTicks > 0) &&
           player.attackCooldownTicks === 0 &&
           player.queuedSecondAction === null;
         this.inputMapper.triggerAttack(
@@ -1729,6 +2110,10 @@ export class BootPreviewScene extends Phaser.Scene {
       }
       if (!event.repeat && event.code === DEFAULT_COMBAT_KEYBINDS.skillSlots[0]) {
         this.triggerLocalSkillSlot(0);
+        return;
+      }
+      if (!event.repeat && event.code === DEFAULT_COMBAT_KEYBINDS.skillSlots[1]) {
+        this.triggerLocalSkillSlot(1);
         return;
       }
       // Non-combat sandbox hotkeys (completely clear of 1-5 / Q W E R / A-F combat zone)
@@ -1794,6 +2179,8 @@ export class BootPreviewScene extends Phaser.Scene {
       ['sandbox-btn-faceoff', () => this.setupCenterLaneFaceoff()],
       ['sandbox-btn-hit', () => this.simulateIncomingHitOnPlayer()],
       ['sandbox-btn-inf-sp', () => this.grantPlayerInfiniteSp()],
+      ['sandbox-btn-coin-mode', () => this.toggleCoinCostMode()],
+      ['sandbox-btn-add-coins', () => this.addSandboxCoins()],
       [
         'sandbox-btn-debug',
         () => {
@@ -2037,6 +2424,247 @@ export class BootPreviewScene extends Phaser.Scene {
       );
       this.actorGraphics.strokePath();
     }
+  }
+
+  /**
+   * Renders Coin Shuriken cast & rhythm visuals:
+   * - 5T (167ms) draw-coin invulnerability: golden invuln halo + bright spinning yellow coin held in front
+   * - 6T (200ms) fixed recovery gap / jam lockout: crisp amber (or pulsing orange-red when jammed) arc
+   */
+  private renderShurikenCastVisuals(
+    fighter: FighterState,
+    interpX: number,
+    interpY: number,
+    alpha: number,
+  ): void {
+    const tile = this.gameConfig.map.tileSizePx;
+    const radiusPx = fighter.radius * tile;
+
+    if (fighter.skillCastPhase === 'startup' && fighter.skillCastId === 'coinShuriken') {
+      const total = Math.max(1, fighter.skillCastTotalTicks);
+      const t = Math.max(0, Math.min(1, (fighter.skillCastTick - 1 + alpha) / total));
+      const dir = directionToUnitVector(fighter.facing);
+
+      // Golden draw-coin invulnerability halo
+      const haloR = radiusPx + 6 + Math.sin(t * Math.PI) * 4;
+      this.fxGraphics.fillStyle(0xfacc15, 0.2 * (1 - t * 0.25));
+      this.fxGraphics.fillCircle(interpX, interpY, haloR);
+      this.fxGraphics.lineStyle(2.5, 0xfef08a, 0.98);
+      this.fxGraphics.strokeCircle(interpX, interpY, haloR);
+
+      // Gleaming yellow coin held out in front of the ninja along facing direction
+      const coinDist = radiusPx + 10 + t * 5;
+      const coinX = interpX + dir.x * coinDist;
+      const coinY = interpY + dir.y * coinDist;
+      const coinR = 8 + Math.sin(t * Math.PI) * 2.5;
+      this.fxGraphics.fillStyle(0xfde047, 0.98);
+      this.fxGraphics.fillCircle(coinX, coinY, coinR);
+      this.fxGraphics.lineStyle(2, 0xffffff, 0.95);
+      this.fxGraphics.strokeCircle(coinX, coinY, coinR);
+      // Square coin center hole
+      this.fxGraphics.fillStyle(0x713f12, 0.95);
+      this.fxGraphics.fillRect(coinX - 2.5, coinY - 2.5, 5, 5);
+
+      // Invulnerable startup progress arc
+      this.actorGraphics.lineStyle(3, 0xfef08a, 0.95);
+      this.actorGraphics.beginPath();
+      this.actorGraphics.arc(
+        interpX,
+        interpY,
+        radiusPx + 7,
+        -Math.PI / 2,
+        -Math.PI / 2 + Math.PI * 2 * t,
+        false,
+      );
+      this.actorGraphics.strokePath();
+      return;
+    }
+
+    // 2. Holding phase (vulnerable, unlimited when maxHoldTicks === 0): coin held in front + 4-way aim guide
+    if (fighter.skillCastPhase === 'holding' && fighter.skillCastId === 'coinShuriken') {
+      const hasLimit = fighter.skillCastTotalTicks > 0;
+      const remainRatio = hasLimit
+        ? Math.max(
+            0,
+            Math.min(1, (fighter.skillCastTotalTicks - fighter.skillCastTick + 1 - alpha) / fighter.skillCastTotalTicks),
+          )
+        : 1;
+      const dir = directionToUnitVector(fighter.facing);
+      const pulse = 0.78 + 0.22 * Math.sin(this.lastTimeMs * 0.02);
+
+      // Gleaming yellow coin held steadily in front along chosen 4-way direction
+      const coinDist = radiusPx + 13;
+      const coinX = interpX + dir.x * coinDist;
+      const coinY = interpY + dir.y * coinDist;
+      const coinR = 9 * (0.95 + 0.08 * pulse);
+      this.fxGraphics.fillStyle(0xfacc15, 0.98);
+      this.fxGraphics.fillCircle(coinX, coinY, coinR);
+      this.fxGraphics.lineStyle(2, 0xfef9c3, 0.98);
+      this.fxGraphics.strokeCircle(coinX, coinY, coinR);
+      this.fxGraphics.fillStyle(0x713f12, 0.95);
+      this.fxGraphics.fillRect(coinX - 2.5, coinY - 2.5, 5, 5);
+
+      // Directional aim sightline for the local player (makes choosing 4-way throw direction crystal clear)
+      if (fighter.id === LOCAL_PLAYER_ID) {
+        const perpX = -dir.y;
+        const perpY = dir.x;
+        for (let seg = 0; seg < 4; seg += 1) {
+          const d0 = coinDist + 10 + seg * 22;
+          const d1 = d0 + 11;
+          const segAlpha = (0.72 - seg * 0.14) * pulse;
+          this.previewGraphics.lineStyle(2, 0xfde047, segAlpha);
+          this.previewGraphics.lineBetween(
+            interpX + dir.x * d0,
+            interpY + dir.y * d0,
+            interpX + dir.x * d1,
+            interpY + dir.y * d1,
+          );
+        }
+        const tipDist = coinDist + 96;
+        const tipX = interpX + dir.x * tipDist;
+        const tipY = interpY + dir.y * tipDist;
+        this.previewGraphics.fillStyle(0xfef08a, 0.85 * pulse);
+        this.previewGraphics.fillTriangle(
+          tipX + dir.x * 8,
+          tipY + dir.y * 8,
+          tipX - dir.x * 4 + perpX * 6,
+          tipY - dir.y * 4 + perpY * 6,
+          tipX - dir.x * 4 - perpX * 6,
+          tipY - dir.y * 4 - perpY * 6,
+        );
+
+        const timeSuffix = hasLimit
+          ? ` (${(
+              Math.max(0, fighter.skillCastTotalTicks - fighter.skillCastTick + 1) /
+              this.gameConfig.balance.tickRate
+            ).toFixed(1)}s)`
+          : '';
+        this.deadzoneLabel
+          .setText(`持鏢待發(${directionArrowSymbol(fighter.facing)}) · 左鍵點方向 / [W] 丟出${timeSuffix}`)
+          .setColor('#fef08a')
+          .setBackgroundColor('#713f12f2')
+          .setPosition(interpX, interpY - radiusPx - 20)
+          .setVisible(true);
+      }
+
+      // Steady golden aim ring (unlimited) or shrinking amber timer ring (finite maxHoldTicks)
+      if (hasLimit) {
+        const urgent = remainRatio < 0.25;
+        this.actorGraphics.lineStyle(3, urgent ? 0xf97316 : 0xf59e0b, 0.92);
+        this.actorGraphics.beginPath();
+        this.actorGraphics.arc(
+          interpX,
+          interpY,
+          radiusPx + 7,
+          -Math.PI / 2,
+          -Math.PI / 2 + Math.PI * 2 * remainRatio,
+          false,
+        );
+        this.actorGraphics.strokePath();
+      } else {
+        this.actorGraphics.lineStyle(2.5, 0xf59e0b, 0.55 + 0.35 * pulse);
+        this.actorGraphics.strokeCircle(interpX, interpY, radiusPx + 7);
+      }
+      return;
+    }
+
+    // Subtle post-throw 6T vulnerable gap / jam lockout arc
+    const shurikenSlot = fighter.skillSlots.find((s) => s.skillId === 'coinShuriken');
+    if (shurikenSlot && shurikenSlot.cooldownTicks > 0 && shurikenSlot.cooldownTotalTicks > 0) {
+      const remainRatio = Math.max(
+        0,
+        Math.min(1, (shurikenSlot.cooldownTicks - alpha) / shurikenSlot.cooldownTotalTicks),
+      );
+      if (remainRatio > 0.01) {
+        const isJammed = fighter.shurikenJamStrikes > 0;
+        const arcColor = isJammed ? 0xf97316 : 0xf59e0b;
+        const arcAlpha = isJammed ? 0.92 : 0.52;
+        this.actorGraphics.lineStyle(isJammed ? 3 : 2, arcColor, arcAlpha);
+        this.actorGraphics.beginPath();
+        this.actorGraphics.arc(
+          interpX,
+          interpY,
+          radiusPx + 6,
+          -Math.PI / 2,
+          -Math.PI / 2 + Math.PI * 2 * remainRatio,
+          false,
+        );
+        this.actorGraphics.strokePath();
+      }
+    }
+  }
+
+  /**
+   * Classic supersonic Coin Shuriken stealth visual:
+   * Completely invisible in mid-flight during normal play — only the brief launch flick-flash
+   * and the sudden golden coin re-materialization on hit / invulnerable block / wall impact are visible.
+   * (Turn on [F3] Debug to inspect the exact logical projectile hitbox circles mid-flight.)
+   */
+  private renderProjectiles(_projectiles: readonly ProjectileState[], _alpha: number): void {
+    // Intentionally empty in normal play so the projectile vanishes after launch and reappears on impact.
+  }
+
+  private renderShurikenBursts(): void {
+    const now = this.lastTimeMs;
+    const active: ShurikenImpactCoinBurst[] = [];
+
+    for (const b of this.shurikenBursts) {
+      const elapsed = now - b.startMs;
+      if (elapsed >= b.durationMs) continue;
+      active.push(b);
+
+      const t = Math.max(0, Math.min(1, elapsed / b.durationMs));
+      const fade = 1 - t;
+
+      if (b.kind === 'launch') {
+        // Brief golden flick-flash as the coin shoots out and vanishes into supersonic travel
+        const flickLen = 16 + t * 28;
+        this.fxGraphics.lineStyle(4 * fade, 0xfef08a, 0.9 * fade);
+        this.fxGraphics.lineBetween(
+          b.xPx,
+          b.yPx,
+          b.xPx + b.dirX * flickLen,
+          b.yPx + b.dirY * flickLen,
+        );
+        this.fxGraphics.fillStyle(0xffffff, 0.9 * fade);
+        this.fxGraphics.fillCircle(b.xPx, b.yPx, 7 * fade);
+        continue;
+      }
+
+      // Dramatic re-materialization of the gleaming golden copper coin on Hit / Wall / Invuln Block!
+      const popScale = t < 0.2 ? 0.7 + (t / 0.2) * 0.65 : 1.35 - (t - 0.2) * 0.45;
+      const coinR = 11 * popScale;
+      const rimColor = b.kind === 'blocked_invuln' ? 0x67e8f9 : 0xffffff;
+      const spin = t * Math.PI * 3;
+      const reboundDist = (b.kind === 'wall' || b.kind === 'blocked_invuln' ? 14 : 6) * t;
+      const cx = b.xPx + b.dirX * reboundDist;
+      const cy = b.yPx + b.dirY * reboundDist;
+
+      // Impact flash cross
+      if (t < 0.45) {
+        const starR = (16 + t * 22) * (1 - t);
+        this.fxGraphics.lineStyle(2.5, rimColor, (1 - t / 0.45) * 0.95);
+        this.fxGraphics.lineBetween(cx - starR, cy, cx + starR, cy);
+        this.fxGraphics.lineBetween(cx, cy - starR, cx, cy + starR);
+      }
+
+      // Solid golden copper coin body + square center hole suddenly appearing at contact!
+      this.fxGraphics.fillStyle(0xfacc15, 0.98 * fade);
+      this.fxGraphics.fillCircle(cx, cy, coinR);
+      this.fxGraphics.lineStyle(2.4, rimColor, 0.98 * fade);
+      this.fxGraphics.strokeCircle(cx, cy, coinR);
+      // Spinning specular glint across coin face
+      const gx = Math.cos(spin) * coinR * 0.7;
+      const gy = Math.sin(spin) * coinR * 0.7;
+      this.fxGraphics.lineStyle(1.8, 0xffffff, 0.9 * fade);
+      this.fxGraphics.lineBetween(cx - gx, cy - gy, cx + gx, cy + gy);
+      // Classic square copper coin center hole
+      const holeHalf = Math.max(2, 3 * popScale);
+      this.fxGraphics.fillStyle(0x713f12, 0.95 * fade);
+      this.fxGraphics.fillRect(cx - holeHalf, cy - holeHalf, holeHalf * 2, holeHalf * 2);
+    }
+
+    this.shurikenBursts = active;
   }
 
   private renderWeaponFsmPreview(
@@ -2331,11 +2959,14 @@ export class BootPreviewScene extends Phaser.Scene {
       this.actorGraphics.strokeCircle(interpX, interpY, radiusPx + 5);
     } else if (dummy.staggerTicks > 0) {
       const isIntercept = dummy.staggerReason === 'intercept';
+      const isMisfire = dummy.staggerReason === 'misfire';
       const maxStagger = isIntercept
         ? this.gameConfig.balance.weaponCombat.interceptStaggerTicks
-        : this.gameConfig.balance.charge.breakStaggerTicks;
+        : isMisfire
+          ? this.gameConfig.skills.coinShuriken.misfireStaggerTicks
+          : this.gameConfig.balance.charge.breakStaggerTicks;
       const staggerRatio = Math.max(0, Math.min(1, dummy.staggerTicks / Math.max(1, maxStagger)));
-      const ringColor = isIntercept ? 0x22d3ee : 0xf87171;
+      const ringColor = isIntercept ? 0x22d3ee : isMisfire ? 0xf97316 : 0xf87171;
       this.actorGraphics.lineStyle(3, ringColor, 0.95);
       this.actorGraphics.strokeCircle(interpX, interpY, radiusPx + 5);
       const sBarW = 38;
@@ -2403,12 +3034,22 @@ export class BootPreviewScene extends Phaser.Scene {
       dummy.staggerTicks > 0
         ? dummy.staggerReason === 'intercept'
           ? ` 攔截${dummy.staggerTicks}T`
-          : ` 破氣${dummy.staggerTicks}T`
+          : dummy.staggerReason === 'misfire'
+            ? ` 自爆${dummy.staggerTicks}T`
+            : ` 破氣${dummy.staggerTicks}T`
         : '';
     const chargeTag = dummy.chargePhase === 'charging' ? ' 集氣' : '';
+    const shurikenTag =
+      dummy.skillCastId === 'coinShuriken'
+        ? dummy.skillCastPhase === 'startup'
+          ? ' 拿鏢無敵'
+          : dummy.skillCastPhase === 'holding'
+            ? ' 持鏢!'
+            : ''
+        : '';
     const lockTag = this.dummyFacingLock ? ' 背對' : '';
     this.dummyTagLabel
-      .setText(`藍忍[${sparringModeLabel(this.sparringMode)}] ${Math.round(dummy.hp)}HP${staggerTag}${chargeTag}${invulnTag}${lockTag}`)
+      .setText(`藍忍[${sparringModeLabel(this.sparringMode)}] ${Math.round(dummy.hp)}HP${staggerTag}${chargeTag}${shurikenTag}${invulnTag}${lockTag}`)
       .setPosition(interpX, interpY - radiusPx - (dummy.staggerTicks > 0 ? 18 : 6))
       .setVisible(true);
   }
@@ -2705,15 +3346,18 @@ export class BootPreviewScene extends Phaser.Scene {
       const chargeCfg = this.gameConfig.balance.charge;
       if (player.staggerTicks > 0) {
         const isIntercept = player.staggerReason === 'intercept';
+        const isMisfire = player.staggerReason === 'misfire';
         const maxStagger = isIntercept
           ? this.gameConfig.balance.weaponCombat.interceptStaggerTicks
-          : chargeCfg.breakStaggerTicks;
+          : isMisfire
+            ? this.gameConfig.skills.coinShuriken.misfireStaggerTicks
+            : chargeCfg.breakStaggerTicks;
         const staggerRatio = Math.max(0, Math.min(1, player.staggerTicks / Math.max(1, maxStagger)));
-        const staggerColor = isIntercept ? 0x22d3ee : 0xef4444;
+        const staggerColor = isIntercept ? 0x22d3ee : isMisfire ? 0xf97316 : 0xef4444;
         const flash = 0.55 + 0.45 * Math.sin(this.lastTimeMs * 0.032);
         this.actorGraphics.fillStyle(staggerColor, 0.2 * flash);
         this.actorGraphics.fillCircle(interpX, interpY, deadzonePx + 6);
-        this.actorGraphics.lineStyle(3, isIntercept ? 0x67e8f9 : 0xf87171, 0.95);
+        this.actorGraphics.lineStyle(3, isIntercept ? 0x67e8f9 : isMisfire ? 0xfb923c : 0xf87171, 0.95);
         this.actorGraphics.strokeCircle(interpX, interpY, deadzonePx + 4 + (1 - staggerRatio) * 6);
 
         const barW = 44;
@@ -2729,10 +3373,12 @@ export class BootPreviewScene extends Phaser.Scene {
           .setText(
             isIntercept
               ? `攔截僵直！操作鎖定 (${player.staggerTicks}T)`
-              : `破氣硬直！操作鎖定 (${player.staggerTicks}T)`,
+              : isMisfire
+                ? `失手自爆！操作鎖定 (${player.staggerTicks}T)`
+                : `破氣硬直！操作鎖定 (${player.staggerTicks}T)`,
           )
-          .setColor(isIntercept ? '#cffafe' : '#fecaca')
-          .setBackgroundColor(isIntercept ? '#155e75f0' : '#991b1bf0')
+          .setColor(isIntercept ? '#cffafe' : isMisfire ? '#fef08a' : '#fecaca')
+          .setBackgroundColor(isIntercept ? '#155e75f0' : isMisfire ? '#9a3412f5' : '#991b1bf0')
           .setPosition(interpX, barY - 4)
           .setVisible(true);
       } else if (!player.isMoving) {
@@ -2982,7 +3628,12 @@ export class BootPreviewScene extends Phaser.Scene {
       this.respawnBannerText.setVisible(false);
     }
 
+    const activeProjectiles = this.world.getProjectiles();
+    const coinCostEnabled = this.world.isCoinCostEnabled();
+
     this.renderEffects();
+    this.renderProjectiles(activeProjectiles, renderAlpha);
+    this.renderShurikenBursts();
     if (dummy && dummy.respawnTicks === 0) {
       const dummyShake = this.getHitShakeOffset(DUMMY_BLUE_ID);
       const dummyX = (dummy.prevX + (dummy.x - dummy.prevX) * renderAlpha) * tile + dummyShake.dx;
@@ -2997,6 +3648,7 @@ export class BootPreviewScene extends Phaser.Scene {
       ) {
         this.renderSteelVisuals(dummy, dummyX, dummyY, renderAlpha);
       }
+      this.renderShurikenCastVisuals(dummy, dummyX, dummyY, renderAlpha);
     }
     if (player && player.respawnTicks === 0) {
       const playerShake = this.getHitShakeOffset(LOCAL_PLAYER_ID);
@@ -3012,12 +3664,15 @@ export class BootPreviewScene extends Phaser.Scene {
       ) {
         this.renderSteelVisuals(player, interpX, interpY, renderAlpha);
       }
+      this.renderShurikenCastVisuals(player, interpX, interpY, renderAlpha);
     }
 
     const snapshot = buildDebugOverlaySnapshot({
       config: this.gameConfig,
       fighter: player,
       otherFighters: dummy ? [dummy] : [],
+      projectiles: activeProjectiles,
+      coinCostEnabled,
       teamKills,
       alpha,
       simHz,
@@ -3034,7 +3689,13 @@ export class BootPreviewScene extends Phaser.Scene {
     });
 
     this.debugOverlay.render(debugEnabled, snapshot);
-    this.resourceHud.render(player, this.lastTimeMs, this.inputMapper.isDragArmed(), teamKills);
+    this.resourceHud.render(
+      player,
+      this.lastTimeMs,
+      this.inputMapper.isDragArmed(),
+      teamKills,
+      coinCostEnabled,
+    );
     this.telemetryText.setText(
       debugEnabled
         ? formatDebugTelemetryLines(snapshot).join('\n')

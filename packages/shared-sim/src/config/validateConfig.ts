@@ -187,16 +187,41 @@ export function validateSkillsConfig(skills: SkillsConfigMap): string[] {
 
   if (
     !isPositiveInt(coinShuriken.startupTicks) ||
+    !isNonNegativeInt(coinShuriken.maxHoldTicks) ||
+    coinShuriken.maxHoldTicks > 600 ||
+    !isPositiveInt(coinShuriken.recoveryGapTicks) ||
+    coinShuriken.recoveryGapTicks > 30 ||
     !isNonNegativeInt(coinShuriken.cooldownTicks) ||
-    coinShuriken.coinCost < 0
+    !Number.isFinite(coinShuriken.spCost) ||
+    coinShuriken.spCost < 0 ||
+    !isNonNegativeInt(coinShuriken.coinCost)
   ) {
-    errors.push('錢鏢的起手/冷卻/金幣消耗不合法');
+    errors.push('錢鏢的起手/持鏢上限(≥0，0=無限)/收招破綻/冷卻/耗技/金幣消耗不合法');
+  }
+  if (
+    !isNonNegativeInt(coinShuriken.jamPenaltyTicks) ||
+    coinShuriken.jamPenaltyTicks > 30 ||
+    !isPositiveInt(coinShuriken.misfireMaxStrikes) ||
+    coinShuriken.misfireMaxStrikes < 2 ||
+    !Number.isFinite(coinShuriken.misfireSelfDamage) ||
+    coinShuriken.misfireSelfDamage < 0 ||
+    !isPositiveInt(coinShuriken.misfireStaggerTicks) ||
+    coinShuriken.misfireStaggerTicks > 60
+  ) {
+    errors.push('錢鏢防巨集卡拍延遲與失手自爆參數不合法');
   }
   if (coinShuriken.knockbackTiles !== 0) {
     errors.push(`規格鎖定錢鏢命中無擊退（knockbackTiles 必須為 0），目前為 ${coinShuriken.knockbackTiles}`);
   }
-  if (coinShuriken.rangeTiles <= 0 || coinShuriken.speedTilesPerSec <= 0 || coinShuriken.damage <= 0) {
-    errors.push('錢鏢射程/速度/傷害必須大於 0');
+  if (
+    !Number.isFinite(coinShuriken.rangeTiles) ||
+    coinShuriken.rangeTiles < 0 ||
+    coinShuriken.speedTilesPerSec <= 0 ||
+    coinShuriken.projectileRadiusTiles <= 0 ||
+    coinShuriken.projectileRadiusTiles >= 0.5 ||
+    coinShuriken.damage <= 0
+  ) {
+    errors.push('錢鏢射程(≥0，0=整條直線)/速度/半徑/傷害必須合法（半徑須小於 0.5 格）');
   }
 
   return errors;

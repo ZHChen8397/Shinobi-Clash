@@ -13,6 +13,7 @@ import {
   type GridMapView,
   type MoveKind,
   type PointerPosition,
+  type ProjectileState,
   type QueuedSecondAction,
   type RespawnReason,
   type SkillCastPhase,
@@ -140,6 +141,8 @@ export interface DebugActorTelemetry {
   maxSp: number;
   soul: number;
   maxSoul: number;
+  coins: number;
+  shurikenJamStrikes: number;
   lowSpWarning: boolean;
   infiniteSpTicks: number;
   maxSpTiles: number;
@@ -189,6 +192,7 @@ export interface DebugActorTelemetry {
   staggerReason: StaggerReason;
   breakStaggerTicks: number;
   interceptStaggerTicks: number;
+  misfireStaggerTicks: number;
   invulnerableTicks: number;
   respawnTicks: number;
   respawnReason: RespawnReason;
@@ -227,10 +231,26 @@ export interface DebugSimTelemetry {
   dashDurationMs: number;
 }
 
+export interface DebugProjectileBox {
+  id: string;
+  ownerId: string;
+  team: TeamId;
+  dir: Direction4;
+  logicX: number;
+  logicY: number;
+  renderX: number;
+  renderY: number;
+  radius: number;
+  traveledTiles: number;
+  maxRangeTiles: number;
+}
+
 export interface DebugOverlaySnapshot {
   sim: DebugSimTelemetry;
   actor: DebugActorTelemetry | null;
   otherFighters: DebugOtherFighterBox[];
+  projectiles: DebugProjectileBox[];
+  coinCostEnabled: boolean;
   teamKills: Record<TeamId, number>;
   input: DebugInputTelemetry;
 }
@@ -239,6 +259,8 @@ export interface BuildDebugOverlaySnapshotParams {
   config: GameConfigBundle;
   fighter: FighterState | undefined;
   otherFighters?: readonly FighterState[];
+  projectiles?: readonly ProjectileState[];
+  coinCostEnabled?: boolean;
   teamKills?: Record<TeamId, number>;
   alpha: number;
   simHz: number;
@@ -395,12 +417,28 @@ export function buildDebugOverlaySnapshot(
   const teamKills: Record<TeamId, number> = params.teamKills
     ? { red: params.teamKills.red, blue: params.teamKills.blue }
     : { red: 0, blue: 0 };
+  const projectiles: DebugProjectileBox[] = (params.projectiles ?? []).map((proj) => ({
+    id: proj.id,
+    ownerId: proj.ownerId,
+    team: proj.team,
+    dir: proj.dir,
+    logicX: proj.x,
+    logicY: proj.y,
+    renderX: proj.prevX + (proj.x - proj.prevX) * clampedAlpha,
+    renderY: proj.prevY + (proj.y - proj.prevY) * clampedAlpha,
+    radius: proj.radius,
+    traveledTiles: proj.traveledTiles,
+    maxRangeTiles: proj.maxRangeTiles,
+  }));
+  const coinCostEnabled = params.coinCostEnabled ?? config.balance.economy.coinCostEnabled;
 
   if (!fighter) {
     return {
       sim,
       actor: null,
       otherFighters,
+      projectiles,
+      coinCostEnabled,
       teamKills,
       input: {
         pointerWorld: pointer ? { ...pointer } : null,
@@ -446,6 +484,7 @@ export function buildDebugOverlaySnapshot(
   const chargeStartupTicks = config.balance.charge.startupTicks;
   const breakStaggerTicks = config.balance.charge.breakStaggerTicks;
   const interceptStaggerTicks = config.balance.weaponCombat.interceptStaggerTicks;
+  const misfireStaggerTicks = config.skills.coinShuriken.misfireStaggerTicks;
   const equippedWeapon = config.weapons[fighter.weaponId];
   const activeWeapon =
     fighter.attackWeaponId !== null ? config.weapons[fighter.attackWeaponId] : equippedWeapon;
@@ -464,7 +503,9 @@ export function buildDebugOverlaySnapshot(
       : fighter.staggerTicks > 0
         ? fighter.staggerReason === 'intercept'
           ? `攔截僵直(${fighter.staggerTicks}/${interceptStaggerTicks}T)`
-          : `破氣硬直(${fighter.staggerTicks}/${breakStaggerTicks}T)`
+          : fighter.staggerReason === 'misfire'
+            ? `失手自爆(${fighter.staggerTicks}/${misfireStaggerTicks}T)`
+            : `破氣硬直(${fighter.staggerTicks}/${breakStaggerTicks}T)`
         : fighter.stepCancelPostInvulnTicks > 0
           ? `忍走第2段鋼鐵無敵(${fighter.stepCancelPostInvulnTicks}T/餘${fighter.stepCancelPostMovesLeft}衝)`
           : fighter.stepCancelPhase === 'transit'
@@ -475,6 +516,12 @@ export function buildDebugOverlaySnapshot(
               ? `忍走落地破綻(${fighter.stepCancelTimerTicks}T)`
               : fighter.skillCastPhase === 'startup' && fighter.skillCastId === 'steel'
                 ? `鋼鐵變身無敵(${fighter.skillCastTick}/${fighter.skillCastTotalTicks}T)`
+                : fighter.skillCastPhase === 'startup' && fighter.skillCastId === 'coinShuriken'
+                  ? `錢鏢拿鏢無敵(${fighter.skillCastTick}/${fighter.skillCastTotalTicks}T)`
+                  : fighter.skillCastPhase === 'holding' && fighter.skillCastId === 'coinShuriken'
+                    ? fighter.skillCastTotalTicks > 0
+                      ? `錢鏢持鏢待發(${fighter.skillCastTick}/${fighter.skillCastTotalTicks}T)`
+                      : `錢鏢持鏢待發(${fighter.skillCastTick}T/∞)`
                 : fighter.attackPhase !== 'none' && attackFrame !== null
                   ? `${activeWeapon.name}${
                       attackFrame.phase === 'startup'
@@ -542,6 +589,8 @@ export function buildDebugOverlaySnapshot(
       maxSp: config.balance.fighter.maxSp,
       soul: fighter.soul,
       maxSoul: config.balance.fighter.maxSoul,
+      coins: fighter.coins,
+      shurikenJamStrikes: fighter.shurikenJamStrikes,
       lowSpWarning: fighter.lowSpWarning,
       infiniteSpTicks: fighter.infiniteSpTicks,
       maxSpTiles: spBudget.maxTiles,
@@ -597,6 +646,7 @@ export function buildDebugOverlaySnapshot(
       staggerReason: fighter.staggerReason,
       breakStaggerTicks,
       interceptStaggerTicks,
+      misfireStaggerTicks,
       invulnerableTicks: fighter.invulnerableTicks,
       respawnTicks: fighter.respawnTicks,
       respawnReason: fighter.respawnReason,
@@ -609,6 +659,8 @@ export function buildDebugOverlaySnapshot(
       quadrants,
     },
     otherFighters,
+    projectiles,
+    coinCostEnabled,
     teamKills,
     input: {
       pointerWorld: pointer ? { ...pointer } : null,
@@ -644,7 +696,7 @@ export function formatCompactHudLine(
     actor && actor.respawnTicks > 0
       ? ` [${actor.respawnReason === 'kill' ? '陣亡' : '魂飛魄散'}:${actor.respawnTicks}T${actor.queuedSecondAction ? '|遺留' : ''}]`
       : actor && actor.staggerTicks > 0
-        ? ` [${actor.staggerReason === 'intercept' ? '攔截' : '破氣'}:${actor.staggerTicks}T]`
+        ? ` [${actor.staggerReason === 'intercept' ? '攔截' : actor.staggerReason === 'misfire' ? '自爆' : '破氣'}:${actor.staggerTicks}T]`
         : actor && actor.stepCancelPostInvulnTicks > 0
           ? ` [鋼鐵無敵衝 ${actor.stepCancelPostInvulnTicks}T]`
           : actor && actor.stepCancelPhase === 'transit'
@@ -655,6 +707,12 @@ export function formatCompactHudLine(
               ? ` [落地破綻:${actor.stepCancelTimerTicks}T]`
               : actor && actor.skillCastPhase === 'startup' && actor.skillCastId === 'steel'
                 ? ` [鋼鐵無敵 ${actor.skillCastTick}/${actor.skillCastTotalTicks}T${actor.queuedSecondAction ? '|預約' : ''}]`
+                : actor && actor.skillCastPhase === 'startup' && actor.skillCastId === 'coinShuriken'
+                  ? ` [拿鏢無敵 ${actor.skillCastTick}/${actor.skillCastTotalTicks}T]`
+                  : actor && actor.skillCastPhase === 'holding' && actor.skillCastId === 'coinShuriken'
+                    ? actor.skillCastTotalTicks > 0
+                      ? ` [持鏢待發 ${actor.skillCastTick}/${actor.skillCastTotalTicks}T]`
+                      : ` [持鏢待發 ${actor.skillCastTick}T]`
                 : actor && actor.attackPhase !== 'none'
                   ? ` [${actor.weaponName}:${actor.attackPhase.toUpperCase()} ${actor.attackPhaseTick}/${actor.attackPhaseTotalTicks}T${actor.attackStepCancelOpen ? '|SC' : ''}${actor.queuedSecondAction ? '|預約' : ''}]`
                   : actor && actor.moveKind === 'bounce'
@@ -708,8 +766,13 @@ export function formatDebugTelemetryLines(snapshot: DebugOverlaySnapshot): strin
     lineRay = `[RAYCAST] RESPAWNING (${actor.respawnReason.toUpperCase()} · ${actor.respawnTicks}T) — 隨機重生倒數中`;
   } else if (actor.staggerTicks > 0) {
     const isIntercept = actor.staggerReason === 'intercept';
-    const maxStagger = isIntercept ? actor.interceptStaggerTicks : actor.breakStaggerTicks;
-    lineRay = `[RAYCAST] STAGGER LOCKED (${actor.staggerTicks}/${maxStagger}T) — ${isIntercept ? '正面攔截僵直鎖定中' : '破氣硬直操作鎖定中'}`;
+    const isMisfire = actor.staggerReason === 'misfire';
+    const maxStagger = isIntercept
+      ? actor.interceptStaggerTicks
+      : isMisfire
+        ? actor.misfireStaggerTicks
+        : actor.breakStaggerTicks;
+    lineRay = `[RAYCAST] STAGGER LOCKED (${actor.staggerTicks}/${maxStagger}T) — ${isIntercept ? '正面攔截僵直鎖定中' : isMisfire ? '錢鏢失手自爆硬直鎖定中' : '破氣硬直操作鎖定中'}`;
   } else if (input.dragPreview !== null) {
     const pv = input.dragPreview;
     if (pv.inDeadzone) {
@@ -762,9 +825,13 @@ export function formatDebugTelemetryLines(snapshot: DebugOverlaySnapshot): strin
       const key = slotKeyNames[slot.slotIndex] ?? `S${slot.slotIndex}`;
       const cdStr =
         slot.cooldownTicks > 0
-          ? slot.skillId === 'steel' && slot.cooldownTotalTicks <= 6
-            ? `GAP ${slot.cooldownTicks}T`
-            : `CD ${slot.cooldownTicks}T`
+          ? slot.skillId === 'coinShuriken'
+            ? actor.shurikenJamStrikes > 0
+              ? `JAM#${actor.shurikenJamStrikes} ${slot.cooldownTicks}T`
+              : `GAP ${slot.cooldownTicks}T`
+            : slot.skillId === 'steel' && slot.cooldownTotalTicks <= 6
+              ? `GAP ${slot.cooldownTicks}T`
+              : `CD ${slot.cooldownTicks}T`
           : 'READY';
       return `${key}:${slot.skillId}(${cdStr})`;
     })
@@ -772,7 +839,9 @@ export function formatDebugTelemetryLines(snapshot: DebugOverlaySnapshot): strin
   const castStr =
     actor.skillCastPhase === 'startup' && actor.skillCastId !== null
       ? `${actor.skillCastId.toUpperCase()} STARTUP ${actor.skillCastTick}/${actor.skillCastTotalTicks}T [INVULN]`
-      : 'IDLE';
+      : actor.skillCastPhase === 'holding' && actor.skillCastId !== null
+        ? `${actor.skillCastId.toUpperCase()} HOLDING ${actor.skillCastTick}/${actor.skillCastTotalTicks > 0 ? `${actor.skillCastTotalTicks}T` : 'INF'} [VULN]`
+        : 'IDLE';
   const buffStr =
     actor.steelBuffTicks > 0
       ? `ACTIVE ${actor.steelBuffTicks}/${actor.steelBuffTotalTicks}T (-50%)`
@@ -802,5 +871,27 @@ export function formatDebugTelemetryLines(snapshot: DebugOverlaySnapshot): strin
       : '';
   const lineStepCancel = `[STEPCANCEL] Phase: ${scPhaseTag} | Kind: ${actor.stepCancelKind} | Gap: ${actor.stepCancelTimerTicks}T | Win: ${actor.stepCancelWindowTicks}T | 2nd: ${queuedStr} | Target: ${scTargetStr}${postStr}`;
 
-  return [lineSim, lineActor, lineHitbox, lineInput, lineRay, lineWeapon, lineSkill, lineStepCancel];
+  const projSummary =
+    snapshot.projectiles.length > 0
+      ? snapshot.projectiles
+          .slice(0, 3)
+          .map(
+            (p) =>
+              `${p.id}(${p.team[0]?.toUpperCase() ?? '?'}:${p.dir} ${p.traveledTiles.toFixed(1)}/${p.maxRangeTiles > 0 ? p.maxRangeTiles : 'INF'})`,
+          )
+          .join(', ')
+      : 'NONE';
+  const lineProj = `[PROJ] Active: ${snapshot.projectiles.length} (${projSummary}) | Coins: ${actor.coins} (Cost:${snapshot.coinCostEnabled ? 'ON' : 'FREE'}) | ShurikenJam: ${actor.shurikenJamStrikes}`;
+
+  return [
+    lineSim,
+    lineActor,
+    lineHitbox,
+    lineInput,
+    lineRay,
+    lineWeapon,
+    lineSkill,
+    lineStepCancel,
+    lineProj,
+  ];
 }

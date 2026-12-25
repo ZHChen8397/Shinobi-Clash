@@ -1,5 +1,6 @@
 import {
   canAffordSkillCast,
+  canAffordSkillCoins,
   canAffordWeaponAttack,
   computeMoveSpBudget,
   formatQueuedActionLabel,
@@ -39,6 +40,7 @@ export class ResourceHud {
   private readonly weaponNameEl: HTMLElement | null;
   private readonly weaponCdFillEl: HTMLElement | null;
   private readonly skillSlotEls: Array<HTMLButtonElement | null>;
+  private readonly skillKeyEls: Array<HTMLElement | null>;
   private readonly skillNameEls: Array<HTMLElement | null>;
   private readonly skillCdFillEls: Array<HTMLElement | null>;
   private lastBuffSignature = '';
@@ -61,15 +63,18 @@ export class ResourceHud {
     this.weaponBadgeEl = hasDocument ? document.getElementById('hud-weapon-badge') : null;
     this.weaponNameEl = hasDocument ? document.getElementById('hud-weapon-name') : null;
     this.weaponCdFillEl = hasDocument ? document.getElementById('hud-weapon-cd-fill') : null;
-    this.skillSlotEls = [0].map((idx) =>
+    this.skillSlotEls = [0, 1].map((idx) =>
       hasDocument
         ? (document.getElementById(`hud-skill-slot-${idx}`) as HTMLButtonElement | null)
         : null,
     );
-    this.skillNameEls = [0].map((idx) =>
+    this.skillKeyEls = [0, 1].map((idx) =>
+      hasDocument ? document.getElementById(`hud-skill-key-${idx}`) : null,
+    );
+    this.skillNameEls = [0, 1].map((idx) =>
       hasDocument ? document.getElementById(`hud-skill-name-${idx}`) : null,
     );
-    this.skillCdFillEls = [0].map((idx) =>
+    this.skillCdFillEls = [0, 1].map((idx) =>
       hasDocument ? document.getElementById(`hud-skill-cd-fill-${idx}`) : null,
     );
 
@@ -108,6 +113,7 @@ export class ResourceHud {
     timeMs: number,
     isDragging = false,
     teamKills?: Record<TeamId, number>,
+    coinCostEnabled = this.config.balance.economy.coinCostEnabled,
   ): void {
     this.setDragging(isDragging);
     if (teamKills) {
@@ -225,14 +231,85 @@ export class ResourceHud {
         : `${equippedWeapon.name} · RMB`;
     }
 
-    // Render active skill slots (S1.3: single Q Steel slot, 0 CD with 2T vulnerable gap)
+    // Render active skill slots (Q = Steel, W = Coin Shuriken)
     const steelCfg = this.config.skills.steel;
+    const shurikenCfg = this.config.skills.coinShuriken;
     for (let idx = 0; idx < this.skillSlotEls.length; idx += 1) {
       const slotEl = this.skillSlotEls[idx];
+      const keyEl = this.skillKeyEls[idx];
       const nameEl = this.skillNameEls[idx];
       const cdFillEl = this.skillCdFillEls[idx];
       const slotState = fighter.skillSlots[idx];
       if (!slotEl || !slotState) continue;
+
+      if (slotState.skillId === 'coinShuriken') {
+        const isDrawingThis =
+          fighter.skillCastPhase === 'startup' && fighter.skillCastSlotIndex === idx;
+        const isHoldingThis =
+          fighter.skillCastPhase === 'holding' && fighter.skillCastSlotIndex === idx;
+        const isLockedGap = !isDrawingThis && !isHoldingThis && slotState.cooldownTicks > 0;
+        const isJammed = isLockedGap && fighter.shurikenJamStrikes > 0;
+        const gapRatio =
+          isLockedGap && slotState.cooldownTotalTicks > 0
+            ? Math.max(0, Math.min(1, slotState.cooldownTicks / slotState.cooldownTotalTicks))
+            : isHoldingThis && fighter.skillCastTotalTicks > 0
+              ? Math.max(
+                  0,
+                  Math.min(
+                    1,
+                    (fighter.skillCastTotalTicks - fighter.skillCastTick + 1) /
+                      fighter.skillCastTotalTicks,
+                  ),
+                )
+              : 0;
+        const canAffordCoins = canAffordSkillCoins(fighter.coins, coinCostEnabled, shurikenCfg);
+        const canAffordSp = canAffordSkillCast(fighter.sp, fighter.infiniteSpTicks, shurikenCfg);
+
+        slotEl.classList.toggle('casting', isDrawingThis);
+        slotEl.classList.toggle('holding', isHoldingThis);
+        slotEl.classList.toggle('jammed', isJammed);
+        slotEl.classList.toggle('recast-gap', isLockedGap && !isJammed);
+        slotEl.classList.toggle(
+          'no-sp',
+          !isDrawingThis && !isHoldingThis && !isLockedGap && (!canAffordCoins || !canAffordSp),
+        );
+        slotEl.classList.remove('queued', 'buff-active', 'cooldown');
+
+        if (cdFillEl) {
+          cdFillEl.style.height =
+            isLockedGap || (isHoldingThis && fighter.skillCastTotalTicks > 0)
+              ? `${(gapRatio * 100).toFixed(1)}%`
+              : '0%';
+        }
+        if (keyEl) {
+          keyEl.textContent = isHoldingThis
+            ? '左鍵/W 丟出'
+            : coinCostEnabled
+              ? `W · ${shurikenCfg.coinCost}幣`
+              : 'W · 免費';
+        }
+        if (nameEl) {
+          const holdText =
+            fighter.skillCastTotalTicks > 0
+              ? `持鏢 ${(
+                  Math.max(0, fighter.skillCastTotalTicks - fighter.skillCastTick + 1) /
+                  this.config.balance.tickRate
+                ).toFixed(1)}s`
+              : '持鏢待發';
+          nameEl.textContent = isDrawingThis
+            ? `拿鏢 ${fighter.skillCastTick}/${fighter.skillCastTotalTicks}`
+            : isHoldingThis
+              ? holdText
+              : isJammed
+                ? `警示${fighter.shurikenJamStrikes}/${shurikenCfg.misfireMaxStrikes} ${slotState.cooldownTicks}T`
+                : isLockedGap
+                  ? `破綻 ${slotState.cooldownTicks}T`
+                  : !canAffordCoins
+                    ? '金幣不足'
+                    : shurikenCfg.name;
+        }
+        continue;
+      }
 
       const isCastingThis =
         (fighter.skillCastPhase === 'startup' && fighter.skillCastSlotIndex === idx) ||
@@ -314,8 +391,33 @@ export class ResourceHud {
       }
       if (isStaggered) {
         const sec = (fighter.staggerTicks / tickRate).toFixed(1);
-        const label = fighter.staggerReason === 'intercept' ? '攔截僵直' : '破氣鎖定';
-        pills.push({ cls: 'stagger', text: `${label} ${sec}s` });
+        const label =
+          fighter.staggerReason === 'intercept'
+            ? '攔截僵直'
+            : fighter.staggerReason === 'misfire'
+              ? '失手自爆'
+              : '破氣鎖定';
+        pills.push({
+          cls: fighter.staggerReason === 'misfire' ? 'misfire' : 'stagger',
+          text: `${label} ${sec}s`,
+        });
+      }
+      if (!isVanished && fighter.skillCastPhase === 'startup' && fighter.skillCastId === 'coinShuriken') {
+        pills.push({ cls: 'shuriken-cast', text: `拿鏢無敵 ${fighter.skillCastTick}/${fighter.skillCastTotalTicks}` });
+      } else if (!isVanished && fighter.skillCastPhase === 'holding' && fighter.skillCastId === 'coinShuriken') {
+        const holdLabel =
+          fighter.skillCastTotalTicks > 0
+            ? `持鏢待發 ${(
+                Math.max(0, fighter.skillCastTotalTicks - fighter.skillCastTick + 1) / tickRate
+              ).toFixed(1)}s`
+            : '持鏢待發';
+        pills.push({ cls: 'shuriken-hold', text: holdLabel });
+      }
+      if (!isVanished && fighter.shurikenJamStrikes > 0) {
+        pills.push({
+          cls: 'shuriken-jam',
+          text: `錢鏢卡拍 ${fighter.shurikenJamStrikes}/${shurikenCfg.misfireMaxStrikes}`,
+        });
       }
       if (fighter.stepCancelPostInvulnTicks > 0) {
         pills.push({

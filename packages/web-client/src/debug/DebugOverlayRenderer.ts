@@ -234,6 +234,19 @@ export class DebugOverlayRenderer {
       this.overGraphics.lineBetween(ox, oy - 4, ox, oy + 4);
     }
 
+    // 1c. Active projectiles (Coin Shuriken) swept hitbox circles & travel vector
+    for (const proj of snapshot.projectiles) {
+      const px = proj.logicX * tile;
+      const py = proj.logicY * tile;
+      const prPx = proj.radius * tile;
+      const projColor = proj.team === 'red' ? 0xfacc15 : 0x38bdf8;
+      this.overGraphics.lineStyle(2, projColor, 0.95);
+      this.overGraphics.strokeCircle(px, py, prPx);
+      this.overGraphics.lineStyle(1.5, 0xfef08a, 0.9);
+      this.overGraphics.lineBetween(px - 3, py, px + 3, py);
+      this.overGraphics.lineBetween(px, py - 3, px, py + 3);
+    }
+
     const { actor, input } = snapshot;
     if (!actor || actor.respawnTicks > 0) {
       for (const dir of DIRECTIONS) {

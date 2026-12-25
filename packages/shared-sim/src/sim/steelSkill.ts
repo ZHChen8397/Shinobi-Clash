@@ -3,11 +3,11 @@ import type { FighterState } from '../types/sim.js';
 import { normalizeZero } from './resources.js';
 
 /**
- * Default S1.3 skill loadout: single Steel slot (Q = slot 0).
- * Steel has 0 cooldown (SP-gated like original 《忍豆風雲2》) with a mandatory 2T vulnerable
- * post-cast recovery gap, allowing authentic single-slot Q -> Q + drag 鋼鐵走 in S1.3-U2.
+ * Default M1 skill loadout: Q = Steel (slot 0), W = Coin Shuriken (slot 1).
+ * Both skills have 0 cooldown and enforce explicit vulnerable recovery gaps
+ * (Steel: 2T gap / SP-gated; Coin Shuriken: 6T = 200ms gap / coin-gated + anti-macro jam).
  */
-export const DEFAULT_SKILL_SLOTS: readonly SkillId[] = Object.freeze(['steel']);
+export const DEFAULT_SKILL_SLOTS: readonly SkillId[] = Object.freeze(['steel', 'coinShuriken']);
 
 export interface SteelMitigationResult {
   finalDamage: number;
@@ -47,15 +47,16 @@ export function computeSkillSpCost(
 
 /**
  * Returns true while the fighter is inside an invulnerable skill cast startup animation
- * (e.g., Steel 8T vertical cyan-white light pillar transformation) OR Stage 5 post-忍走
- * free-move Steel invulnerability (`stepCancelPostInvulnTicks > 0`).
+ * (Steel 8T vertical cyan-white light pillar transformation, or Coin Shuriken 5T draw-coin
+ * invulnerability) OR Stage 5 post-忍走 free-move Steel invulnerability (`stepCancelPostInvulnTicks > 0`).
  */
 export function isSkillCastInvulnerable(
   fighter: Pick<FighterState, 'skillCastPhase' | 'skillCastId'> &
     Partial<Pick<FighterState, 'stepCancelPostInvulnTicks'>>,
 ): boolean {
   return (
-    (fighter.skillCastPhase === 'startup' && fighter.skillCastId === 'steel') ||
+    (fighter.skillCastPhase === 'startup' &&
+      (fighter.skillCastId === 'steel' || fighter.skillCastId === 'coinShuriken')) ||
     (fighter.stepCancelPostInvulnTicks ?? 0) > 0
   );
 }

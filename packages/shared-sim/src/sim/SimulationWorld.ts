@@ -6,6 +6,7 @@ import {
   type FighterInput,
   type FighterState,
   type MoveKind,
+  type ProjectileState,
   type QueuedSecondAction,
   type SimulationWorldOptions,
   type SkillSlotState,
@@ -14,6 +15,11 @@ import {
   type WorldEvent,
   type WorldSnapshot,
 } from '../types/sim.js';
+import {
+  canAffordSkillCoins,
+  computeProjectileWallImpact,
+  computeSkillCoinCost,
+} from './coinShuriken.js';
 import {
   collectWalkableTiles,
   computeSweptCircleImpactTime,
@@ -81,6 +87,10 @@ function cloneFighter(fighter: FighterState): FighterState {
   };
 }
 
+function cloneProjectile(proj: ProjectileState): ProjectileState {
+  return { ...proj };
+}
+
 function cloneEvent(event: WorldEvent): WorldEvent {
   switch (event.type) {
     case 'dash_hit':
@@ -121,6 +131,19 @@ function cloneEvent(event: WorldEvent): WorldEvent {
     case 'skill_cast_complete':
       return { ...event };
     case 'skill_cast_denied':
+      return { ...event };
+    case 'projectile_spawn':
+      return { ...event };
+    case 'projectile_hit':
+      return { ...event };
+    case 'projectile_destroy':
+      return {
+        ...event,
+        hitTile: event.hitTile ? { ...event.hitTile } : null,
+      };
+    case 'shuriken_jam':
+      return { ...event };
+    case 'shuriken_misfire':
       return { ...event };
     case 'step_cancel_queued':
       return {
@@ -204,6 +227,9 @@ export class SimulationWorld {
   private readonly initialRngSeed: number;
   private readonly walkableTiles: readonly TileCoord[];
   private readonly fighters = new Map<string, FighterState>();
+  private projectiles: ProjectileState[] = [];
+  private nextProjectileSeq = 1;
+  private coinCostEnabled: boolean;
   private readonly teamKills: Record<TeamId, number> = { red: 0, blue: 0 };
   private tickEvents: WorldEvent[] = [];
 
@@ -213,6 +239,7 @@ export class SimulationWorld {
     this.fixedDtSec = 1 / this.tickRate;
     this.initialRngSeed = normalizePrngSeed(options?.rngSeed ?? DEFAULT_WORLD_RNG_SEED);
     this.rngState = this.initialRngSeed;
+    this.coinCostEnabled = config.balance.economy.coinCostEnabled;
     this.walkableTiles = collectWalkableTiles(config.map);
   }
 
@@ -222,6 +249,34 @@ export class SimulationWorld {
 
   getRngState(): number {
     return this.rngState;
+  }
+
+  isCoinCostEnabled(): boolean {
+    return this.coinCostEnabled;
+  }
+
+  setCoinCostEnabled(enabled: boolean): void {
+    this.coinCostEnabled = Boolean(enabled);
+  }
+
+  setFighterCoins(id: string, coins: number): void {
+    const fighter = this.fighters.get(id);
+    if (!fighter) return;
+    fighter.coins = Math.max(0, Math.trunc(Number.isFinite(coins) ? coins : 0));
+  }
+
+  addFighterCoins(id: string, delta: number): void {
+    const fighter = this.fighters.get(id);
+    if (!fighter || !Number.isFinite(delta)) return;
+    fighter.coins = Math.max(0, Math.trunc(fighter.coins + delta));
+  }
+
+  getProjectiles(): ProjectileState[] {
+    return this.projectiles.map(cloneProjectile);
+  }
+
+  clearProjectiles(): void {
+    this.projectiles = [];
   }
 
   getTeamKills(): Record<TeamId, number> {
@@ -235,12 +290,14 @@ export class SimulationWorld {
   resetMatchScores(resetRng = false): void {
     this.teamKills.red = 0;
     this.teamKills.blue = 0;
+    this.projectiles = [];
     for (const fighter of this.fighters.values()) {
       fighter.kills = 0;
       fighter.deaths = 0;
     }
     if (resetRng) {
       this.rngState = this.initialRngSeed;
+      this.nextProjectileSeq = 1;
     }
   }
 
@@ -284,6 +341,7 @@ export class SimulationWorld {
     fighter.skillCastTick = 0;
     fighter.skillCastTotalTicks = 0;
     fighter.skillCastSpPaid = 0;
+    fighter.shurikenThrowBufferedDir = null;
   }
 
   private clearFighterSteelBuff(fighter: FighterState): void {
@@ -586,6 +644,7 @@ export class SimulationWorld {
         slotIndex: slot.slotIndex,
         skillId: 'steel',
         spCost: action.spPaid,
+        coinCost: 0,
         startupTicks: steelCfg.startupTicks,
       });
       this.tickEvents.push({
@@ -730,11 +789,184 @@ export class SimulationWorld {
     return returnTile;
   }
 
+  private spawnCoinShurikenProjectile(fighter: FighterState, currentTick: number): ProjectileState {
+    const cfg = this.config.skills.coinShuriken;
+    const step = directionToStep(fighter.facing);
+    const id = `proj_${this.nextProjectileSeq}`;
+    this.nextProjectileSeq += 1;
+
+    const proj: ProjectileState = {
+      id,
+      kind: 'coin_shuriken',
+      ownerId: fighter.id,
+      team: fighter.team,
+      dir: fighter.facing,
+      x: fighter.x,
+      y: fighter.y,
+      prevX: fighter.x,
+      prevY: fighter.y,
+      vx: normalizeZero(step.dx * cfg.speedTilesPerSec),
+      vy: normalizeZero(step.dy * cfg.speedTilesPerSec),
+      radius: cfg.projectileRadiusTiles,
+      damage: cfg.damage,
+      traveledTiles: 0,
+      maxRangeTiles: cfg.rangeTiles,
+      spawnTick: currentTick,
+      deflectedCount: 0,
+    };
+
+    this.projectiles.push(proj);
+    this.tickEvents.push({
+      type: 'projectile_spawn',
+      tick: currentTick,
+      projectileId: proj.id,
+      kind: proj.kind,
+      ownerId: proj.ownerId,
+      team: proj.team,
+      dir: proj.dir,
+      x: proj.x,
+      y: proj.y,
+    });
+    return proj;
+  }
+
+  /**
+   * Releases a drawn/held Coin Shuriken in the player's chosen 4-way direction and enters the
+   * clean 6T (200ms) post-throw vulnerable recovery gap.
+   */
+  private releaseHeldCoinShuriken(
+    fighter: FighterState,
+    slotIndex: number,
+    throwDir: Direction4,
+    currentTick: number,
+  ): void {
+    const shurikenCfg = this.config.skills.coinShuriken;
+    const effectiveLockoutTicks = Math.max(
+      shurikenCfg.cooldownTicks,
+      shurikenCfg.recoveryGapTicks,
+    );
+    fighter.facing = throwDir;
+    this.clearFighterSkillCast(fighter);
+    this.spawnCoinShurikenProjectile(fighter, currentTick);
+    // Preserve any premature strikes accumulated during the 5T draw startup into the 3T recovery gap;
+    // strikes reset cleanly to 0 in Phase C once the 3T recovery gap finishes without misfiring!
+    const slot = fighter.skillSlots[slotIndex];
+    if (slot) {
+      slot.cooldownTicks = effectiveLockoutTicks;
+      slot.cooldownTotalTicks = effectiveLockoutTicks;
+    }
+    this.tickEvents.push({
+      type: 'skill_cast_complete',
+      tick: currentTick,
+      fighterId: fighter.id,
+      slotIndex,
+      skillId: 'coinShuriken',
+      durationTicks: 0,
+      cooldownTicks: effectiveLockoutTicks,
+    });
+  }
+
+  /**
+   * Anti-macro rhythm guard for Coin Shuriken:
+   * Prematurely mashing the SAME Coin Shuriken key during its 6T post-throw recovery / jam lockout
+   * adds +3T (+100ms) jam delay per premature press; reaching 3 consecutive strikes in the same
+   * lockout round triggers classic 失手自爆 (self-damage + stagger lock).
+   * Strictly isolated from other skills, weapon attacks, and left-drag movement / 忍走.
+   * Returns true if misfire fired and locked the fighter for this tick.
+   */
+  private handleCoinShurikenPrematurePress(
+    fighter: FighterState,
+    slot: SkillSlotState,
+    currentTick: number,
+  ): boolean {
+    const cfg = this.config.skills.coinShuriken;
+    fighter.shurikenJamStrikes += 1;
+
+    if (fighter.shurikenJamStrikes >= cfg.misfireMaxStrikes) {
+      fighter.shurikenJamStrikes = 0;
+      slot.cooldownTicks = 0;
+      slot.cooldownTotalTicks = 0;
+
+      const hitRes = this.applyHit({
+        targetId: fighter.id,
+        damage: cfg.misfireSelfDamage,
+        sourceId: fighter.id,
+        canBreakCharge: false,
+        interruptChargeOnHit: true,
+        grantSoulToAttacker: false,
+        vanishOnNonLethalHit: false,
+        ignoreInvulnerability: true,
+      });
+
+      let staggerApplied = 0;
+      if (!hitRes.killed && fighter.respawnTicks === 0) {
+        this.clearFighterMotion(fighter);
+        this.clearFighterCharge(fighter);
+        this.clearFighterAttack(fighter);
+        this.clearFighterSkillCast(fighter);
+        this.clearAllStepCancelState(fighter);
+        fighter.vx = 0;
+        fighter.vy = 0;
+        staggerApplied = cfg.misfireStaggerTicks;
+        if (staggerApplied >= fighter.staggerTicks) {
+          fighter.staggerTicks = staggerApplied;
+          fighter.staggerReason = 'misfire';
+        }
+      }
+
+      this.tickEvents.push({
+        type: 'shuriken_misfire',
+        tick: currentTick,
+        fighterId: fighter.id,
+        slotIndex: slot.slotIndex,
+        selfDamageDealt: hitRes.damageDealt,
+        steelMitigated: hitRes.steelMitigated,
+        staggerTicks: staggerApplied,
+        killed: hitRes.killed,
+        remainingHp: fighter.hp,
+        x: fighter.x,
+        y: fighter.y,
+      });
+      return true;
+    }
+
+    if (cfg.jamPenaltyTicks > 0) {
+      slot.cooldownTicks += cfg.jamPenaltyTicks;
+      slot.cooldownTotalTicks = Math.max(slot.cooldownTotalTicks, slot.cooldownTicks);
+    }
+
+    this.tickEvents.push({
+      type: 'shuriken_jam',
+      tick: currentTick,
+      fighterId: fighter.id,
+      slotIndex: slot.slotIndex,
+      strikeCount: fighter.shurikenJamStrikes,
+      maxStrikes: cfg.misfireMaxStrikes,
+      penaltyTicks: cfg.jamPenaltyTicks,
+      remainingLockTicks: slot.cooldownTicks,
+    });
+    this.tickEvents.push({
+      type: 'skill_cast_denied',
+      tick: currentTick,
+      fighterId: fighter.id,
+      slotIndex: slot.slotIndex,
+      skillId: 'coinShuriken',
+      reason: 'shuriken_jam',
+      requiredSp: computeSkillSpCost(fighter.infiniteSpTicks, cfg),
+      currentSp: fighter.sp,
+      requiredCoins: computeSkillCoinCost(this.coinCostEnabled, cfg),
+      currentCoins: fighter.coins,
+      remainingCooldownTicks: slot.cooldownTicks,
+    });
+    return false;
+  }
+
   private resetFighterSkillCooldowns(fighter: FighterState): void {
     for (const slot of fighter.skillSlots) {
       slot.cooldownTicks = 0;
       slot.cooldownTotalTicks = 0;
     }
+    fighter.shurikenJamStrikes = 0;
   }
 
   spawnFighter(params: SpawnFighterParams): FighterState {
@@ -789,6 +1021,10 @@ export class SimulationWorld {
     const hp = clampResource(params.hp ?? maxHp, maxHp);
     const sp = clampResource(params.sp ?? maxSp, maxSp);
     const soul = clampResource(params.soul ?? 0, maxSoul);
+    const coins =
+      params.coins !== undefined
+        ? Math.max(0, Math.trunc(params.coins))
+        : this.config.balance.economy.startingCoins;
     const infiniteSpTicks = Math.max(0, Math.trunc(params.infiniteSpTicks ?? 0));
     const invulnerableTicks = Math.max(0, Math.trunc(params.invulnerableTicks ?? 0));
     const steelBuffTicks = Math.max(0, Math.trunc(params.steelBuffTicks ?? 0));
@@ -809,7 +1045,7 @@ export class SimulationWorld {
       hp,
       sp,
       soul,
-      coins: this.config.balance.economy.startingCoins,
+      coins,
       lowSpWarning: isLowSpWarning(sp, maxSp, lowSpWarningRatio),
       infiniteSpTicks,
       weaponId,
@@ -833,6 +1069,8 @@ export class SimulationWorld {
       skillCastSpPaid: 0,
       steelBuffTicks,
       steelBuffTotalTicks,
+      shurikenJamStrikes: 0,
+      shurikenThrowBufferedDir: null,
       stepCancelPhase: 'none',
       stepCancelKind: 'none',
       stepCancelTimerTicks: 0,
@@ -901,6 +1139,7 @@ export class SimulationWorld {
     fighter.attackCooldownTotalTicks = 0;
     fighter.staggerTicks = 0;
     fighter.staggerReason = 'none';
+    fighter.shurikenJamStrikes = 0;
     fighter.invulnerableTicks = 0;
     fighter.respawnTicks = 0;
     fighter.respawnReason = 'none';
@@ -912,6 +1151,7 @@ export class SimulationWorld {
       fighter.hp = maxHp;
       fighter.sp = maxSp;
       fighter.soul = 0;
+      fighter.coins = this.config.balance.economy.startingCoins;
       fighter.infiniteSpTicks = 0;
       this.clearFighterSteelBuff(fighter);
       this.resetFighterSkillCooldowns(fighter);
@@ -1091,6 +1331,7 @@ export class SimulationWorld {
       this.clearStepCancelPostInvuln(fighter);
       fighter.vx = 0;
       fighter.vy = 0;
+      fighter.shurikenJamStrikes = 0;
       fighter.respawnTicks = respawnTicksApplied;
       fighter.respawnReason = 'kill';
       fighter.deaths += 1;
@@ -1121,6 +1362,7 @@ export class SimulationWorld {
       this.clearStepCancelPostInvuln(fighter);
       fighter.vx = 0;
       fighter.vy = 0;
+      fighter.shurikenJamStrikes = 0;
       fighter.respawnTicks = respawnTicksApplied;
       fighter.respawnReason = 'scatter';
     }
@@ -1193,6 +1435,7 @@ export class SimulationWorld {
     fighter.attackCooldownTotalTicks = 0;
     fighter.staggerTicks = 0;
     fighter.staggerReason = 'none';
+    fighter.shurikenJamStrikes = 0;
     fighter.respawnTicks = 0;
     fighter.respawnReason = 'none';
     fighter.invulnerableTicks = this.config.balance.dashCollision.respawnInvulnerableTicks;
@@ -1435,6 +1678,9 @@ export class SimulationWorld {
             slot.cooldownTicks -= 1;
             if (slot.cooldownTicks === 0) {
               slot.cooldownTotalTicks = 0;
+              if (slot.skillId === 'coinShuriken') {
+                fighter.shurikenJamStrikes = 0;
+              }
             }
           }
         }
@@ -1631,11 +1877,135 @@ export class SimulationWorld {
         }
       }
 
-      // Active skill cast FSM progression (Stage 1: e.g., Steel 10T invulnerable transformation -> buff + slot gap / 忍走 link_gap)
-      // Note: dragging/moveCommand is strictly disallowed during skill animation; moves are only accepted after entering Stage 2 link_gap.
+      // Active skill cast FSM progression:
+      // - Steel: 8T invulnerable startup -> buff + 2T recast gap / 忍走 link_gap
+      // - Coin Shuriken (2-phase): 5T invulnerable draw startup -> vulnerable holding (up to 3.0s, free 4-way aim,
+      //   no manual cancel, only interrupted by scatter/kill) -> player-timed throw (LMB dir or W) -> 6T recovery gap
       if (fighter.skillCastPhase !== 'none' && fighter.skillCastId !== null) {
+        if (fighter.skillCastId === 'coinShuriken' && fighter.skillCastPhase === 'holding') {
+          if (input.facingOverride !== null) {
+            fighter.facing = input.facingOverride;
+          }
+          const slotIdx = fighter.skillCastSlotIndex ?? 1;
+          const clickedDir =
+            input.shurikenThrowDir !== undefined && input.shurikenThrowDir !== null
+              ? input.shurikenThrowDir
+              : null;
+          const pressedSameKey =
+            input.skillSlotCommand !== undefined &&
+            input.skillSlotCommand !== null &&
+            input.skillSlotCommand === slotIdx;
+          const holdExpired =
+            fighter.skillCastTotalTicks > 0 && fighter.skillCastTick >= fighter.skillCastTotalTicks;
+
+          if (clickedDir !== null || pressedSameKey || holdExpired) {
+            const throwDir = clickedDir ?? input.facingOverride ?? fighter.facing;
+            this.releaseHeldCoinShuriken(fighter, slotIdx, throwDir, currentTick);
+            fighter.vx = 0;
+            fighter.vy = 0;
+            this.clearFighterMotion(fighter);
+            this.clearFighterCharge(fighter);
+            motionById.set(fighter.id, {
+              kind: 'none',
+              dir: null,
+              startTick: -1,
+              startX: fighter.x,
+              startY: fighter.y,
+            });
+            continue;
+          }
+
+          fighter.skillCastTick += 1;
+          fighter.vx = 0;
+          fighter.vy = 0;
+          this.clearFighterMotion(fighter);
+          this.clearFighterCharge(fighter);
+          motionById.set(fighter.id, {
+            kind: 'none',
+            dir: null,
+            startTick: -1,
+            startX: fighter.x,
+            startY: fighter.y,
+          });
+          continue;
+        }
+
+        if (fighter.skillCastId === 'coinShuriken' && fighter.skillCastPhase === 'startup') {
+          if (input.facingOverride !== null) {
+            fighter.facing = input.facingOverride;
+          }
+          if (input.shurikenThrowDir !== undefined && input.shurikenThrowDir !== null) {
+            fighter.shurikenThrowBufferedDir = input.shurikenThrowDir;
+          }
+
+          // Option A anti-macro & high-speed rhythm guard:
+          // Prematurely mashing the SAME Coin Shuriken key during the 5T draw animation (Ticks 1..4)
+          // counts toward the 3-strike 失手自爆 misfire (and carries into the 3T post-throw recovery gap).
+          const slotIdx = fighter.skillCastSlotIndex ?? 1;
+          if (
+            fighter.skillCastTick < fighter.skillCastTotalTicks &&
+            input.skillSlotCommand !== undefined &&
+            input.skillSlotCommand !== null &&
+            input.skillSlotCommand === slotIdx
+          ) {
+            const slot = fighter.skillSlots[slotIdx];
+            if (slot) {
+              const misfired = this.handleCoinShurikenPrematurePress(fighter, slot, currentTick);
+              if (misfired) {
+                motionById.set(fighter.id, {
+                  kind: 'none',
+                  dir: null,
+                  startTick: -1,
+                  startX: fighter.x,
+                  startY: fighter.y,
+                });
+                continue;
+              }
+            }
+          }
+
+          fighter.skillCastTick += 1;
+          if (fighter.skillCastTick > fighter.skillCastTotalTicks) {
+            const bufferedDir = fighter.shurikenThrowBufferedDir;
+            const pressedSameKeyOnReady =
+              input.skillSlotCommand !== undefined &&
+              input.skillSlotCommand !== null &&
+              input.skillSlotCommand === slotIdx;
+
+            if (bufferedDir !== null || pressedSameKeyOnReady) {
+              const throwDir = bufferedDir ?? input.facingOverride ?? fighter.facing;
+              this.releaseHeldCoinShuriken(fighter, slotIdx, throwDir, currentTick);
+            } else {
+              // Transition to vulnerable 'holding' state: player holds indefinitely (maxHoldTicks = 0)
+              // until manually throwing via LMB direction / W, or interrupted by scatter / kill!
+              fighter.skillCastPhase = 'holding';
+              fighter.skillCastTick = 1;
+              fighter.skillCastTotalTicks = this.config.skills.coinShuriken.maxHoldTicks;
+              fighter.shurikenThrowBufferedDir = null;
+            }
+          }
+
+          fighter.vx = 0;
+          fighter.vy = 0;
+          this.clearFighterMotion(fighter);
+          this.clearFighterCharge(fighter);
+          motionById.set(fighter.id, {
+            kind: 'none',
+            dir: null,
+            startTick: -1,
+            startX: fighter.x,
+            startY: fighter.y,
+          });
+          continue;
+        }
+
         const castSkillCfg = this.config.skills[fighter.skillCastId];
-        if (castSkillCfg.stepCancelable && fighter.skillCastTick < fighter.skillCastTotalTicks) {
+        // S1.4-U2 will unlock coinShuriken step-cancel (100% return-to-origin); in U1 keep step-cancel queueing on Steel.
+        if (
+          castSkillCfg.id === 'steel' &&
+          castSkillCfg.stepCancelable &&
+          fighter.skillCastTick < fighter.skillCastTotalTicks
+        ) {
           this.tryQueueSecondAction(fighter, input, 'skill', currentTick);
         }
 
@@ -1673,6 +2043,7 @@ export class SimulationWorld {
 
           // Allow simultaneous Action 2 + Move on the exact cast completion tick (first tick of Stage 2 link_gap)
           if (
+            castSkillCfg.id === 'steel' &&
             castSkillCfg.stepCancelable &&
             fighter.queuedSecondAction === null &&
             input.moveCommand !== null &&
@@ -1876,7 +2247,7 @@ export class SimulationWorld {
         fighter.weaponId = input.weaponSwitch;
       }
 
-      // Instant ninjutsu skill cast initiation (S1.3-U1: Steel on Q slot)
+      // Instant ninjutsu skill cast initiation (Q = Steel, W = Coin Shuriken)
       if (
         !fighter.isMoving &&
         fighter.attackPhase === 'none' &&
@@ -1925,6 +2296,7 @@ export class SimulationWorld {
               slotIndex: slot.slotIndex,
               skillId: 'steel',
               spCost,
+              coinCost: 0,
               startupTicks: steelCfg.startupTicks,
             });
             motionById.set(fighter.id, {
@@ -1947,6 +2319,88 @@ export class SimulationWorld {
               currentSp: fighter.sp,
               remainingCooldownTicks: 0,
             });
+          }
+        } else if (slot && slot.skillId === 'coinShuriken') {
+          const shurikenCfg = this.config.skills.coinShuriken;
+          if (slot.cooldownTicks > 0) {
+            const misfired = this.handleCoinShurikenPrematurePress(fighter, slot, currentTick);
+            if (misfired) {
+              motionById.set(fighter.id, {
+                kind: 'none',
+                dir: null,
+                startTick: -1,
+                startX: fighter.x,
+                startY: fighter.y,
+              });
+              continue;
+            }
+          } else if (!canAffordSkillCoins(fighter.coins, this.coinCostEnabled, shurikenCfg)) {
+            this.tickEvents.push({
+              type: 'skill_cast_denied',
+              tick: currentTick,
+              fighterId: fighter.id,
+              slotIndex: slot.slotIndex,
+              skillId: 'coinShuriken',
+              reason: 'insufficient_coins',
+              requiredSp: computeSkillSpCost(fighter.infiniteSpTicks, shurikenCfg),
+              currentSp: fighter.sp,
+              requiredCoins: computeSkillCoinCost(this.coinCostEnabled, shurikenCfg),
+              currentCoins: fighter.coins,
+              remainingCooldownTicks: 0,
+            });
+          } else if (!canAffordSkillCast(fighter.sp, fighter.infiniteSpTicks, shurikenCfg)) {
+            this.tickEvents.push({
+              type: 'skill_cast_denied',
+              tick: currentTick,
+              fighterId: fighter.id,
+              slotIndex: slot.slotIndex,
+              skillId: 'coinShuriken',
+              reason: 'insufficient_sp',
+              requiredSp: shurikenCfg.spCost,
+              currentSp: fighter.sp,
+              requiredCoins: computeSkillCoinCost(this.coinCostEnabled, shurikenCfg),
+              currentCoins: fighter.coins,
+              remainingCooldownTicks: 0,
+            });
+          } else {
+            if (input.facingOverride !== null) {
+              fighter.facing = input.facingOverride;
+            }
+            const spCost = computeSkillSpCost(fighter.infiniteSpTicks, shurikenCfg);
+            const coinCost = computeSkillCoinCost(this.coinCostEnabled, shurikenCfg);
+            fighter.sp = clampResource(fighter.sp - spCost, maxSp);
+            fighter.coins = Math.max(0, fighter.coins - coinCost);
+            fighter.shurikenJamStrikes = 0;
+            this.clearFighterMotion(fighter);
+            this.clearFighterCharge(fighter);
+
+            fighter.skillCastPhase = 'startup';
+            fighter.skillCastSlotIndex = slot.slotIndex;
+            fighter.skillCastId = 'coinShuriken';
+            fighter.skillCastTick = 1;
+            fighter.skillCastTotalTicks = shurikenCfg.startupTicks;
+            fighter.skillCastSpPaid = spCost;
+            fighter.vx = 0;
+            fighter.vy = 0;
+
+            this.tickEvents.push({
+              type: 'skill_cast_start',
+              tick: currentTick,
+              fighterId: fighter.id,
+              slotIndex: slot.slotIndex,
+              skillId: 'coinShuriken',
+              spCost,
+              coinCost,
+              startupTicks: shurikenCfg.startupTicks,
+            });
+            motionById.set(fighter.id, {
+              kind: 'none',
+              dir: null,
+              startTick: -1,
+              startX: fighter.x,
+              startY: fighter.y,
+            });
+            continue;
           }
         }
       }
@@ -2687,6 +3141,179 @@ export class SimulationWorld {
       }
     }
 
+    // Phase B3: 4-way full-line projectile advancement, swept '#' cover/border destruction,
+    // invulnerable block destruction (zero delayed post-invuln hit), and swept enemy fighter hit
+    if (this.projectiles.length > 0) {
+      const survivingProjectiles: ProjectileState[] = [];
+      for (const proj of this.projectiles) {
+        proj.prevX = proj.x;
+        proj.prevY = proj.y;
+
+        const step = directionToStep(proj.dir);
+        const speedTilesPerSec = Math.hypot(proj.vx, proj.vy);
+        const fullStepDist = speedTilesPerSec * this.fixedDtSec;
+        const hasFiniteRange = proj.maxRangeTiles > 0;
+        const remRange = hasFiniteRange ? Math.max(0, proj.maxRangeTiles - proj.traveledTiles) : fullStepDist;
+        const moveDist = hasFiniteRange ? Math.min(fullStepDist, remRange) : fullStepDist;
+        const nextX = normalizeZero(proj.prevX + step.dx * moveDist);
+        const nextY = normalizeZero(proj.prevY + step.dy * moveDist);
+
+        const wallImpact = computeProjectileWallImpact(
+          this.config.map,
+          proj.prevX,
+          proj.prevY,
+          nextX,
+          nextY,
+          proj.dir,
+          proj.radius,
+        );
+        const maxToi = wallImpact !== null ? wallImpact.toi : 1;
+
+        let bestTarget: FighterState | null = null;
+        let bestToi = Number.POSITIVE_INFINITY;
+
+        for (const targetId of sortedIds) {
+          const target = this.fighters.get(targetId);
+          if (!target || target.team === proj.team || target.respawnTicks > 0) {
+            continue;
+          }
+
+          const toi = computeSweptCircleImpactTime(
+            proj.prevX,
+            proj.prevY,
+            nextX,
+            nextY,
+            target.prevX,
+            target.prevY,
+            target.x,
+            target.y,
+            proj.radius + target.radius,
+          );
+          if (toi !== null && toi <= maxToi + 1e-9 && toi < bestToi - 1e-9) {
+            bestToi = toi;
+            bestTarget = target;
+          }
+        }
+
+        if (bestTarget !== null) {
+          const impactX = normalizeZero(proj.prevX + (nextX - proj.prevX) * bestToi);
+          const impactY = normalizeZero(proj.prevY + (nextY - proj.prevY) * bestToi);
+
+          // Invulnerable target (e.g., 5T draw-coin invuln, 8T Steel cast, Stage 3 忍走, respawn invuln)
+          // cleanly blocks and IMMEDIATELY DESTROYS the incoming projectile (0 damage, never hits after invuln ends!)
+          if (isFighterInvulnerable(bestTarget)) {
+            this.tickEvents.push({
+              type: 'projectile_destroy',
+              tick: currentTick,
+              projectileId: proj.id,
+              kind: proj.kind,
+              ownerId: proj.ownerId,
+              reason: 'blocked_invuln',
+              hitTile: null,
+              blockedById: bestTarget.id,
+              x: impactX,
+              y: impactY,
+            });
+            continue;
+          }
+
+          // Coin Shuriken is an attack ninjutsu: breaks active charging (14T + -15 SP), deals 20 dmg
+          // (Steel halves to 10), zero knockback, non-lethal hits do NOT trigger 魂飛魄散 scatter.
+          const hitResult = this.applyHit({
+            targetId: bestTarget.id,
+            damage: proj.damage,
+            sourceId: proj.ownerId,
+            canBreakCharge: true,
+            interruptChargeOnHit: true,
+            grantSoulToAttacker: true,
+            vanishOnNonLethalHit: false,
+          });
+          if (hitResult.applied) {
+            this.tickEvents.push({
+              type: 'projectile_hit',
+              tick: currentTick,
+              projectileId: proj.id,
+              kind: proj.kind,
+              ownerId: proj.ownerId,
+              targetId: bestTarget.id,
+              dir: proj.dir,
+              damageDealt: hitResult.damageDealt,
+              steelMitigated: hitResult.steelMitigated,
+              soulGained: hitResult.soulGainedByAttacker,
+              chargeBroken: hitResult.chargeBroken,
+              chargeInterrupted: hitResult.chargeInterrupted,
+              extraSpPenalty: hitResult.extraSpPenalty,
+              remainingHp: hitResult.remainingHp,
+              killed: hitResult.killed,
+              x: impactX,
+              y: impactY,
+            });
+            continue;
+          }
+        }
+
+        if (wallImpact !== null) {
+          this.tickEvents.push({
+            type: 'projectile_destroy',
+            tick: currentTick,
+            projectileId: proj.id,
+            kind: proj.kind,
+            ownerId: proj.ownerId,
+            reason: 'wall',
+            hitTile: { ...wallImpact.hitTile },
+            blockedById: null,
+            x: wallImpact.impactX,
+            y: wallImpact.impactY,
+          });
+          continue;
+        }
+
+        proj.x = nextX;
+        proj.y = nextY;
+        proj.traveledTiles = normalizeZero(proj.traveledTiles + moveDist);
+
+        if (hasFiniteRange && proj.traveledTiles >= proj.maxRangeTiles - 1e-9) {
+          this.tickEvents.push({
+            type: 'projectile_destroy',
+            tick: currentTick,
+            projectileId: proj.id,
+            kind: proj.kind,
+            ownerId: proj.ownerId,
+            reason: 'range',
+            hitTile: null,
+            blockedById: null,
+            x: proj.x,
+            y: proj.y,
+          });
+          continue;
+        }
+
+        if (
+          proj.x < 0 ||
+          proj.x > this.config.map.width ||
+          proj.y < 0 ||
+          proj.y > this.config.map.height
+        ) {
+          this.tickEvents.push({
+            type: 'projectile_destroy',
+            tick: currentTick,
+            projectileId: proj.id,
+            kind: proj.kind,
+            ownerId: proj.ownerId,
+            reason: 'wall',
+            hitTile: null,
+            blockedById: null,
+            x: proj.x,
+            y: proj.y,
+          });
+          continue;
+        }
+
+        survivingProjectiles.push(proj);
+      }
+      this.projectiles = survivingProjectiles;
+    }
+
     // Phase C: Tick down active status timers, transition finished step-cancel transits to Stage 4 landing_gap, & refresh warning flags
     for (const id of sortedIds) {
       const fighter = this.fighters.get(id);
@@ -2721,6 +3348,9 @@ export class SimulationWorld {
             slot.cooldownTicks -= 1;
             if (slot.cooldownTicks === 0) {
               slot.cooldownTotalTicks = 0;
+              if (slot.skillId === 'coinShuriken') {
+                fighter.shurikenJamStrikes = 0;
+              }
             }
           }
         }
@@ -2766,8 +3396,11 @@ export class SimulationWorld {
       tickRate: this.tickRate,
       mapId: this.config.map.id,
       rngState: this.rngState,
+      coinCostEnabled: this.coinCostEnabled,
+      nextProjectileSeq: this.nextProjectileSeq,
       teamKills: { red: this.teamKills.red, blue: this.teamKills.blue },
       fighters: this.getFighters(),
+      projectiles: this.getProjectiles(),
       events: this.tickEvents.map(cloneEvent),
     };
   }

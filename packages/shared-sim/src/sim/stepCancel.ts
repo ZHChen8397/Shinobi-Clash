@@ -55,7 +55,8 @@ export function validateQueueSecondSkill(
     return { ok: false, reason: 'invalid_slot' };
   }
   const skillCfg = skills[slot.skillId];
-  if (!skillCfg || !skillCfg.stepCancelable) {
+  // S1.4-U2 activates coinShuriken step-cancel (100% deterministic return-to-origin); keep U1 scoped to Steel.
+  if (!skillCfg || !skillCfg.stepCancelable || slot.skillId !== 'steel') {
     return { ok: false, reason: 'not_step_cancelable', skillId: slot.skillId };
   }
   // Allow single-slot 0-CD skills (like Steel) to queue even during their own cast or recast gap;

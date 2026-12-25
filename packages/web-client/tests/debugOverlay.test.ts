@@ -161,7 +161,7 @@ describe('[S0.2-U4] web-client — F3 Debug 判定框與即時遙測', () => {
     expect(dragSnap.input.dragArmed).toBe(true);
 
     const lines = formatDebugTelemetryLines(dragSnap);
-    expect(lines).toHaveLength(8);
+    expect(lines).toHaveLength(9);
     expect(lines[0]).toContain('[F3 DEBUG]');
     expect(lines[0]).toContain('Alpha: 0.50');
     expect(lines[1]).toContain('player_1(red)');
@@ -176,6 +176,7 @@ describe('[S0.2-U4] web-client — F3 Debug 判定框與即時遙測', () => {
     expect(lines[5]).toContain('[WEAPON] 苦無(kunai)');
     expect(lines[6]).toContain('[SKILL] Cast: IDLE');
     expect(lines[7]).toContain('[STEPCANCEL] Phase: IDLE');
+    expect(lines[8]).toContain('[PROJ] Active: 0');
   });
 
   it('衝刺中邏輯座標與插值座標遙測：應正確計算插值位置與鎖定衝刺進度', () => {
@@ -592,5 +593,78 @@ describe('[S0.2-U4] web-client — F3 Debug 判定框與即時遙測', () => {
     expect(postSnap.actor?.stepCancelPostInvulnTicks).toBe(config.skills.steel.startupTicks - 1);
     expect(formatCompactHudLine(postSnap, false)).toContain('[鋼鐵無敵衝 ');
     expect(formatDebugTelemetryLines(postSnap)[7]).toContain('PostInvuln:');
+  });
+
+  it('錢鏢拿鏢無敵、飛行中投射物與卡拍自爆遙測：應於 HUD 與 F3 [PROJ] 列準確回報投射物與防巨集狀態', () => {
+    const config = loadDefaultGameConfig();
+    const world = new SimulationWorld(config);
+    world.spawnFighter({ id: 'player_1', team: 'red', tile: { x: 6, y: 7 }, facing: 'E', coins: 60 });
+
+    const makeSnap = () =>
+      buildDebugOverlaySnapshot({
+        config,
+        fighter: world.getFighter('player_1'),
+        projectiles: world.getProjectiles(),
+        coinCostEnabled: world.isCoinCostEnabled(),
+        alpha: 0,
+        simHz: 30,
+        renderFps: 60,
+        tick: world.getTick(),
+        ticksExecuted: 1,
+        droppedMs: 0,
+        stateHash: world.getStateHash(),
+        pointer: null,
+        dragArmed: false,
+        dragStartRadiusTiles: config.balance.fighter.dragStartRadiusTiles,
+        dragDeadzoneTiles: config.balance.fighter.dragDeadzoneTiles,
+        dragPreview: null,
+      });
+
+    // Tick 0: Cast Coin Shuriken (slot 1) -> 5T draw-coin invuln
+    world.step({
+      player_1: { moveCommand: null, holdInDeadzone: false, facingOverride: 'E', skillSlotCommand: 1 },
+    });
+    const castSnap = makeSnap();
+    expect(formatCompactHudLine(castSnap, false)).toContain('[拿鏢無敵 1/5T]');
+    expect(formatDebugTelemetryLines(castSnap)[6]).toContain('COINSHURIKEN STARTUP 1/5T [INVULN]');
+
+    // Tick 5: Startup completes -> enters vulnerable unlimited 'holding' state!
+    for (let i = 0; i < 5; i += 1) {
+      world.step({});
+    }
+    const holdSnap = makeSnap();
+    expect(formatCompactHudLine(holdSnap, false)).toContain('[持鏢待發 1T]');
+    expect(formatDebugTelemetryLines(holdSnap)[6]).toContain('COINSHURIKEN HOLDING 1/INF [VULN]');
+
+    // Tick 6: Throw East -> projectile spawns & enters 3T recovery gap (2 remaining after Phase C)
+    world.step({
+      player_1: { moveCommand: null, holdInDeadzone: false, facingOverride: 'E', shurikenThrowDir: 'E' },
+    });
+    const thrownSnap = makeSnap();
+    expect(thrownSnap.projectiles).toHaveLength(1);
+    expect(formatDebugTelemetryLines(thrownSnap)[6]).toContain('W:coinShuriken(GAP 2T)');
+    expect(formatDebugTelemetryLines(thrownSnap)[8]).toContain('[PROJ] Active: 1');
+    expect(formatDebugTelemetryLines(thrownSnap)[8]).toContain('Coins: 50 (Cost:ON)');
+
+    // Start another draw after 3T gap and mash W 3 times during startup -> jam #1, jam #2, misfire stagger!
+    world.step({});
+    world.step({});
+    world.step({
+      player_1: { moveCommand: null, holdInDeadzone: false, facingOverride: 'E', skillSlotCommand: 1 },
+    });
+    world.step({
+      player_1: { moveCommand: null, holdInDeadzone: false, facingOverride: 'E', skillSlotCommand: 1 },
+    });
+    expect(formatDebugTelemetryLines(makeSnap())[8]).toContain('ShurikenJam: 1');
+    world.step({
+      player_1: { moveCommand: null, holdInDeadzone: false, facingOverride: 'E', skillSlotCommand: 1 },
+    });
+    world.step({
+      player_1: { moveCommand: null, holdInDeadzone: false, facingOverride: 'E', skillSlotCommand: 1 },
+    });
+    const misfireSnap = makeSnap();
+    expect(misfireSnap.actor?.staggerReason).toBe('misfire');
+    expect(formatCompactHudLine(misfireSnap, false)).toContain('[自爆:');
+    expect(formatDebugTelemetryLines(misfireSnap)[4]).toContain('錢鏢失手自爆硬直鎖定中');
   });
 });
