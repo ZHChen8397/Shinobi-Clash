@@ -7,6 +7,7 @@ export * from './sim/gridCollision.js';
 export * from './sim/prng.js';
 export * from './sim/dashCollision.js';
 export * from './sim/weaponAttack.js';
+export * from './sim/steelSkill.js';
 export * from './sim/resources.js';
 export * from './sim/hash.js';
 export * from './sim/SimulationWorld.js';

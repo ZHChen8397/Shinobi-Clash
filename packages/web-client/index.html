@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>《忍影亂鬥》Shinobi Clash — S1.2-U2 雙武器命中、彈退攔截與打擊回饋</title>
+  <title>《忍影亂鬥》Shinobi Clash — S1.3-U1 忍術「鋼鐵」施法無敵與減傷回饋</title>
   <style>
     * { box-sizing: border-box; }
     html, body {
@@ -20,6 +20,7 @@
     }
 
     body.is-dragging #match-bar,
+    body.is-dragging #sandbox-bar,
     body.is-dragging #combat-hud {
       pointer-events: none;
     }
@@ -153,6 +154,73 @@
       border-color: #475569;
     }
 
+    /* ===== Slim Top Sandbox Toolbar (Non-Combat Controls) ===== */
+    .sandbox-bar {
+      flex: 0 0 auto;
+      width: 100%;
+      max-width: 1120px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 4px 10px;
+      background: #0b1222;
+      border: 1px solid #1e293b;
+      border-radius: 8px;
+      overflow-x: auto;
+    }
+
+    .sandbox-group {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-wrap: nowrap;
+    }
+
+    .sandbox-label {
+      font-size: 11px;
+      font-weight: 700;
+      color: #64748b;
+      white-space: nowrap;
+      margin-right: 2px;
+    }
+
+    .sandbox-btn {
+      font-family: Consolas, "Microsoft JhengHei", monospace;
+      font-size: 11px;
+      font-weight: 600;
+      color: #cbd5e1;
+      background: #131d31;
+      border: 1px solid #2b3b55;
+      border-radius: 6px;
+      padding: 2px 8px;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+    }
+
+    .sandbox-btn:hover {
+      background: #1e293b;
+      border-color: #475569;
+      color: #f8fafc;
+    }
+
+    .sandbox-btn.active {
+      background: #172554;
+      border-color: #38bdf8;
+      color: #bae6fd;
+    }
+
+    .sandbox-btn.warn {
+      border-color: #7c2d12;
+      color: #fed7aa;
+    }
+
+    .sandbox-btn.warn:hover {
+      background: #431407;
+      border-color: #f97316;
+    }
+
     /* ===== Center Stage: Auto-Fit 21:15 Playable Arena (0% HUD Overlap) ===== */
     .arena-stage {
       flex: 1 1 0;
@@ -190,12 +258,20 @@
       align-items: center;
       justify-content: space-between;
       gap: 14px;
-      padding: 8px 14px;
+      padding: 7px 14px;
       background: #0f172a;
       border: 1.5px solid #263449;
       border-radius: 12px;
       box-shadow: 0 -4px 18px rgba(0, 0, 0, 0.35);
       transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+
+    .hud-left {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      flex: 1 1 420px;
+      min-width: 0;
     }
 
     .combat-dock.low-sp {
@@ -223,11 +299,16 @@
       box-shadow: 0 0 0 1px rgba(168, 85, 247, 0.45), 0 0 20px rgba(88, 28, 135, 0.5);
     }
 
+    .combat-dock.steel-active {
+      border-color: #22d3ee;
+      box-shadow: 0 0 0 1.5px rgba(34, 211, 238, 0.55), 0 0 22px rgba(8, 145, 178, 0.45);
+    }
+
     .hud-gauges {
       display: flex;
       align-items: center;
-      gap: 12px;
-      flex: 1 1 480px;
+      gap: 10px;
+      width: 100%;
       min-width: 0;
     }
 
@@ -287,135 +368,194 @@
       pointer-events: none;
     }
 
-    .coin-box {
+    .coin-weapon-card {
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      width: 82px;
+      height: 64px;
+      border-radius: 8px;
+      background: #18160d;
+      border: 1.5px solid #b45309;
+      overflow: hidden;
+      flex-shrink: 0;
+      font-family: Consolas, "Courier New", monospace;
+      font-variant-numeric: tabular-nums;
+      box-shadow: inset 0 0 12px rgba(245, 158, 11, 0.08);
+    }
+
+    .coin-card-top {
       display: flex;
       flex-direction: column;
       align-items: center;
       justify-content: center;
-      padding: 4px 10px;
-      border-radius: 8px;
-      background: #1e1b10;
-      border: 1px solid #92400e;
-      font-family: Consolas, "Courier New", monospace;
-      font-variant-numeric: tabular-nums;
-      min-width: 64px;
+      flex: 1 1 auto;
+      padding: 3px 6px 2px;
+      gap: 1px;
     }
 
     .coin-label {
       font-size: 10px;
+      font-weight: 700;
       color: #fcd34d;
-      line-height: 1.1;
+      line-height: 1;
+      letter-spacing: 0.5px;
     }
 
     .coin-val {
-      font-size: 14px;
-      font-weight: 700;
+      font-size: 17px;
+      font-weight: 800;
       color: #fef3c7;
-      line-height: 1.2;
+      line-height: 1.1;
+    }
+
+    .weapon-badge {
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      height: 20px;
+      background: #0f172a;
+      border-top: 1px solid #334155;
+      color: #bae6fd;
+      font-size: 10px;
+      font-weight: 700;
+      overflow: hidden;
+    }
+
+    .weapon-badge.katana {
+      background: #1e1b4b;
+      border-top-color: #6d28d9;
+      color: #ddd6fe;
+    }
+
+    .weapon-badge.active {
+      background: #713f12;
+      color: #fef08a;
+    }
+
+    .weapon-badge.no-sp {
+      background: #450a0a;
+      color: #fca5a5;
+    }
+
+    .weapon-badge .weapon-badge-text {
+      position: relative;
+      z-index: 1;
+      white-space: nowrap;
+    }
+
+    .weapon-badge .slot-cd-fill {
+      background: rgba(56, 189, 248, 0.25);
+      border-top: none;
+      border-right: 1px solid rgba(125, 211, 252, 0.55);
+      width: 0%;
+      height: 100%;
     }
 
     .dock-right {
       display: flex;
       align-items: center;
-      gap: 10px;
+      gap: 8px;
       flex-shrink: 0;
     }
 
-    .hud-status {
-      font-family: Consolas, "Courier New", monospace;
-      font-size: 12px;
+    .hud-buff-bar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-height: 22px;
+      flex-wrap: nowrap;
+      overflow: hidden;
+    }
+
+    .buff-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      height: 20px;
+      padding: 0 8px;
+      border-radius: 999px;
+      font-family: Consolas, "Microsoft JhengHei", monospace;
+      font-size: 11px;
       font-weight: 700;
-      padding: 6px 10px;
-      border-radius: 8px;
-      background: #172554;
-      color: #bae6fd;
-      border: 1px solid #1d4ed8;
+      line-height: 1;
       white-space: nowrap;
       font-variant-numeric: tabular-nums;
+      border: 1px solid transparent;
     }
 
-    .hud-status.warn {
-      background: #450a0a;
-      color: #fca5a5;
-      border-color: #dc2626;
+    .buff-pill.steel-cast {
+      background: #083344;
+      color: #ecfeff;
+      border-color: #67e8f9;
+      box-shadow: 0 0 8px rgba(103, 232, 249, 0.45);
     }
 
-    .hud-status.empty {
-      background: #7f1d1d;
-      color: #fecaca;
-      border-color: #ef4444;
+    .buff-pill.steel {
+      background: #164e63;
+      color: #cffafe;
+      border-color: #22d3ee;
     }
 
-    .hud-status.limp {
-      background: #78350f;
-      color: #fde68a;
-      border-color: #f59e0b;
+    .buff-pill.steel.expiring {
+      border-color: #fde047;
+      color: #fef9c3;
     }
 
-    .hud-status.infinite {
+    .buff-pill.infinite {
       background: #083344;
       color: #67e8f9;
       border-color: #06b6d4;
     }
 
-    .hud-status.startup {
-      background: #422006;
-      color: #fef08a;
-      border-color: #ca8a04;
-    }
-
-    .hud-status.charging {
+    .buff-pill.charging {
       background: #78350f;
       color: #fef3c7;
       border-color: #fbbf24;
     }
 
-    .hud-status.staggered {
+    .buff-pill.stagger {
       background: #991b1b;
       color: #fee2e2;
       border-color: #f87171;
     }
 
-    .hud-status.vanished {
+    .buff-pill.vanish {
       background: #4c1d95;
       color: #ede9fe;
       border-color: #a78bfa;
     }
 
-    .hud-status.bounce {
-      background: #713f12;
-      color: #fef08a;
-      border-color: #facc15;
-    }
-
-    .hud-status.attack-startup {
-      background: #0c4a6e;
-      color: #bae6fd;
-      border-color: #38bdf8;
-    }
-
-    .hud-status.attack-active {
-      background: #713f12;
-      color: #fef08a;
-      border-color: #facc15;
-    }
-
-    .hud-status.attack-recovery {
-      background: #1e293b;
-      color: #cbd5e1;
-      border-color: #64748b;
-    }
-
-    .hud-status.attack-cancel {
-      background: #064e3b;
-      color: #a7f3d0;
-      border-color: #34d399;
+    .buff-pill.low-sp {
+      background: #7f1d1d;
+      color: #fecaca;
+      border-color: #ef4444;
     }
 
     .hotbar {
       display: flex;
-      align-items: center;
-      gap: 6px;
+      align-items: stretch;
+      gap: 8px;
+    }
+
+    .hotbar-rows {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      width: 368px;
+    }
+
+    .item-row {
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 4px;
+    }
+
+    .skill-row {
+      display: grid;
+      grid-template-columns: repeat(6, 58px);
+      gap: 4px;
     }
 
     .hotbar-slot {
@@ -423,25 +563,54 @@
       flex-direction: column;
       align-items: center;
       justify-content: center;
-      width: 56px;
-      height: 44px;
-      border-radius: 8px;
+      border-radius: 7px;
       background: #131d31;
       border: 1px dashed #334155;
       color: #64748b;
-      gap: 2px;
-      padding: 0;
+      gap: 1px;
+      padding: 0 3px;
       font-family: inherit;
+    }
+
+    .hotbar-slot.item-slot {
+      position: relative;
+      height: 26px;
+      flex-direction: row;
+      justify-content: space-between;
+      padding: 0 5px;
+      border-radius: 6px;
+      background: #0f172a;
+      border: 1px dashed #2b3b55;
+      color: #64748b;
+    }
+
+    .item-slot .slot-key {
+      font-size: 10px;
+      color: #94a3b8;
+    }
+
+    .item-slot .slot-name {
+      font-size: 10px;
+      color: #64748b;
+    }
+
+    .item-slot .item-qty {
+      font-family: Consolas, "Courier New", monospace;
+      font-size: 9px;
+      color: #475569;
+      font-variant-numeric: tabular-nums;
     }
 
     .hotbar-slot.weapon-slot {
       position: relative;
       overflow: hidden;
-      width: 82px;
+      width: 74px;
+      height: 64px;
       background: #172554;
       border: 1.5px solid #38bdf8;
       color: #e0f2fe;
       cursor: pointer;
+      gap: 3px;
       transition: background-color 0.12s ease, border-color 0.12s ease, box-shadow 0.12s ease;
     }
 
@@ -524,6 +693,88 @@
     .hotbar-slot.weapon-slot .slot-name {
       font-weight: 700;
       font-size: 11px;
+    }
+
+    .hotbar-slot.skill-slot {
+      position: relative;
+      overflow: hidden;
+      height: 34px;
+      background: #0c2a3a;
+      border: 1.5px solid #06b6d4;
+      color: #cffafe;
+      cursor: pointer;
+      transition: background-color 0.12s ease, border-color 0.12s ease, box-shadow 0.12s ease;
+    }
+
+    .hotbar-slot.skill-placeholder {
+      height: 34px;
+      background: #111b2e;
+      border: 1px dashed #334155;
+      color: #64748b;
+    }
+
+    .hotbar-slot.skill-reserve {
+      height: 34px;
+      background: #0b1220;
+      border: 1px dotted #243248;
+      color: #475569;
+      opacity: 0.55;
+    }
+
+    .hotbar-slot.skill-reserve .slot-key,
+    .hotbar-slot.skill-reserve .slot-name {
+      color: #475569;
+      font-size: 9px;
+    }
+
+    .hotbar-slot.skill-slot.recast-gap {
+      background: #422006;
+      border-color: #f59e0b;
+      color: #fde68a;
+    }
+
+    .hotbar-slot.skill-slot .slot-key,
+    .hotbar-slot.skill-slot .slot-name {
+      position: relative;
+      z-index: 1;
+    }
+
+    .hotbar-slot.skill-slot .slot-key {
+      color: #67e8f9;
+    }
+
+    .hotbar-slot.skill-slot .slot-name {
+      font-weight: 700;
+      font-size: 10px;
+    }
+
+    .hotbar-slot.skill-slot:hover {
+      background: #155e75;
+      border-color: #67e8f9;
+    }
+
+    .hotbar-slot.skill-slot.casting {
+      background: #0891b2;
+      border-color: #ecfeff;
+      color: #ffffff;
+      box-shadow: 0 0 14px rgba(103, 232, 249, 0.8);
+    }
+
+    .hotbar-slot.skill-slot.buff-active {
+      border-color: #67e8f9;
+      box-shadow: 0 0 10px rgba(34, 211, 238, 0.55);
+    }
+
+    .hotbar-slot.skill-slot.cooldown {
+      background: #131d31;
+      border-color: #475569;
+      color: #94a3b8;
+    }
+
+    .hotbar-slot.skill-slot.no-sp {
+      background: #450a0a;
+      border-color: #ef4444;
+      color: #fca5a5;
     }
 
     .slot-key {
@@ -628,12 +879,30 @@
       </div>
 
       <div class="match-right">
-        <span class="stage-pill">M1 / S1.2-U2 雙武器實戰判定</span>
+        <span class="stage-pill">M1 / S1.3-U1 忍術「鋼鐵」</span>
         <button id="summary-toggle" class="info-btn" type="button" aria-expanded="false">
           設定摘要
         </button>
       </div>
     </header>
+
+    <!-- Top Slim Sandbox Controls Bar (Non-Combat Keys: F2/F3/F4/F6-F10/Shift+R) -->
+    <nav id="sandbox-bar" class="sandbox-bar" aria-label="沙盒測試控制列">
+      <div class="sandbox-group">
+        <span class="sandbox-label">沙盒</span>
+        <button id="sandbox-btn-weapon" class="sandbox-btn" type="button" title="沙盒切換測試武器：苦無 ⇄ 太刀（正式對局為局外配武） (F2)">[F2] 武器:苦無</button>
+        <button id="sandbox-btn-mode" class="sandbox-btn" type="button" title="切換藍忍陪練模式 (F4)">[F4] 藍忍:待命</button>
+        <button id="sandbox-btn-facing" class="sandbox-btn" type="button" title="切換藍忍背對鎖定以測背刺 (F6)">[F6] 藍朝向:追蹤</button>
+        <button id="sandbox-btn-blue-dash" class="sandbox-btn" type="button" title="藍忍立即蓄勢衝刺 (F7)">[F7] 藍衝</button>
+        <button id="sandbox-btn-faceoff" class="sandbox-btn" type="button" title="紅藍中路對位 (F8)">[F8] 對位</button>
+        <button id="sandbox-btn-hit" class="sandbox-btn warn" type="button" title="模擬對紅忍造成 15 傷，測鋼鐵無敵/減傷50%/破氣 (F9)">[F9] 測受擊</button>
+        <button id="sandbox-btn-inf-sp" class="sandbox-btn" type="button" title="授予紅忍 5 秒無限技 (F10)">[F10] 無限技</button>
+      </div>
+      <div class="sandbox-group">
+        <button id="sandbox-btn-debug" class="sandbox-btn" type="button" title="切換 F3 Debug 判定框與遙測 (F3)">[F3] Debug</button>
+        <button id="sandbox-btn-reset" class="sandbox-btn warn" type="button" title="重置位置、資源與比分 (Shift+R)">[Shift+R] 重置</button>
+      </div>
+    </nav>
 
     <!-- Center Responsive Playable Arena (Phaser Scale.FIT) -->
     <main class="arena-stage">
@@ -642,68 +911,123 @@
 
     <!-- Bottom Personal Combat Dock -->
     <footer id="combat-hud" class="combat-dock" aria-label="個人戰鬥資源與快捷欄">
-      <div class="hud-gauges">
-        <div class="gauge-item">
-          <div class="gauge-head">
-            <span class="gauge-name hp">體 HP</span>
-            <span id="hud-hp-val" class="gauge-val">100 / 100</span>
+      <div class="hud-left">
+        <div class="hud-gauges">
+          <div class="gauge-item">
+            <div class="gauge-head">
+              <span class="gauge-name hp">體 HP</span>
+              <span id="hud-hp-val" class="gauge-val">100 / 100</span>
+            </div>
+            <div class="gauge-track">
+              <div id="hud-hp-fill" class="gauge-fill hp" style="width: 100%"></div>
+            </div>
           </div>
-          <div class="gauge-track">
-            <div id="hud-hp-fill" class="gauge-fill hp" style="width: 100%"></div>
+
+          <div class="gauge-item">
+            <div class="gauge-head">
+              <span class="gauge-name sp">技 SP</span>
+              <span id="hud-sp-val" class="gauge-val">100 / 100</span>
+            </div>
+            <div class="gauge-track">
+              <div id="hud-sp-fill" class="gauge-fill sp" style="width: 100%"></div>
+              <div id="hud-sp-warn-tick" class="gauge-tick" style="left: 20%"></div>
+            </div>
+          </div>
+
+          <div class="gauge-item">
+            <div class="gauge-head">
+              <span class="gauge-name soul">魂 氣</span>
+              <span id="hud-soul-val" class="gauge-val">0 / 100</span>
+            </div>
+            <div class="gauge-track">
+              <div id="hud-soul-fill" class="gauge-fill soul" style="width: 0%"></div>
+            </div>
           </div>
         </div>
 
-        <div class="gauge-item">
-          <div class="gauge-head">
-            <span class="gauge-name sp">技 SP</span>
-            <span id="hud-sp-val" class="gauge-val">100 / 100</span>
-          </div>
-          <div class="gauge-track">
-            <div id="hud-sp-fill" class="gauge-fill sp" style="width: 100%"></div>
-            <div id="hud-sp-warn-tick" class="gauge-tick" style="left: 20%"></div>
-          </div>
-        </div>
-
-        <div class="gauge-item">
-          <div class="gauge-head">
-            <span class="gauge-name soul">魂 氣</span>
-            <span id="hud-soul-val" class="gauge-val">0 / 100</span>
-          </div>
-          <div class="gauge-track">
-            <div id="hud-soul-fill" class="gauge-fill soul" style="width: 0%"></div>
-          </div>
-        </div>
-
-        <div class="coin-box" title="局內金幣（S1.4 錢鏢消耗與搶幣經濟）">
-          <span class="coin-label">金幣</span>
-          <span id="hud-coins-val" class="coin-val">60</span>
-        </div>
+        <div id="hud-buff-bar" class="hud-buff-bar" aria-label="實戰狀態徽章列"></div>
       </div>
 
       <div class="dock-right">
-        <span id="hud-sp-status" class="hud-status">可衝 12 格 · 8 SP/格</span>
-        <div class="hotbar" title="右鍵 / Space 零延遲揮砍，點擊武器槽或按 [Tab] 切換苦無 ⇄ 太刀；其餘槽位於 S1.3–S1.5 啟用">
-          <button
-            id="hud-weapon-slot"
-            class="hotbar-slot weapon-slot"
-            type="button"
-            title="右鍵 / Space 零延遲揮砍；點擊或按 [Tab] 切換苦無 ⇄ 太刀"
+        <div class="hotbar" title="右鍵 / Space 零延遲揮砍；[1–5] 堆疊道具（總攜帶上限 12 顆）；[Q W E R] 4 格標準忍術（預留 2 格擴充位）">
+          <!-- Gold Coins + Read-only Equipped Weapon Card (right next to ninjutsu/shuriken bar) -->
+          <div
+            class="coin-weapon-card"
+            title="局內金幣（S1.4 錢鏢專用彈藥）與目前局外裝備武器（沙盒按 [F2] 切換測試）"
           >
-            <div id="hud-weapon-cd-fill" class="slot-cd-fill"></div>
-            <span class="slot-key">RMB · Tab</span>
-            <span id="hud-weapon-name" class="slot-name">苦無 3SP</span>
-          </button>
-          <div class="hotbar-slot">
-            <span class="slot-key">Q</span>
-            <span class="slot-name">鋼鐵 S1.3</span>
+            <div class="coin-card-top">
+              <span class="coin-label">金幣</span>
+              <span id="hud-coins-val" class="coin-val">60</span>
+            </div>
+            <div id="hud-weapon-badge" class="weapon-badge">
+              <div id="hud-weapon-cd-fill" class="slot-cd-fill"></div>
+              <span id="hud-weapon-name" class="weapon-badge-text">苦無 · RMB</span>
+            </div>
           </div>
-          <div class="hotbar-slot">
-            <span class="slot-key">E</span>
-            <span class="slot-name">錢鏢 S1.4</span>
-          </div>
-          <div class="hotbar-slot">
-            <span class="slot-key">1 / 2</span>
-            <span class="slot-name">道具 S1.5</span>
+
+          <div class="hotbar-rows">
+            <!-- Top row: 5 stacked item slots (1-5, total carry cap 12, S1.5 / S2.1) -->
+            <div class="item-row" title="堆疊道具槽 [1–5]（總背包上限 12 顆，S1.5 開放丸子／飯糰／神水）">
+              <div class="hotbar-slot item-slot" title="[1] 飯糰（大回復，S1.5 啟用）">
+                <span class="slot-key">1</span>
+                <span class="slot-name">飯糰</span>
+                <span class="item-qty">×0</span>
+              </div>
+              <div class="hotbar-slot item-slot" title="[2] 丸子（小回復，S1.5 啟用）">
+                <span class="slot-key">2</span>
+                <span class="slot-name">丸子</span>
+                <span class="item-qty">×0</span>
+              </div>
+              <div class="hotbar-slot item-slot" title="[3] 神水（無限技，S1.5 啟用）">
+                <span class="slot-key">3</span>
+                <span class="slot-name">神水</span>
+                <span class="item-qty">×0</span>
+              </div>
+              <div class="hotbar-slot item-slot" title="[4] 神酒（S2.1 啟用）">
+                <span class="slot-key">4</span>
+                <span class="slot-name">神酒</span>
+                <span class="item-qty">×0</span>
+              </div>
+              <div class="hotbar-slot item-slot" title="[5] 辣椒水（S2.1 啟用）">
+                <span class="slot-key">5</span>
+                <span class="slot-name">辣椒</span>
+                <span class="item-qty">×0</span>
+              </div>
+            </div>
+
+            <!-- Bottom row: 4 standard ninjutsu slots (Q W E R) + 2 reserved expansion slots (6-column fixed skeleton) -->
+            <div class="skill-row">
+              <button
+                id="hud-skill-slot-0"
+                class="hotbar-slot skill-slot"
+                type="button"
+                title="按 [Q] 或點擊施放「鋼鐵」（無 CD · 25 SP · 10T 變身無敵 · 2T 收招空隙 · 4.5s 減傷 50%）"
+              >
+                <div id="hud-skill-cd-fill-0" class="slot-cd-fill"></div>
+                <span class="slot-key">Q · 無CD</span>
+                <span id="hud-skill-name-0" class="slot-name">鋼鐵 25SP</span>
+              </button>
+              <div class="hotbar-slot skill-placeholder" title="[W] 錢鏢（S1.4 啟用）">
+                <span class="slot-key">W</span>
+                <span class="slot-name">錢鏢</span>
+              </div>
+              <div class="hotbar-slot skill-placeholder" title="[E] 忍術槽 3（S2.1 自由配招）">
+                <span class="slot-key">E</span>
+                <span class="slot-name">忍術 3</span>
+              </div>
+              <div class="hotbar-slot skill-placeholder" title="[R] 忍術槽 4（S2.1 自由配招）">
+                <span class="slot-key">R</span>
+                <span class="slot-name">忍術 4</span>
+              </div>
+              <div class="hotbar-slot skill-reserve" title="預留擴充槽 #5（維持固定 6 欄骨架，未來擴充不變動鍵位版面）">
+                <span class="slot-key">#5</span>
+                <span class="slot-name">預留</span>
+              </div>
+              <div class="hotbar-slot skill-reserve" title="預留擴充槽 #6（維持固定 6 欄骨架，未來擴充不變動鍵位版面）">
+                <span class="slot-key">#6</span>
+                <span class="slot-name">預留</span>
+              </div>
+            </div>
           </div>
         </div>
       </div>

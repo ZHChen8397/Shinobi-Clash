@@ -211,9 +211,11 @@ export class DebugOverlayRenderer {
           ? other.staggerReason === 'intercept'
             ? 0xf59e0b
             : 0xf87171
-          : other.invulnerableTicks > 0
+          : other.invulnerableTicks > 0 || other.skillCastPhase === 'startup'
             ? 0x67e8f9
-            : 0x60a5fa;
+            : other.steelBuffTicks > 0
+              ? 0x22d3ee
+              : 0x60a5fa;
       this.underGraphics.lineStyle(1.5, boxColor, 0.7);
       this.underGraphics.strokeRect(
         other.occupiedTile.x * tile + 1,

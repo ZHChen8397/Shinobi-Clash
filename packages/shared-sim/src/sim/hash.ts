@@ -95,6 +95,21 @@ export function computeWorldStateHash(snapshot: WorldSnapshot): string {
     }
     hasher.writeInt32(f.attackCooldownTicks);
     hasher.writeInt32(f.attackCooldownTotalTicks);
+    hasher.writeInt32(f.skillSlots.length);
+    for (const slot of f.skillSlots) {
+      hasher.writeInt32(slot.slotIndex);
+      hasher.writeString(slot.skillId);
+      hasher.writeInt32(slot.cooldownTicks);
+      hasher.writeInt32(slot.cooldownTotalTicks);
+    }
+    hasher.writeString(f.skillCastPhase);
+    hasher.writeInt32(f.skillCastSlotIndex ?? -1);
+    hasher.writeString(f.skillCastId ?? '');
+    hasher.writeInt32(f.skillCastTick);
+    hasher.writeInt32(f.skillCastTotalTicks);
+    hasher.writeFloat64(f.skillCastSpPaid);
+    hasher.writeInt32(f.steelBuffTicks);
+    hasher.writeInt32(f.steelBuffTotalTicks);
     hasher.writeBool(f.isMoving);
     hasher.writeString(f.moveKind);
     hasher.writeInt32(f.moveStartTick);

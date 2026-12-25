@@ -242,6 +242,10 @@ export interface SampleInputOptions {
    * consecutive swings fire cleanly on the exact ready tick without dropped clicks.
    */
   retainPendingAttack?: boolean;
+  /**
+   * When true during the final ticks of a short lock, preserves a freshly pressed skill slot key.
+   */
+  retainPendingSkill?: boolean;
 }
 
 export class InputMapper {
@@ -257,6 +261,7 @@ export class InputMapper {
   private pendingMoveCommand: TileCoord | null = null;
   private pendingAttackCommand = false;
   private pendingWeaponSwitch: WeaponId | null = null;
+  private pendingSkillSlotCommand: number | null = null;
 
   constructor(options: InputMapperOptions = {}) {
     this.dragDeadzoneTiles = options.dragDeadzoneTiles ?? 0.5;
@@ -399,7 +404,23 @@ export class InputMapper {
       return false;
     }
     this.pendingMoveCommand = null;
+    this.pendingSkillSlotCommand = null;
     this.pendingAttackCommand = true;
+    return true;
+  }
+
+  /**
+   * One-shot ninjutsu skill slot trigger (e.g., Q = slot 0, W = slot 1).
+   * Works anywhere on canvas and preserves an active `dragArmed` hold so the player
+   * can cast Steel while pre-aiming a dash or interrupting deadzone charge.
+   */
+  triggerSkillSlot(slotIndex: number, canCast = true): boolean {
+    if (!canCast || !Number.isInteger(slotIndex) || slotIndex < 0) {
+      return false;
+    }
+    this.pendingMoveCommand = null;
+    this.pendingAttackCommand = false;
+    this.pendingSkillSlotCommand = slotIndex;
     return true;
   }
 
@@ -412,6 +433,7 @@ export class InputMapper {
     this.pendingMoveCommand = null;
     this.pendingAttackCommand = false;
     this.pendingWeaponSwitch = null;
+    this.pendingSkillSlotCommand = null;
   }
 
   sampleInput(
@@ -421,8 +443,21 @@ export class InputMapper {
     isActionLocked = false,
     options?: SampleInputOptions,
   ): FighterInput {
-    let attackCommand: boolean;
+    let skillSlotCommand: number | null;
     if (isActionLocked) {
+      skillSlotCommand = null;
+      if (!options?.retainPendingSkill) {
+        this.pendingSkillSlotCommand = null;
+      }
+    } else if (options?.retainPendingSkill) {
+      skillSlotCommand = null;
+    } else {
+      skillSlotCommand = this.pendingSkillSlotCommand;
+      this.pendingSkillSlotCommand = null;
+    }
+
+    let attackCommand: boolean;
+    if (isActionLocked || skillSlotCommand !== null) {
       attackCommand = false;
       if (!options?.retainPendingAttack) {
         this.pendingAttackCommand = false;
@@ -438,9 +473,9 @@ export class InputMapper {
     this.pendingWeaponSwitch = null;
 
     let moveCommand: TileCoord | null;
-    if (attackCommand) {
-      // Preserve a move queued by releasing LMB *after* RMB within the same 33ms tick
-      // (triggerAttack already cleared any stale move queued prior to RMB)
+    if (attackCommand || skillSlotCommand !== null) {
+      // Preserve a move queued by releasing LMB *after* RMB/Skill within the same 33ms tick
+      // (triggerAttack / triggerSkillSlot already cleared any stale move queued prior)
       moveCommand = null;
     } else if (isActionLocked) {
       moveCommand = null;
@@ -459,6 +494,7 @@ export class InputMapper {
         facingOverride: null,
         attackCommand,
         weaponSwitch,
+        skillSlotCommand,
       };
     }
 
@@ -476,6 +512,7 @@ export class InputMapper {
     const holdInDeadzone =
       !isActionLocked &&
       !attackCommand &&
+      skillSlotCommand === null &&
       moveCommand === null &&
       this.dragArmed &&
       dist <= this.dragDeadzoneTiles;
@@ -486,6 +523,7 @@ export class InputMapper {
       facingOverride,
       attackCommand,
       weaponSwitch,
+      skillSlotCommand,
     };
   }
 }

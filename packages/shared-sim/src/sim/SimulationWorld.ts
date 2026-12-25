@@ -1,4 +1,4 @@
-import type { Direction4, GameConfigBundle, TeamId, TileCoord, WeaponId } from '../types/config.js';
+import type { Direction4, GameConfigBundle, SkillId, TeamId, TileCoord, WeaponId } from '../types/config.js';
 import {
   IDLE_FIGHTER_INPUT,
   type ApplyHitParams,
@@ -7,6 +7,7 @@ import {
   type FighterState,
   type MoveKind,
   type SimulationWorldOptions,
+  type SkillSlotState,
   type SpawnFighterParams,
   type WorldEvent,
   type WorldSnapshot,
@@ -26,6 +27,13 @@ import {
   isLowSpWarning,
   normalizeZero,
 } from './resources.js';
+import {
+  DEFAULT_SKILL_SLOTS,
+  applySteelDamageReduction,
+  canAffordSkillCast,
+  computeSkillSpCost,
+  isFighterInvulnerable,
+} from './steelSkill.js';
 import {
   canAffordWeaponAttack,
   computeSweptCircleTilesUnionImpact,
@@ -53,6 +61,7 @@ function cloneFighter(fighter: FighterState): FighterState {
   return {
     ...fighter,
     attackHitTargetIds: [...fighter.attackHitTargetIds],
+    skillSlots: fighter.skillSlots.map((slot) => ({ ...slot })),
   };
 }
 
@@ -91,6 +100,12 @@ function cloneEvent(event: WorldEvent): WorldEvent {
         ...event,
         blockedTiles: event.blockedTiles.map((t) => ({ ...t })),
       };
+    case 'skill_cast_start':
+      return { ...event };
+    case 'skill_cast_complete':
+      return { ...event };
+    case 'skill_cast_denied':
+      return { ...event };
   }
 }
 
@@ -224,6 +239,27 @@ export class SimulationWorld {
     fighter.attackHitTargetIds = [];
   }
 
+  private clearFighterSkillCast(fighter: FighterState): void {
+    fighter.skillCastPhase = 'none';
+    fighter.skillCastSlotIndex = null;
+    fighter.skillCastId = null;
+    fighter.skillCastTick = 0;
+    fighter.skillCastTotalTicks = 0;
+    fighter.skillCastSpPaid = 0;
+  }
+
+  private clearFighterSteelBuff(fighter: FighterState): void {
+    fighter.steelBuffTicks = 0;
+    fighter.steelBuffTotalTicks = 0;
+  }
+
+  private resetFighterSkillCooldowns(fighter: FighterState): void {
+    for (const slot of fighter.skillSlots) {
+      slot.cooldownTicks = 0;
+      slot.cooldownTotalTicks = 0;
+    }
+  }
+
   spawnFighter(params: SpawnFighterParams): FighterState {
     if (this.fighters.has(params.id)) {
       throw new Error(`Fighter "${params.id}" already exists in SimulationWorld`);
@@ -261,11 +297,26 @@ export class SimulationWorld {
     if (!this.config.weapons[weaponId]) {
       throw new Error(`Unknown weaponId "${weaponId}"`);
     }
+    const configuredSlots: readonly SkillId[] = params.skillSlots ?? DEFAULT_SKILL_SLOTS;
+    const skillSlots: SkillSlotState[] = configuredSlots.map((skillId, slotIndex) => {
+      if (!this.config.skills[skillId]) {
+        throw new Error(`Unknown skillId "${skillId}" in slot ${slotIndex}`);
+      }
+      return {
+        slotIndex,
+        skillId,
+        cooldownTicks: 0,
+        cooldownTotalTicks: 0,
+      };
+    });
     const hp = clampResource(params.hp ?? maxHp, maxHp);
     const sp = clampResource(params.sp ?? maxSp, maxSp);
     const soul = clampResource(params.soul ?? 0, maxSoul);
     const infiniteSpTicks = Math.max(0, Math.trunc(params.infiniteSpTicks ?? 0));
     const invulnerableTicks = Math.max(0, Math.trunc(params.invulnerableTicks ?? 0));
+    const steelBuffTicks = Math.max(0, Math.trunc(params.steelBuffTicks ?? 0));
+    const steelBuffTotalTicks =
+      steelBuffTicks > 0 ? Math.max(steelBuffTicks, this.config.skills.steel.durationTicks) : 0;
 
     const fighter: FighterState = {
       id: params.id,
@@ -296,6 +347,15 @@ export class SimulationWorld {
       attackHitTargetIds: [],
       attackCooldownTicks: 0,
       attackCooldownTotalTicks: 0,
+      skillSlots,
+      skillCastPhase: 'none',
+      skillCastSlotIndex: null,
+      skillCastId: null,
+      skillCastTick: 0,
+      skillCastTotalTicks: 0,
+      skillCastSpPaid: 0,
+      steelBuffTicks,
+      steelBuffTotalTicks,
       isMoving: false,
       moveKind: 'none',
       moveStartTick: -1,
@@ -348,6 +408,7 @@ export class SimulationWorld {
     this.clearFighterMotion(fighter);
     this.clearFighterCharge(fighter);
     this.clearFighterAttack(fighter);
+    this.clearFighterSkillCast(fighter);
     fighter.attackCooldownTicks = 0;
     fighter.attackCooldownTotalTicks = 0;
     fighter.staggerTicks = 0;
@@ -364,6 +425,8 @@ export class SimulationWorld {
       fighter.sp = maxSp;
       fighter.soul = 0;
       fighter.infiniteSpTicks = 0;
+      this.clearFighterSteelBuff(fighter);
+      this.resetFighterSkillCooldowns(fighter);
       fighter.lowSpWarning = isLowSpWarning(fighter.sp, maxSp, lowSpWarningRatio);
     }
   }
@@ -397,6 +460,7 @@ export class SimulationWorld {
       !force &&
       (fighter.isMoving ||
         fighter.attackPhase !== 'none' ||
+        fighter.skillCastPhase !== 'none' ||
         fighter.staggerTicks > 0 ||
         fighter.respawnTicks > 0)
     ) {
@@ -404,6 +468,7 @@ export class SimulationWorld {
     }
     if (force) {
       this.clearFighterAttack(fighter);
+      this.clearFighterSkillCast(fighter);
       fighter.attackCooldownTicks = 0;
       fighter.attackCooldownTotalTicks = 0;
     }
@@ -413,10 +478,11 @@ export class SimulationWorld {
 
   /**
    * Authoritatively applies an incoming hit to a fighter.
-   * - Respects `invulnerableTicks` (unless `ignoreInvulnerability: true`) and vanished/dead state.
+   * - Respects `invulnerableTicks` and invulnerable skill cast frames (e.g., Steel 8T startup).
+   * - Applies active Steel 50% damage reduction (rounded, minimum 1) when `steelBuffTicks > 0`.
    * - If actively charging (`chargePhase === 'charging'`) and `canBreakCharge !== false`, triggers 破氣硬直.
-   * - If HP reaches 0: settles kill credit, team score, and enters `match.respawnTicks` death respawn.
-   * - If `vanishOnNonLethalHit: true` and HP > 0: triggers 魂飛魄散 vanish (`dashCollision.vanishRespawnTicks`).
+   * - If HP reaches 0: settles kill credit, team score, clears Steel buff, and enters `match.respawnTicks` death respawn.
+   * - If `vanishOnNonLethalHit: true` and HP > 0: triggers 魂飛魄散 vanish (`dashCollision.vanishRespawnTicks`), preserving Steel buff.
    */
   applyHit(params: ApplyHitParams): ApplyHitResult {
     const fighter = this.fighters.get(params.targetId);
@@ -425,6 +491,8 @@ export class SimulationWorld {
         applied: false,
         targetId: params.targetId,
         damageDealt: 0,
+        steelMitigated: false,
+        mitigatedDamage: 0,
         soulGainedByAttacker: 0,
         chargeBroken: false,
         chargeInterrupted: false,
@@ -438,11 +506,13 @@ export class SimulationWorld {
       };
     }
 
-    if (!params.ignoreInvulnerability && fighter.invulnerableTicks > 0) {
+    if (!params.ignoreInvulnerability && isFighterInvulnerable(fighter)) {
       return {
         applied: false,
         targetId: fighter.id,
         damageDealt: 0,
+        steelMitigated: false,
+        mitigatedDamage: 0,
         soulGainedByAttacker: 0,
         chargeBroken: false,
         chargeInterrupted: false,
@@ -460,10 +530,17 @@ export class SimulationWorld {
       this.config.balance.fighter;
     const { breakStaggerTicks, breakExtraSpPenalty } = this.config.balance.charge;
     const rawDamage = Number.isFinite(params.damage) && params.damage > 0 ? params.damage : 0;
+    const steelRes = applySteelDamageReduction(
+      rawDamage,
+      fighter.steelBuffTicks,
+      this.config.skills.steel,
+    );
 
     const prevHp = fighter.hp;
-    fighter.hp = clampResource(fighter.hp - rawDamage, maxHp);
+    fighter.hp = clampResource(fighter.hp - steelRes.finalDamage, maxHp);
     const damageDealt = normalizeZero(prevHp - fighter.hp);
+    const steelMitigated = steelRes.mitigated && damageDealt > 0;
+    const mitigatedDamage = steelMitigated ? steelRes.mitigatedAmount : 0;
 
     // Soul is collected strictly by dealing actual damage to an enemy (weapon / dash collision / attack skill)
     let soulGainedByAttacker = 0;
@@ -517,6 +594,8 @@ export class SimulationWorld {
       this.clearFighterMotion(fighter);
       this.clearFighterCharge(fighter);
       this.clearFighterAttack(fighter);
+      this.clearFighterSkillCast(fighter);
+      this.clearFighterSteelBuff(fighter);
       fighter.vx = 0;
       fighter.vy = 0;
       fighter.respawnTicks = respawnTicksApplied;
@@ -543,6 +622,7 @@ export class SimulationWorld {
       this.clearFighterMotion(fighter);
       this.clearFighterCharge(fighter);
       this.clearFighterAttack(fighter);
+      this.clearFighterSkillCast(fighter);
       fighter.vx = 0;
       fighter.vy = 0;
       fighter.respawnTicks = respawnTicksApplied;
@@ -555,6 +635,8 @@ export class SimulationWorld {
       applied: true,
       targetId: fighter.id,
       damageDealt,
+      steelMitigated,
+      mitigatedDamage,
       soulGainedByAttacker,
       chargeBroken,
       chargeInterrupted,
@@ -608,6 +690,7 @@ export class SimulationWorld {
     this.clearFighterMotion(fighter);
     this.clearFighterCharge(fighter);
     this.clearFighterAttack(fighter);
+    this.clearFighterSkillCast(fighter);
     fighter.attackCooldownTicks = 0;
     fighter.attackCooldownTotalTicks = 0;
     fighter.staggerTicks = 0;
@@ -622,6 +705,8 @@ export class SimulationWorld {
       fighter.sp = maxSp;
       fighter.soul = 0;
       fighter.infiniteSpTicks = 0;
+      this.clearFighterSteelBuff(fighter);
+      this.resetFighterSkillCooldowns(fighter);
       fighter.coins = Math.max(fighter.coins, this.config.balance.economy.respawnMinCoins);
     }
     fighter.lowSpWarning = isLowSpWarning(fighter.sp, maxSp, lowSpWarningRatio);
@@ -769,6 +854,7 @@ export class SimulationWorld {
       attackerId: attacker.id,
       targetId: target.id,
       damageDealt: result.damageDealt,
+      steelMitigated: result.steelMitigated,
       soulGained: result.soulGainedByAttacker,
       chargeBroken: result.chargeBroken,
       extraSpPenalty: result.extraSpPenalty,
@@ -824,6 +910,7 @@ export class SimulationWorld {
         this.clearFighterMotion(fighter);
         this.clearFighterCharge(fighter);
         this.clearFighterAttack(fighter);
+        this.clearFighterSkillCast(fighter);
         if (fighter.staggerTicks > 0) {
           fighter.staggerTicks -= 1;
           if (fighter.staggerTicks === 0) {
@@ -832,6 +919,20 @@ export class SimulationWorld {
         }
         if (fighter.infiniteSpTicks > 0) {
           fighter.infiniteSpTicks -= 1;
+        }
+        if (fighter.steelBuffTicks > 0) {
+          fighter.steelBuffTicks -= 1;
+          if (fighter.steelBuffTicks === 0) {
+            fighter.steelBuffTotalTicks = 0;
+          }
+        }
+        for (const slot of fighter.skillSlots) {
+          if (slot.cooldownTicks > 0) {
+            slot.cooldownTicks -= 1;
+            if (slot.cooldownTicks === 0) {
+              slot.cooldownTotalTicks = 0;
+            }
+          }
         }
         fighter.respawnTicks -= 1;
         if (fighter.respawnTicks === 0) {
@@ -844,11 +945,12 @@ export class SimulationWorld {
 
       const input = inputsByFighter[id] ?? IDLE_FIGHTER_INPUT;
 
-      // Operation lock during 破氣硬直 or 正面攔截僵直: blocks movement, attack, charging, and facing changes.
+      // Operation lock during 破氣硬直 or 正面攔截僵直: blocks movement, attack, skill cast, charging, and facing changes.
       // Allows an active knockback bounce slide (moveKind === 'bounce') to finish smoothly while locked.
       if (fighter.staggerTicks > 0) {
         this.clearFighterCharge(fighter);
         this.clearFighterAttack(fighter);
+        this.clearFighterSkillCast(fighter);
         if (
           fighter.isMoving &&
           fighter.moveKind === 'bounce' &&
@@ -893,6 +995,50 @@ export class SimulationWorld {
         continue;
       }
 
+      // Active skill cast FSM progression (e.g., Steel 8T invulnerable transformation -> buff + slot CD)
+      if (fighter.skillCastPhase !== 'none' && fighter.skillCastId !== null) {
+        fighter.skillCastTick += 1;
+        if (fighter.skillCastTick > fighter.skillCastTotalTicks) {
+          const completedSlotIndex = fighter.skillCastSlotIndex;
+          const completedSkillId = fighter.skillCastId;
+          this.clearFighterSkillCast(fighter);
+
+          if (completedSkillId === 'steel') {
+            const steelCfg = this.config.skills.steel;
+            const effectiveLockoutTicks = Math.max(
+              steelCfg.cooldownTicks,
+              steelCfg.recoveryGapTicks,
+            );
+            fighter.steelBuffTicks = steelCfg.durationTicks;
+            fighter.steelBuffTotalTicks = steelCfg.durationTicks;
+            if (completedSlotIndex !== null) {
+              const slot = fighter.skillSlots[completedSlotIndex];
+              if (slot) {
+                slot.cooldownTicks = effectiveLockoutTicks;
+                slot.cooldownTotalTicks = effectiveLockoutTicks;
+              }
+            }
+            this.tickEvents.push({
+              type: 'skill_cast_complete',
+              tick: currentTick,
+              fighterId: fighter.id,
+              slotIndex: completedSlotIndex ?? 0,
+              skillId: 'steel',
+              durationTicks: steelCfg.durationTicks,
+              cooldownTicks: effectiveLockoutTicks,
+            });
+          }
+          // Fall through: fighter can immediately dash, slash, charge, or cast another slot with 0 dead ticks
+        } else {
+          fighter.vx = 0;
+          fighter.vy = 0;
+          this.clearFighterMotion(fighter);
+          this.clearFighterCharge(fighter);
+          motionById.set(fighter.id, { kind: 'none', dir: null, startTick: -1 });
+          continue;
+        }
+      }
+
       // Active weapon attack FSM progression (startup -> active -> recovery -> complete + post-recovery cooldown)
       if (fighter.attackPhase !== 'none' && fighter.attackWeaponId !== null) {
         const activeWeapon = this.config.weapons[fighter.attackWeaponId];
@@ -914,16 +1060,85 @@ export class SimulationWorld {
         }
       }
 
-      // Apply weapon switch only when stationary and not mid-attack (preserves remaining weapon cooldown)
+      // Apply weapon switch only when stationary and not mid-attack or mid-skill-cast (preserves weapon cooldown)
       if (
         !fighter.isMoving &&
         fighter.attackPhase === 'none' &&
+        fighter.skillCastPhase === 'none' &&
         input.weaponSwitch !== undefined &&
         input.weaponSwitch !== null &&
         input.weaponSwitch !== fighter.weaponId &&
         this.config.weapons[input.weaponSwitch] !== undefined
       ) {
         fighter.weaponId = input.weaponSwitch;
+      }
+
+      // Instant ninjutsu skill cast initiation (S1.3-U1: Steel on Q / W slots)
+      if (
+        !fighter.isMoving &&
+        fighter.attackPhase === 'none' &&
+        fighter.skillCastPhase === 'none' &&
+        input.skillSlotCommand !== undefined &&
+        input.skillSlotCommand !== null
+      ) {
+        const slot = fighter.skillSlots[input.skillSlotCommand];
+        if (slot && slot.skillId === 'steel') {
+          const steelCfg = this.config.skills.steel;
+          if (slot.cooldownTicks > 0) {
+            this.tickEvents.push({
+              type: 'skill_cast_denied',
+              tick: currentTick,
+              fighterId: fighter.id,
+              slotIndex: slot.slotIndex,
+              skillId: slot.skillId,
+              reason: steelCfg.cooldownTicks === 0 ? 'recast_gap' : 'on_cooldown',
+              requiredSp: computeSkillSpCost(fighter.infiniteSpTicks, steelCfg),
+              currentSp: fighter.sp,
+              remainingCooldownTicks: slot.cooldownTicks,
+            });
+          } else if (canAffordSkillCast(fighter.sp, fighter.infiniteSpTicks, steelCfg)) {
+            if (input.facingOverride !== null) {
+              fighter.facing = input.facingOverride;
+            }
+            const spCost = computeSkillSpCost(fighter.infiniteSpTicks, steelCfg);
+            fighter.sp = clampResource(fighter.sp - spCost, maxSp);
+            this.clearFighterMotion(fighter);
+            this.clearFighterCharge(fighter);
+
+            fighter.skillCastPhase = 'startup';
+            fighter.skillCastSlotIndex = slot.slotIndex;
+            fighter.skillCastId = 'steel';
+            fighter.skillCastTick = 1;
+            fighter.skillCastTotalTicks = steelCfg.startupTicks;
+            fighter.skillCastSpPaid = spCost;
+            fighter.vx = 0;
+            fighter.vy = 0;
+
+            this.tickEvents.push({
+              type: 'skill_cast_start',
+              tick: currentTick,
+              fighterId: fighter.id,
+              slotIndex: slot.slotIndex,
+              skillId: 'steel',
+              spCost,
+              startupTicks: steelCfg.startupTicks,
+            });
+            motionById.set(fighter.id, { kind: 'none', dir: null, startTick: -1 });
+            continue;
+          } else {
+            this.tickEvents.push({
+              type: 'skill_cast_denied',
+              tick: currentTick,
+              fighterId: fighter.id,
+              slotIndex: slot.slotIndex,
+              skillId: slot.skillId,
+              reason: 'insufficient_sp',
+              requiredSp: steelCfg.spCost,
+              currentSp: fighter.sp,
+              remainingCooldownTicks: 0,
+            });
+          }
+        }
       }
 
       // Zero-latency weapon attack initiation (right-click / optional keyboard binding)
@@ -1179,7 +1394,7 @@ export class SimulationWorld {
           !target ||
           target.team === attacker.team ||
           target.respawnTicks > 0 ||
-          target.invulnerableTicks > 0
+          isFighterInvulnerable(target)
         ) {
           continue;
         }
@@ -1282,6 +1497,7 @@ export class SimulationWorld {
       }
 
       let damageDealt = 0;
+      let steelMitigated = false;
       let soulGained = 0;
       let chargeBroken = false;
       let chargeInterrupted = false;
@@ -1305,6 +1521,7 @@ export class SimulationWorld {
         if (!hitResult.applied) continue;
 
         damageDealt = hitResult.damageDealt;
+        steelMitigated = hitResult.steelMitigated;
         soulGained = hitResult.soulGainedByAttacker;
         chargeBroken = hitResult.chargeBroken;
         chargeInterrupted = hitResult.chargeInterrupted;
@@ -1386,6 +1603,7 @@ export class SimulationWorld {
         dir: cand.attackDir,
         hitTile: { ...cand.hitTile },
         damageDealt,
+        steelMitigated,
         soulGained,
         spRefunded,
         isBackstab: cand.isBackstab,
@@ -1473,15 +1691,17 @@ export class SimulationWorld {
 
       if (aDashing && bDashing && motionA?.dir && motionB?.dir) {
         // Invulnerability asymmetry: an invulnerable dashing ninja cannot be hurt/clashed by a vulnerable one
-        if (fighterA.invulnerableTicks > 0 && fighterB.invulnerableTicks === 0) {
+        const aInvuln = isFighterInvulnerable(fighterA);
+        const bInvuln = isFighterInvulnerable(fighterB);
+        if (aInvuln && !bInvuln) {
           this.resolveDashHit(fighterA, fighterB, contactBx, contactBy, currentTick);
           continue;
         }
-        if (fighterB.invulnerableTicks > 0 && fighterA.invulnerableTicks === 0) {
+        if (bInvuln && !aInvuln) {
           this.resolveDashHit(fighterB, fighterA, contactAx, contactAy, currentTick);
           continue;
         }
-        if (fighterA.invulnerableTicks > 0 && fighterB.invulnerableTicks > 0) {
+        if (aInvuln && bInvuln) {
           continue;
         }
 
@@ -1593,6 +1813,20 @@ export class SimulationWorld {
           fighter.attackCooldownTicks -= 1;
           if (fighter.attackCooldownTicks === 0) {
             fighter.attackCooldownTotalTicks = 0;
+          }
+        }
+        if (fighter.steelBuffTicks > 0) {
+          fighter.steelBuffTicks -= 1;
+          if (fighter.steelBuffTicks === 0) {
+            fighter.steelBuffTotalTicks = 0;
+          }
+        }
+        for (const slot of fighter.skillSlots) {
+          if (slot.cooldownTicks > 0) {
+            slot.cooldownTicks -= 1;
+            if (slot.cooldownTicks === 0) {
+              slot.cooldownTotalTicks = 0;
+            }
           }
         }
       }

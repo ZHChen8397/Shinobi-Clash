@@ -118,6 +118,8 @@ export interface BaseSkillConfig {
 export interface SteelSkillConfig extends BaseSkillConfig {
   id: 'steel';
   type: 'buff';
+  /** Mandatory vulnerable ticks after cast ends before Steel can re-cast (closes 0-CD infinite invuln & doubles as 忍走 link gap). */
+  recoveryGapTicks: number;
   durationTicks: number;
   damageReduction: number;
 }

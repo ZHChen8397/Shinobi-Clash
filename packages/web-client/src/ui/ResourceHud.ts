@@ -1,11 +1,16 @@
 import {
+  canAffordSkillCast,
   canAffordWeaponAttack,
   computeMoveSpBudget,
-  resolveWeaponAttackFrame,
   type FighterState,
   type GameConfigBundle,
   type TeamId,
 } from '@shinobi-clash/shared-sim';
+
+interface ActiveBuffPill {
+  cls: string;
+  text: string;
+}
 
 /**
  * Drives the Layout-B Bottom Combat Dock outside the playable arena canvas:
@@ -25,12 +30,16 @@ export class ResourceHud {
   private readonly soulValEl: HTMLElement | null;
   private readonly soulFillEl: HTMLElement | null;
   private readonly coinsValEl: HTMLElement | null;
-  private readonly statusEl: HTMLElement | null;
+  private readonly buffBarEl: HTMLElement | null;
   private readonly redScoreEl: HTMLElement | null;
   private readonly blueScoreEl: HTMLElement | null;
-  private readonly weaponSlotEl: HTMLButtonElement | null;
+  private readonly weaponBadgeEl: HTMLElement | null;
   private readonly weaponNameEl: HTMLElement | null;
   private readonly weaponCdFillEl: HTMLElement | null;
+  private readonly skillSlotEls: Array<HTMLButtonElement | null>;
+  private readonly skillNameEls: Array<HTMLElement | null>;
+  private readonly skillCdFillEls: Array<HTMLElement | null>;
+  private lastBuffSignature = '';
 
   constructor(config: GameConfigBundle) {
     this.config = config;
@@ -44,14 +53,23 @@ export class ResourceHud {
     this.soulValEl = hasDocument ? document.getElementById('hud-soul-val') : null;
     this.soulFillEl = hasDocument ? document.getElementById('hud-soul-fill') : null;
     this.coinsValEl = hasDocument ? document.getElementById('hud-coins-val') : null;
-    this.statusEl = hasDocument ? document.getElementById('hud-sp-status') : null;
+    this.buffBarEl = hasDocument ? document.getElementById('hud-buff-bar') : null;
     this.redScoreEl = hasDocument ? document.getElementById('hud-red-score') : null;
     this.blueScoreEl = hasDocument ? document.getElementById('hud-blue-score') : null;
-    this.weaponSlotEl = hasDocument
-      ? (document.getElementById('hud-weapon-slot') as HTMLButtonElement | null)
-      : null;
+    this.weaponBadgeEl = hasDocument ? document.getElementById('hud-weapon-badge') : null;
     this.weaponNameEl = hasDocument ? document.getElementById('hud-weapon-name') : null;
     this.weaponCdFillEl = hasDocument ? document.getElementById('hud-weapon-cd-fill') : null;
+    this.skillSlotEls = [0].map((idx) =>
+      hasDocument
+        ? (document.getElementById(`hud-skill-slot-${idx}`) as HTMLButtonElement | null)
+        : null,
+    );
+    this.skillNameEls = [0].map((idx) =>
+      hasDocument ? document.getElementById(`hud-skill-name-${idx}`) : null,
+    );
+    this.skillCdFillEls = [0].map((idx) =>
+      hasDocument ? document.getElementById(`hud-skill-cd-fill-${idx}`) : null,
+    );
 
     if (this.spWarnTickEl) {
       const pct = Math.round(config.balance.fighter.lowSpWarningRatio * 100);
@@ -59,16 +77,21 @@ export class ResourceHud {
     }
   }
 
-  bindWeaponToggle(handler: () => void): () => void {
-    const btn = this.weaponSlotEl;
-    if (!btn) return () => {};
-    const onClick = () => {
-      handler();
-      btn.blur();
-    };
-    btn.addEventListener('click', onClick);
+  bindSkillSlots(handler: (slotIndex: number) => void): () => void {
+    const unbinds: Array<() => void> = [];
+    this.skillSlotEls.forEach((btn, idx) => {
+      if (!btn) return;
+      const onClick = () => {
+        handler(idx);
+        btn.blur();
+      };
+      btn.addEventListener('click', onClick);
+      unbinds.push(() => btn.removeEventListener('click', onClick));
+    });
     return () => {
-      btn.removeEventListener('click', onClick);
+      for (const unbind of unbinds) {
+        unbind();
+      }
     };
   }
 
@@ -96,22 +119,29 @@ export class ResourceHud {
     if (!fighter || !this.barEl) return;
 
     const fighterCfg = this.config.balance.fighter;
-    const chargeCfg = this.config.balance.charge;
     const hpRatio = Math.max(0, Math.min(1, fighter.hp / fighterCfg.maxHp));
     const spRatio = Math.max(0, Math.min(1, fighter.sp / fighterCfg.maxSp));
     const soulRatio = Math.max(0, Math.min(1, fighter.soul / fighterCfg.maxSoul));
     const budget = computeMoveSpBudget(fighter.sp, fighter.infiniteSpTicks, fighterCfg);
     const pulse = 0.55 + 0.45 * Math.sin(timeMs * 0.014);
     const isVanished = fighter.respawnTicks > 0;
-    const isBouncing = !isVanished && fighter.isMoving && fighter.moveKind === 'bounce';
     const isStaggered = !isVanished && fighter.staggerTicks > 0;
     const isCharging = !isVanished && fighter.chargePhase === 'charging';
-    const isStartup = !isVanished && fighter.chargePhase === 'startup';
+    const isSteelCasting =
+      !isVanished && fighter.skillCastPhase === 'startup' && fighter.skillCastId === 'steel';
+    const isSteelActive = !isVanished && fighter.steelBuffTicks > 0;
 
     this.barEl.classList.toggle('vanished', isVanished);
     this.barEl.classList.toggle('staggered', isStaggered);
     this.barEl.classList.toggle('charging', !isStaggered && isCharging);
-    this.barEl.classList.toggle('infinite-sp', !isVanished && !isStaggered && fighter.infiniteSpTicks > 0);
+    this.barEl.classList.toggle(
+      'steel-active',
+      !isVanished && !isStaggered && (isSteelCasting || isSteelActive),
+    );
+    this.barEl.classList.toggle(
+      'infinite-sp',
+      !isVanished && !isStaggered && !isSteelCasting && !isSteelActive && fighter.infiniteSpTicks > 0,
+    );
     this.barEl.classList.toggle(
       'low-sp',
       !isVanished && !isStaggered && !isCharging && fighter.infiniteSpTicks === 0 && fighter.lowSpWarning,
@@ -159,12 +189,6 @@ export class ResourceHud {
     }
 
     const equippedWeapon = this.config.weapons[fighter.weaponId];
-    const activeWeapon =
-      fighter.attackWeaponId !== null ? this.config.weapons[fighter.attackWeaponId] : equippedWeapon;
-    const attackFrame =
-      fighter.attackPhase !== 'none'
-        ? resolveWeaponAttackFrame(activeWeapon, fighter.attackTick)
-        : null;
     const canAffordWeapon = canAffordWeaponAttack(
       fighter.sp,
       fighter.infiniteSpTicks,
@@ -178,85 +202,115 @@ export class ResourceHud {
         : 0;
     const cdSec = (fighter.attackCooldownTicks / this.config.balance.tickRate).toFixed(2);
 
-    if (this.weaponSlotEl) {
-      this.weaponSlotEl.classList.toggle('katana', fighter.weaponId === 'katana');
-      this.weaponSlotEl.classList.toggle('startup', fighter.attackPhase === 'startup');
-      this.weaponSlotEl.classList.toggle('active', fighter.attackPhase === 'active');
-      this.weaponSlotEl.classList.toggle('recovery', fighter.attackPhase === 'recovery');
-      this.weaponSlotEl.classList.toggle(
-        'cancel-open',
-        fighter.attackPhase === 'recovery' && fighter.attackStepCancelOpen,
-      );
-      this.weaponSlotEl.classList.toggle('cooldown', isOnCooldown);
-      this.weaponSlotEl.classList.toggle(
+    if (this.weaponBadgeEl) {
+      this.weaponBadgeEl.classList.toggle('katana', fighter.weaponId === 'katana');
+      this.weaponBadgeEl.classList.toggle('active', fighter.attackPhase === 'active');
+      this.weaponBadgeEl.classList.toggle(
         'no-sp',
         fighter.attackPhase === 'none' && !isOnCooldown && !canAffordWeapon,
       );
     }
     if (this.weaponCdFillEl) {
-      this.weaponCdFillEl.style.height = isOnCooldown ? `${(cdRatio * 100).toFixed(1)}%` : '0%';
+      this.weaponCdFillEl.style.width = isOnCooldown ? `${(cdRatio * 100).toFixed(1)}%` : '0%';
     }
     if (this.weaponNameEl) {
-      const costText = fighter.infiniteSpTicks > 0 ? '免費' : `${equippedWeapon.spCost}SP`;
       this.weaponNameEl.textContent = isOnCooldown
         ? `${equippedWeapon.name} ${cdSec}s`
-        : `${equippedWeapon.name} ${costText}`;
+        : `${equippedWeapon.name} · RMB`;
     }
 
-    if (this.statusEl) {
-      this.statusEl.className = 'hud-status';
+    // Render active skill slots (S1.3: single Q Steel slot, 0 CD with 2T vulnerable gap)
+    const steelCfg = this.config.skills.steel;
+    for (let idx = 0; idx < this.skillSlotEls.length; idx += 1) {
+      const slotEl = this.skillSlotEls[idx];
+      const nameEl = this.skillNameEls[idx];
+      const cdFillEl = this.skillCdFillEls[idx];
+      const slotState = fighter.skillSlots[idx];
+      if (!slotEl || !slotState) continue;
+
+      const isCastingThis =
+        fighter.skillCastPhase === 'startup' && fighter.skillCastSlotIndex === idx;
+      const isZeroCdGap =
+        !isCastingThis && steelCfg.cooldownTicks === 0 && slotState.cooldownTicks > 0;
+      const slotOnCd =
+        !isCastingThis && steelCfg.cooldownTicks > 0 && slotState.cooldownTicks > 0;
+      const slotCdRatio =
+        slotOnCd && slotState.cooldownTotalTicks > 0
+          ? Math.max(0, Math.min(1, slotState.cooldownTicks / slotState.cooldownTotalTicks))
+          : 0;
+      const slotCdSec = (slotState.cooldownTicks / this.config.balance.tickRate).toFixed(1);
+      const canAfford = canAffordSkillCast(fighter.sp, fighter.infiniteSpTicks, steelCfg);
+
+      slotEl.classList.toggle('casting', isCastingThis);
+      slotEl.classList.toggle('recast-gap', isZeroCdGap);
+      slotEl.classList.toggle('buff-active', !isCastingThis && !isZeroCdGap && isSteelActive && !slotOnCd);
+      slotEl.classList.toggle('cooldown', slotOnCd);
+      slotEl.classList.toggle('no-sp', !isCastingThis && !slotOnCd && !isZeroCdGap && !canAfford);
+
+      if (cdFillEl) {
+        cdFillEl.style.height = slotOnCd ? `${(slotCdRatio * 100).toFixed(1)}%` : '0%';
+      }
+      if (nameEl) {
+        const costLabel = fighter.infiniteSpTicks > 0 ? '免費' : `${steelCfg.spCost}SP`;
+        nameEl.textContent = isCastingThis
+          ? `變身 ${fighter.skillCastTick}/${fighter.skillCastTotalTicks}`
+          : isZeroCdGap
+            ? `空隙 ${slotState.cooldownTicks}T`
+            : slotOnCd
+              ? `${steelCfg.name} ${slotCdSec}s`
+              : `${steelCfg.name} ${costLabel}`;
+      }
+    }
+
+    const tickRate = this.config.balance.tickRate;
+
+    // Dynamic Buff/Debuff badge bar: completely empty when idle/normal; shows concise timed pills
+    // only for real combat states (supports simultaneous stacking like Steel + Infinite SP).
+    if (this.buffBarEl) {
+      const pills: ActiveBuffPill[] = [];
+
       if (isVanished) {
-        const sec = (fighter.respawnTicks / this.config.balance.tickRate).toFixed(1);
-        this.statusEl.classList.add('vanished');
-        const label = fighter.respawnReason === 'kill' ? '陣亡退場' : '魂飛魄散';
-        this.statusEl.textContent = `${label} · 隨機重生 ${sec}s`;
-      } else if (isStaggered) {
-        const sec = (fighter.staggerTicks / this.config.balance.tickRate).toFixed(2);
-        this.statusEl.classList.add('staggered');
-        const staggerName = fighter.staggerReason === 'intercept' ? '攔截僵直' : '破氣硬直';
-        this.statusEl.textContent = `${staggerName} · 鎖定 ${fighter.staggerTicks}T (${sec}s)`;
-      } else if (isBouncing) {
-        this.statusEl.classList.add('bounce');
-        this.statusEl.textContent = '正面互撞 · 彈回 1 格';
-      } else if (attackFrame && attackFrame.phase !== 'none') {
-        if (attackFrame.phase === 'startup') {
-          this.statusEl.classList.add('attack-startup');
-          this.statusEl.textContent = `${activeWeapon.name} 前搖 ${attackFrame.phaseTick}/${attackFrame.phaseTotalTicks}T`;
-        } else if (attackFrame.phase === 'active') {
-          this.statusEl.classList.add('attack-active');
-          this.statusEl.textContent = `${activeWeapon.name} 判定 ${attackFrame.phaseTick}/${attackFrame.phaseTotalTicks}T`;
-        } else if (fighter.attackStepCancelOpen) {
-          this.statusEl.classList.add('attack-cancel');
-          this.statusEl.textContent = `${activeWeapon.name} 後搖 ${attackFrame.phaseTick}/${attackFrame.phaseTotalTicks}T · 可揮刀走`;
-        } else {
-          this.statusEl.classList.add('attack-recovery');
-          this.statusEl.textContent = `${activeWeapon.name} 後搖 ${attackFrame.phaseTick}/${attackFrame.phaseTotalTicks}T`;
+        const sec = (fighter.respawnTicks / tickRate).toFixed(1);
+        const label = fighter.respawnReason === 'kill' ? '陣亡復活' : '魂飛魄散';
+        pills.push({ cls: 'vanish', text: `${label} ${sec}s` });
+      }
+      if (isStaggered) {
+        const sec = (fighter.staggerTicks / tickRate).toFixed(1);
+        const label = fighter.staggerReason === 'intercept' ? '攔截僵直' : '破氣鎖定';
+        pills.push({ cls: 'stagger', text: `${label} ${sec}s` });
+      }
+      if (isSteelCasting) {
+        pills.push({ cls: 'steel-cast', text: '鋼鐵無敵' });
+      } else if (fighter.steelBuffTicks > 0) {
+        const sec = (fighter.steelBuffTicks / tickRate).toFixed(1);
+        const expiring = fighter.steelBuffTicks <= tickRate ? ' expiring' : '';
+        pills.push({ cls: `steel${expiring}`, text: `鋼鐵 ${sec}s` });
+      }
+      if (fighter.infiniteSpTicks > 0) {
+        const sec = (fighter.infiniteSpTicks / tickRate).toFixed(1);
+        pills.push({ cls: 'infinite', text: `無限技 ${sec}s` });
+      }
+      if (isCharging) {
+        pills.push({ cls: 'charging', text: '集氣中' });
+      }
+      if (!isVanished && !isStaggered && fighter.infiniteSpTicks === 0) {
+        if (!budget.canMove) {
+          pills.push({ cls: 'low-sp', text: '技耗盡' });
+        } else if (fighter.lowSpWarning) {
+          pills.push({ cls: 'low-sp', text: '低技' });
         }
-      } else if (isCharging) {
-        this.statusEl.classList.add('charging');
-        this.statusEl.textContent = `集氣中 · +${chargeCfg.spRegenPerSec}技/s`;
-      } else if (isStartup) {
-        this.statusEl.classList.add('startup');
-        this.statusEl.textContent = `聚氣起手 ${fighter.chargeHoldTicks}/${chargeCfg.startupTicks}T`;
-      } else if (fighter.infiniteSpTicks > 0) {
-        const sec = (fighter.infiniteSpTicks / this.config.balance.tickRate).toFixed(1);
-        this.statusEl.classList.add('infinite');
-        this.statusEl.textContent = `無限技 ${sec}s · 不限距離`;
-      } else if (!budget.canMove) {
-        this.statusEl.classList.add('empty');
-        this.statusEl.textContent = `技耗盡 · 死區長按集氣 (<${fighterCfg.moveSpCostPerTile} SP)`;
-      } else if (budget.isZeroSpLimp) {
-        this.statusEl.classList.add('limp');
-        this.statusEl.textContent = `低技跛行 · 限 1 格 (${budget.dashDurationTicks}T)`;
-      } else if (fighter.lowSpWarning) {
-        this.statusEl.classList.add('warn');
-        this.statusEl.textContent = isOnCooldown
-          ? `低技警告 · 可衝 ${budget.maxTiles} 格 · 揮刀冷卻 ${cdSec}s`
-          : `低技警告 · 可衝 ${budget.maxTiles} 格 (${fighterCfg.moveSpCostPerTile} SP/格)`;
-      } else {
-        this.statusEl.textContent = isOnCooldown
-          ? `可衝 ${budget.maxTiles} 格 · 揮刀冷卻 ${cdSec}s`
-          : `可衝 ${budget.maxTiles} 格 · ${fighterCfg.moveSpCostPerTile} SP/格`;
+      }
+
+      const signature = pills.map((p) => `${p.cls}:${p.text}`).join('|');
+      if (signature !== this.lastBuffSignature) {
+        this.lastBuffSignature = signature;
+        this.buffBarEl.innerHTML = '';
+        for (const pill of pills) {
+          const el = document.createElement('span');
+          el.className = `buff-pill ${pill.cls}`;
+          el.textContent = pill.text;
+          this.buffBarEl.appendChild(el);
+        }
       }
     }
   }

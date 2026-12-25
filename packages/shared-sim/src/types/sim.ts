@@ -1,10 +1,18 @@
-import type { Direction4, TeamId, TileCoord, WeaponId } from './config.js';
+import type { Direction4, SkillId, TeamId, TileCoord, WeaponId } from './config.js';
 
 export type ChargePhase = 'none' | 'startup' | 'charging';
 export type MoveKind = 'none' | 'dash' | 'bounce';
 export type RespawnReason = 'none' | 'scatter' | 'kill';
 export type StaggerReason = 'none' | 'charge_break' | 'intercept';
 export type WeaponAttackPhase = 'none' | 'startup' | 'active' | 'recovery';
+export type SkillCastPhase = 'none' | 'startup';
+
+export interface SkillSlotState {
+  slotIndex: number;
+  skillId: SkillId;
+  cooldownTicks: number;
+  cooldownTotalTicks: number;
+}
 
 export interface FighterInput {
   /** Committed 4-way grid target tile emitted on drag release; ignored while already moving. */
@@ -17,6 +25,8 @@ export interface FighterInput {
   attackCommand?: boolean;
   /** Optional one-shot weapon switch request (kunai / katana), applied while idle. */
   weaponSwitch?: WeaponId | null;
+  /** Optional one-shot skill cast request by slot index (0 = Q, 1 = W, ...). */
+  skillSlotCommand?: number | null;
 }
 
 export interface FighterState {
@@ -51,6 +61,24 @@ export interface FighterState {
   attackCooldownTicks: number;
   /** Initial cooldown ticks of the last completed swing (used for smooth HUD/arc ratio display). */
   attackCooldownTotalTicks: number;
+  /** Equipped ninjutsu slots with independent cooldowns (S1.3 default: [steel, steel] for Q / W). */
+  skillSlots: SkillSlotState[];
+  /** Current skill cast FSM phase ('startup' for Steel 8T invulnerable transformation). */
+  skillCastPhase: SkillCastPhase;
+  /** Slot index currently being cast, or null when idle. */
+  skillCastSlotIndex: number | null;
+  /** Skill ID currently being cast, or null when idle. */
+  skillCastId: SkillId | null;
+  /** 1-indexed elapsed tick inside the active skill cast animation. */
+  skillCastTick: number;
+  /** Total startup ticks of the active skill cast animation. */
+  skillCastTotalTicks: number;
+  /** SP paid on the current skill cast. */
+  skillCastSpPaid: number;
+  /** Remaining ticks of active Steel 50% damage reduction buff (0 = inactive). */
+  steelBuffTicks: number;
+  /** Initial duration ticks of the active Steel buff (for HUD/ring progress display). */
+  steelBuffTotalTicks: number;
   isMoving: boolean;
   moveKind: MoveKind;
   moveStartTick: number;
@@ -95,6 +123,8 @@ export interface ApplyHitResult {
   applied: boolean;
   targetId: string;
   damageDealt: number;
+  steelMitigated: boolean;
+  mitigatedDamage: number;
   soulGainedByAttacker: number;
   chargeBroken: boolean;
   chargeInterrupted: boolean;
@@ -113,6 +143,7 @@ export interface DashHitEvent {
   attackerId: string;
   targetId: string;
   damageDealt: number;
+  steelMitigated: boolean;
   soulGained: number;
   chargeBroken: boolean;
   extraSpPenalty: number;
@@ -186,6 +217,7 @@ export interface WeaponHitEvent {
   dir: Direction4;
   hitTile: TileCoord;
   damageDealt: number;
+  steelMitigated: boolean;
   soulGained: number;
   spRefunded: number;
   isBackstab: boolean;
@@ -211,6 +243,38 @@ export interface WeaponWallHitEvent {
   blockedTiles: TileCoord[];
 }
 
+export interface SkillCastStartEvent {
+  type: 'skill_cast_start';
+  tick: number;
+  fighterId: string;
+  slotIndex: number;
+  skillId: SkillId;
+  spCost: number;
+  startupTicks: number;
+}
+
+export interface SkillCastCompleteEvent {
+  type: 'skill_cast_complete';
+  tick: number;
+  fighterId: string;
+  slotIndex: number;
+  skillId: SkillId;
+  durationTicks: number;
+  cooldownTicks: number;
+}
+
+export interface SkillCastDeniedEvent {
+  type: 'skill_cast_denied';
+  tick: number;
+  fighterId: string;
+  slotIndex: number;
+  skillId: SkillId;
+  reason: 'insufficient_sp' | 'on_cooldown' | 'recast_gap';
+  requiredSp: number;
+  currentSp: number;
+  remainingCooldownTicks: number;
+}
+
 export type WorldEvent =
   | DashHitEvent
   | DashClashEvent
@@ -219,7 +283,10 @@ export type WorldEvent =
   | WeaponAttackStartEvent
   | WeaponAttackDeniedEvent
   | WeaponHitEvent
-  | WeaponWallHitEvent;
+  | WeaponWallHitEvent
+  | SkillCastStartEvent
+  | SkillCastCompleteEvent
+  | SkillCastDeniedEvent;
 
 export interface SpawnFighterParams {
   id: string;
@@ -229,11 +296,13 @@ export interface SpawnFighterParams {
   y?: number;
   facing?: Direction4;
   weaponId?: WeaponId;
+  skillSlots?: SkillId[];
   hp?: number;
   sp?: number;
   soul?: number;
   infiniteSpTicks?: number;
   invulnerableTicks?: number;
+  steelBuffTicks?: number;
 }
 
 export interface SimulationWorldOptions {
@@ -257,4 +326,5 @@ export const IDLE_FIGHTER_INPUT: Readonly<FighterInput> = Object.freeze({
   facingOverride: null,
   attackCommand: false,
   weaponSwitch: null,
+  skillSlotCommand: null,
 });

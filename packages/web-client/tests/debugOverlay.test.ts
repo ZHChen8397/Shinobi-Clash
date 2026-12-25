@@ -161,7 +161,7 @@ describe('[S0.2-U4] web-client — F3 Debug 判定框與即時遙測', () => {
     expect(dragSnap.input.dragArmed).toBe(true);
 
     const lines = formatDebugTelemetryLines(dragSnap);
-    expect(lines).toHaveLength(6);
+    expect(lines).toHaveLength(7);
     expect(lines[0]).toContain('[F3 DEBUG]');
     expect(lines[0]).toContain('Alpha: 0.50');
     expect(lines[1]).toContain('player_1(red)');
@@ -174,6 +174,7 @@ describe('[S0.2-U4] web-client — F3 Debug 判定框與即時遙測', () => {
     expect(lines[3]).toContain('Drag: ARMED');
     expect(lines[4]).toContain('CoverBlock: YES @(5,7)');
     expect(lines[5]).toContain('[WEAPON] 苦無(kunai)');
+    expect(lines[6]).toContain('[SKILL] Cast: IDLE');
   });
 
   it('衝刺中邏輯座標與插值座標遙測：應正確計算插值位置與鎖定衝刺進度', () => {
@@ -434,5 +435,88 @@ describe('[S0.2-U4] web-client — F3 Debug 判定框與即時遙測', () => {
     expect(blueSnap.actor?.stateLabel).toContain(`攔截僵直(${expectedInterceptTicks}/${expectedInterceptTicks}T)`);
     expect(formatCompactHudLine(blueSnap, false)).toContain(`[攔截:${expectedInterceptTicks}T]`);
     expect(formatDebugTelemetryLines(blueSnap)[4]).toContain('正面攔截僵直鎖定中');
+  });
+
+  it('鋼鐵忍術施法無敵、減傷與 2T 空隙遙測：應於精簡 HUD 與 F3 [SKILL] 列準確回報 10T 變身幀與剩餘減傷', () => {
+    const config = loadDefaultGameConfig();
+    const world = new SimulationWorld(config);
+    world.spawnFighter({ id: 'player_1', team: 'red', tile: { x: 7, y: 7 }, facing: 'E', sp: 100 });
+
+    // Start casting Steel on single slot 0 (Q)
+    world.step({
+      player_1: {
+        moveCommand: null,
+        holdInDeadzone: false,
+        facingOverride: 'E',
+        skillSlotCommand: 0,
+      },
+    });
+    const castingSnap = buildDebugOverlaySnapshot({
+      config,
+      fighter: world.getFighter('player_1'),
+      alpha: 0,
+      simHz: 30,
+      renderFps: 60,
+      tick: world.getTick(),
+      ticksExecuted: 1,
+      droppedMs: 0,
+      stateHash: world.getStateHash(),
+      pointer: null,
+      dragArmed: false,
+      dragStartRadiusTiles: config.balance.fighter.dragStartRadiusTiles,
+      dragDeadzoneTiles: config.balance.fighter.dragDeadzoneTiles,
+      dragPreview: null,
+    });
+    expect(castingSnap.actor?.skillCastPhase).toBe('startup');
+    expect(castingSnap.actor?.skillCastId).toBe('steel');
+    expect(castingSnap.actor?.stateLabel).toContain('鋼鐵變身無敵(1/10T)');
+    expect(formatCompactHudLine(castingSnap, false)).toContain('[鋼鐵無敵 1/10T]');
+    expect(formatDebugTelemetryLines(castingSnap)[6]).toContain('STEEL STARTUP 1/10T [INVULN]');
+
+    // Complete 10T startup -> Steel buff active (134T left after Phase C) & 2T recast gap (1T left)
+    for (let i = 0; i < 10; i += 1) {
+      world.step({});
+    }
+    const activeSnap = buildDebugOverlaySnapshot({
+      config,
+      fighter: world.getFighter('player_1'),
+      alpha: 0,
+      simHz: 30,
+      renderFps: 60,
+      tick: world.getTick(),
+      ticksExecuted: 1,
+      droppedMs: 0,
+      stateHash: world.getStateHash(),
+      pointer: null,
+      dragArmed: false,
+      dragStartRadiusTiles: config.balance.fighter.dragStartRadiusTiles,
+      dragDeadzoneTiles: config.balance.fighter.dragDeadzoneTiles,
+      dragPreview: null,
+    });
+    expect(activeSnap.actor?.steelBuffTicks).toBe(134);
+    expect(formatCompactHudLine(activeSnap, false)).toContain('[鋼鐵:134T]');
+    const skillLine = formatDebugTelemetryLines(activeSnap)[6] ?? '';
+    expect(skillLine).toContain('SteelBuff: ACTIVE 134/135T (-50%)');
+    expect(skillLine).toContain('Q:steel(GAP 1T)');
+
+    // One more tick clears the 2T gap -> Q is immediately READY (0 CD)
+    world.step({});
+    const readySnap = buildDebugOverlaySnapshot({
+      config,
+      fighter: world.getFighter('player_1'),
+      alpha: 0,
+      simHz: 30,
+      renderFps: 60,
+      tick: world.getTick(),
+      ticksExecuted: 1,
+      droppedMs: 0,
+      stateHash: world.getStateHash(),
+      pointer: null,
+      dragArmed: false,
+      dragStartRadiusTiles: config.balance.fighter.dragStartRadiusTiles,
+      dragDeadzoneTiles: config.balance.fighter.dragDeadzoneTiles,
+      dragPreview: null,
+    });
+    expect(formatDebugTelemetryLines(readySnap)[6]).toContain('Q:steel(READY)');
   });
 });

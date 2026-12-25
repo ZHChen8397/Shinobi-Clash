@@ -161,8 +161,17 @@ export function validateSkillsConfig(skills: SkillsConfigMap): string[] {
   const errors: string[] = [];
   const { steel, coinShuriken } = skills;
 
-  if (!isPositiveInt(steel.startupTicks) || !isPositiveInt(steel.durationTicks) || !isPositiveInt(steel.cooldownTicks)) {
-    errors.push('鋼鐵的起手/持續/冷卻必須為正整數 Tick');
+  if (
+    !isPositiveInt(steel.startupTicks) ||
+    !isPositiveInt(steel.durationTicks) ||
+    !isNonNegativeInt(steel.cooldownTicks) ||
+    !isNonNegativeInt(steel.recoveryGapTicks) ||
+    steel.recoveryGapTicks > 30
+  ) {
+    errors.push('鋼鐵的起手/持續必須為正整數 Tick，冷卻與收招破綻必須為非負整數 Tick（破綻 ≤ 30T）');
+  }
+  if (!Number.isFinite(steel.spCost) || steel.spCost < 0) {
+    errors.push('鋼鐵的耗技數值不可為負數');
   }
   if (steel.damageReduction <= 0 || steel.damageReduction >= 1) {
     errors.push('鋼鐵減傷比例必須介於 (0, 1)');
