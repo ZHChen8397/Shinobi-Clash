@@ -1,5 +1,10 @@
 import type { Direction4, TileCoord } from '../types/config.js';
 import type { FighterInput } from '../types/sim.js';
+import {
+  directionToStep,
+  traceCardinalGridPath,
+  type GridMapView,
+} from '../sim/gridCollision.js';
 
 export const MOUSE_BUTTON_LEFT = 0;
 export const MOUSE_BUTTON_RIGHT = 2;
@@ -16,10 +21,12 @@ export interface InputMapperOptions {
   dragDeadzoneTiles?: number;
   /** Tiny inner deadzone in tiles to prevent 4-quadrant facing jitter right on center pixel. */
   facingDeadzoneTiles?: number;
-  /** Arena width in tiles (used to clamp target tiles inside outer border walls). */
+  /** Arena width in tiles (used when full map grid is not supplied). */
   mapWidth?: number;
-  /** Arena height in tiles (used to clamp target tiles inside outer border walls). */
+  /** Arena height in tiles (used when full map grid is not supplied). */
   mapHeight?: number;
+  /** Optional arena grid for 4-way cover raycast truncation during drag preview. */
+  map?: GridMapView;
 }
 
 export interface CardinalDragPreview {
@@ -28,6 +35,8 @@ export interface CardinalDragPreview {
   inDeadzone: boolean;
   targetTile: TileCoord | null;
   pathTiles: TileCoord[];
+  blocked: boolean;
+  blockedTile: TileCoord | null;
 }
 
 export interface ResolveCardinalGridTargetParams {
@@ -39,6 +48,7 @@ export interface ResolveCardinalGridTargetParams {
   facingDeadzoneTiles?: number;
   mapWidth: number;
   mapHeight: number;
+  map?: GridMapView;
   fallbackFacing: Direction4;
 }
 
@@ -68,16 +78,18 @@ export function resolveQuadrantFacing(
 }
 
 /**
- * Projects a pointer position onto the character's 4-way cardinal grid cross (N / S / E / W),
- * clamped inside the arena's outer border walls [1, width - 2] x [1, height - 2].
+ * Projects a pointer position onto the character's 4-way cardinal grid cross (N / S / E / W).
+ * When `map` is provided, truncates the ray cleanly on the last open tile before any '#' cover or outer wall.
  */
 export function resolveCardinalGridTarget(
   params: ResolveCardinalGridTargetParams,
 ): CardinalDragPreview {
+  const width = params.map?.width ?? params.mapWidth;
+  const height = params.map?.height ?? params.mapHeight;
   const minX = 1;
-  const maxX = Math.max(1, params.mapWidth - 2);
+  const maxX = Math.max(1, width - 2);
   const minY = 1;
-  const maxY = Math.max(1, params.mapHeight - 2);
+  const maxY = Math.max(1, height - 2);
 
   const originTileX = clampInt(Math.floor(params.originX), minX, maxX);
   const originTileY = clampInt(Math.floor(params.originY), minY, maxY);
@@ -101,61 +113,74 @@ export function resolveCardinalGridTarget(
       inDeadzone: true,
       targetTile: null,
       pathTiles: [],
+      blocked: false,
+      blockedTile: null,
     };
   }
 
-  let targetX = originTileX;
-  let targetY = originTileY;
-
+  let requestedSteps = 1;
   switch (direction) {
     case 'E':
-      targetX = clampInt(Math.max(originTileX + 1, Math.floor(params.pointerX)), minX, maxX);
+      requestedSteps = Math.max(1, Math.floor(params.pointerX) - originTileX);
       break;
     case 'W':
-      targetX = clampInt(Math.min(originTileX - 1, Math.floor(params.pointerX)), minX, maxX);
+      requestedSteps = Math.max(1, originTileX - Math.floor(params.pointerX));
       break;
     case 'S':
-      targetY = clampInt(Math.max(originTileY + 1, Math.floor(params.pointerY)), minY, maxY);
+      requestedSteps = Math.max(1, Math.floor(params.pointerY) - originTileY);
       break;
     case 'N':
-      targetY = clampInt(Math.min(originTileY - 1, Math.floor(params.pointerY)), minY, maxY);
+      requestedSteps = Math.max(1, originTileY - Math.floor(params.pointerY));
       break;
   }
 
-  if (targetX === originTileX && targetY === originTileY) {
+  if (params.map) {
+    const ray = traceCardinalGridPath(params.map, originTile, direction, requestedSteps);
     return {
       originTile,
       direction,
       inDeadzone: false,
-      targetTile: null,
-      pathTiles: [],
+      targetTile: ray.targetTile,
+      pathTiles: ray.pathTiles,
+      blocked: ray.blocked,
+      blockedTile: ray.blockedTile,
     };
   }
 
+  // Fallback when only mapWidth/mapHeight is supplied (outer wall clamp only)
+  const step = directionToStep(direction);
   const pathTiles: TileCoord[] = [];
-  const stepX = Math.sign(targetX - originTileX);
-  const stepY = Math.sign(targetY - originTileY);
-  const steps = Math.abs(targetX - originTileX) + Math.abs(targetY - originTileY);
-  for (let i = 1; i <= steps; i += 1) {
-    pathTiles.push({
-      x: originTileX + stepX * i,
-      y: originTileY + stepY * i,
-    });
+  let blocked = false;
+  let blockedTile: TileCoord | null = null;
+
+  for (let i = 1; i <= requestedSteps; i += 1) {
+    const nx = originTileX + step.dx * i;
+    const ny = originTileY + step.dy * i;
+    if (nx < minX || nx > maxX || ny < minY || ny > maxY) {
+      blocked = true;
+      blockedTile = { x: nx, y: ny };
+      break;
+    }
+    pathTiles.push({ x: nx, y: ny });
   }
+
+  const lastTile = pathTiles.length > 0 ? (pathTiles[pathTiles.length - 1] ?? null) : null;
 
   return {
     originTile,
     direction,
     inDeadzone: false,
-    targetTile: { x: targetX, y: targetY },
+    targetTile: lastTile ? { ...lastTile } : null,
     pathTiles,
+    blocked,
+    blockedTile,
   };
 }
 
 /**
  * Pure 4-directional grid Drag-and-Release input mapper (zero DOM dependency).
  * - Left-click press inside `dragStartRadiusTiles` around character arms a drag (ignored while moving).
- * - Dragging projects pointer onto character's 4-way cardinal cross (N / S / E / W) for live grid preview.
+ * - Dragging projects pointer onto character's 4-way cardinal cross (N / S / E / W), truncated at cover ('#').
  * - Left-click release outside `dragDeadzoneTiles` latches a one-shot target tile command for the next 30Hz tick.
  * - Releasing inside `dragDeadzoneTiles` cancels the move; holding inside deadzone flags `holdInDeadzone`.
  * - Pointer hover updates 4-quadrant facing when stationary.
@@ -166,6 +191,7 @@ export class InputMapper {
   private readonly facingDeadzoneTiles: number;
   private readonly mapWidth: number;
   private readonly mapHeight: number;
+  private readonly map?: GridMapView;
 
   private dragArmed = false;
   private pointerWorld: PointerPosition | null = null;
@@ -178,8 +204,9 @@ export class InputMapper {
       options.dragStartRadiusTiles ?? 1.0,
     );
     this.facingDeadzoneTiles = options.facingDeadzoneTiles ?? 0.12;
-    this.mapWidth = options.mapWidth ?? 21;
-    this.mapHeight = options.mapHeight ?? 15;
+    this.map = options.map;
+    this.mapWidth = options.map?.width ?? options.mapWidth ?? 21;
+    this.mapHeight = options.map?.height ?? options.mapHeight ?? 15;
   }
 
   getDragStartRadiusTiles(): number {
@@ -255,6 +282,7 @@ export class InputMapper {
       facingDeadzoneTiles: this.facingDeadzoneTiles,
       mapWidth: this.mapWidth,
       mapHeight: this.mapHeight,
+      map: this.map,
       fallbackFacing: currentFacing,
     });
 
@@ -282,6 +310,7 @@ export class InputMapper {
       facingDeadzoneTiles: this.facingDeadzoneTiles,
       mapWidth: this.mapWidth,
       mapHeight: this.mapHeight,
+      map: this.map,
       fallbackFacing: currentFacing,
     });
   }

@@ -81,8 +81,7 @@ export class BootPreviewScene extends Phaser.Scene {
     this.inputMapper = new InputMapper({
       dragStartRadiusTiles: this.gameConfig.balance.fighter.dragStartRadiusTiles,
       dragDeadzoneTiles: this.gameConfig.balance.fighter.dragDeadzoneTiles,
-      mapWidth: this.gameConfig.map.width,
-      mapHeight: this.gameConfig.map.height,
+      map: this.gameConfig.map,
     });
 
     this.input.mouse?.disableContextMenu();
@@ -128,7 +127,7 @@ export class BootPreviewScene extends Phaser.Scene {
       .text(
         16,
         this.gameConfig.map.height * this.gameConfig.map.tileSizePx - 36,
-        '角色 1 格寬容圈內按住左鍵拖曳→放開即 4 方位格線衝刺（途中鎖定）| 拉回死區放開＝取消 / 長按＝集氣(S1.1) | [R] 重置（U3 啟用掩體阻擋）',
+        '角色 1 格寬容圈內左鍵拖曳→放開即 4 方位 5-Tick 衝刺 | 遇 # 掩體精準停於掩體前一格（無滑牆）| 死區＝取消／集氣 | [R] 重置',
         {
           fontSize: '12px',
           color: '#cbd5e1',
@@ -404,10 +403,32 @@ export class BootPreviewScene extends Phaser.Scene {
         }
 
         const steps = dragPreview.pathTiles.length;
+        const suffix = dragPreview.blocked ? ' (掩體截斷)' : '';
         this.targetDistanceLabel
-          .setText(`${directionArrowSymbol(dragPreview.direction)} ${steps} 格`)
+          .setText(`${directionArrowSymbol(dragPreview.direction)} ${steps} 格${suffix}`)
           .setPosition(targetCenterX, dragPreview.targetTile.y * tile - 4)
           .setVisible(true);
+      }
+
+      // 2b. Red blocked-tile marker when 4-way drag hits a '#' cover or outer wall
+      if (dragPreview && !dragPreview.inDeadzone && dragPreview.blocked && dragPreview.blockedTile !== null) {
+        const bx = dragPreview.blockedTile.x * tile;
+        const by = dragPreview.blockedTile.y * tile;
+        this.previewGraphics.fillStyle(0xef4444, 0.28);
+        this.previewGraphics.fillRect(bx + 2, by + 2, tile - 4, tile - 4);
+        this.previewGraphics.lineStyle(2, 0xf87171, 0.95);
+        this.previewGraphics.strokeRect(bx + 2, by + 2, tile - 4, tile - 4);
+        const pad = 12;
+        this.previewGraphics.lineStyle(2, 0xfca5a5, 0.9);
+        this.previewGraphics.lineBetween(bx + pad, by + pad, bx + tile - pad, by + tile - pad);
+        this.previewGraphics.lineBetween(bx + tile - pad, by + pad, bx + pad, by + tile - pad);
+
+        if (dragPreview.targetTile === null) {
+          this.targetDistanceLabel
+            .setText('掩體阻擋')
+            .setPosition(bx + tile * 0.5, by - 4)
+            .setVisible(true);
+        }
       }
 
       // 3. Generous drag-start ring (1.0 tile) & deadzone ring (0.5 tile) when stationary

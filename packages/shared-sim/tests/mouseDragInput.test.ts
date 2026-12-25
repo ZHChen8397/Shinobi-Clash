@@ -122,7 +122,8 @@ describe('[S0.2-U2] shared-sim — 純 4 方位格線拖曳放開與 InputMapper
     const config = loadDefaultGameConfig();
     const { dragStartRadiusTiles, dragDeadzoneTiles, dashDurationTicks } = config.balance.fighter;
     const world = new SimulationWorld(config);
-    world.spawnFighter({ id: 'p1', team: 'red', tile: { x: 2, y: 7 }, facing: 'E' });
+    // Open horizontal corridor row y=3 in arena_01
+    world.spawnFighter({ id: 'p1', team: 'red', tile: { x: 2, y: 3 }, facing: 'E' });
 
     const mapper = new InputMapper({
       dragStartRadiusTiles,
@@ -131,25 +132,25 @@ describe('[S0.2-U2] shared-sim — 純 4 方位格線拖曳放開與 InputMapper
       mapHeight: config.map.height,
     });
 
-    // Arm drag near (2.5, 7.5), drag to (6.4, 8.2) -> cardinal East target (6, 7) (4 tiles)
-    mapper.setPointerWorldPosition(2.8, 7.6);
-    expect(mapper.handlePointerDown(MOUSE_BUTTON_LEFT, 2.5, 7.5, true)).toBe(true);
-    mapper.setPointerWorldPosition(6.4, 8.2);
+    // Arm drag near (2.5, 3.5), drag to (6.4, 4.2) -> cardinal East target (6, 3) (4 tiles)
+    mapper.setPointerWorldPosition(2.8, 3.6);
+    expect(mapper.handlePointerDown(MOUSE_BUTTON_LEFT, 2.5, 3.5, true)).toBe(true);
+    mapper.setPointerWorldPosition(6.4, 4.2);
 
     // While still holding left button, character MUST NOT move yet (Drag-and-Release)
-    const heldInput = mapper.sampleInput(2.5, 7.5, 'E', false);
+    const heldInput = mapper.sampleInput(2.5, 3.5, 'E', false);
     expect(heldInput.moveCommand).toBeNull();
     world.step({ p1: heldInput });
     expect(world.getFighter('p1')!.x).toBe(2.5);
-    expect(world.getFighter('p1')!.y).toBe(7.5);
+    expect(world.getFighter('p1')!.y).toBe(3.5);
     expect(world.getFighter('p1')!.isMoving).toBe(false);
 
-    // Release left button -> latches moveCommand { x: 6, y: 7 }
-    expect(mapper.handlePointerUp(MOUSE_BUTTON_LEFT, 2.5, 7.5, 'E')).toBe(true);
+    // Release left button -> latches moveCommand { x: 6, y: 3 }
+    expect(mapper.handlePointerUp(MOUSE_BUTTON_LEFT, 2.5, 3.5, 'E')).toBe(true);
 
     // Tick 1 consumes moveCommand, bursts via quadratic ease-out, and locks transit
-    const commitInput = mapper.sampleInput(2.5, 7.5, 'E', false);
-    expect(commitInput.moveCommand).toEqual({ x: 6, y: 7 });
+    const commitInput = mapper.sampleInput(2.5, 3.5, 'E', false);
+    expect(commitInput.moveCommand).toEqual({ x: 6, y: 3 });
     world.step({ p1: commitInput });
 
     const inTransit = world.getFighter('p1')!;
@@ -157,7 +158,7 @@ describe('[S0.2-U2] shared-sim — 純 4 方位格線拖曳放開與 InputMapper
     expect(inTransit.isMoving).toBe(true);
     expect(inTransit.moveDir).toBe('E');
     expect(inTransit.x).toBeCloseTo(2.5 + 4 * expectedTick1Progress, 6);
-    expect(inTransit.y).toBe(7.5); // Strict 4-way: zero Y drift
+    expect(inTransit.y).toBe(3.5); // Strict 4-way: zero Y drift
     expect(inTransit.vy).toBe(0);
 
     // Attempt to start a new drag or inject a conflicting South moveCommand mid-transit -> MUST be rejected!
@@ -170,7 +171,7 @@ describe('[S0.2-U2] shared-sim — 純 4 方位格線拖曳放開與 InputMapper
     expect(stillLocked.isMoving).toBe(true);
     expect(stillLocked.moveDir).toBe('E');
     expect(stillLocked.facing).toBe('E');
-    expect(stillLocked.y).toBe(7.5);
+    expect(stillLocked.y).toBe(3.5);
     expect(stillLocked.isHoldingDeadzone).toBe(false);
 
     // Step remaining ticks until arrival (total dashDurationTicks = 5; 2 already ran -> 3 more)
@@ -180,7 +181,7 @@ describe('[S0.2-U2] shared-sim — 純 4 方位格線拖曳放開與 InputMapper
 
     const arrived = world.getFighter('p1')!;
     expect(arrived.x).toBe(6.5);
-    expect(arrived.y).toBe(7.5);
+    expect(arrived.y).toBe(3.5);
     expect(arrived.isMoving).toBe(false);
     expect(arrived.moveDir).toBeNull();
     expect(arrived.moveTargetX).toBeNull();
@@ -193,34 +194,35 @@ describe('[S0.2-U2] shared-sim — 純 4 方位格線拖曳放開與 InputMapper
     expect(idle.vy).toBe(0);
     expect(idle.facing).toBe('S');
 
-    // Short 2-tile South dash also completes in exact dashDurationTicks (5 ticks ≈ 167ms)
-    world.step({ p1: { moveCommand: { x: 6, y: 9 }, holdInDeadzone: false, facingOverride: null } });
+    // Short 2-tile South dash from (6, 3) -> (6, 5) also completes in exact dashDurationTicks (5 ticks ≈ 167ms)
+    world.step({ p1: { moveCommand: { x: 6, y: 5 }, holdInDeadzone: false, facingOverride: null } });
     for (let i = 1; i < dashDurationTicks; i += 1) {
       expect(world.getFighter('p1')!.isMoving).toBe(true);
       world.step({ p1: { moveCommand: null, holdInDeadzone: false, facingOverride: null } });
     }
     const shortArrived = world.getFighter('p1')!;
     expect(shortArrived.x).toBe(6.5);
-    expect(shortArrived.y).toBe(9.5);
+    expect(shortArrived.y).toBe(5.5);
     expect(shortArrived.isMoving).toBe(false);
   });
 
   it('對模擬核心直接傳入斜向或越界目標格：應強制投影為純 4 方位並夾限於外牆內', () => {
     const config = loadDefaultGameConfig();
     const world = new SimulationWorld(config);
-    world.spawnFighter({ id: 'p1', team: 'red', tile: { x: 10, y: 7 }, facing: 'E' });
+    // Open horizontal corridor row y=3 in arena_01
+    world.spawnFighter({ id: 'p1', team: 'red', tile: { x: 10, y: 3 }, facing: 'E' });
 
-    // Malformed diagonal + out-of-bounds command (x=99, y=10) -> |diffX|=9 > |diffY|=3 -> East clamped to x=19, y=7
+    // Malformed diagonal + out-of-bounds command (x=99, y=6) -> |diffX|=89 > |diffY|=3 -> East clamped to x=19, y=3
     world.step({
-      p1: { moveCommand: { x: 99, y: 10 }, holdInDeadzone: false, facingOverride: null },
+      p1: { moveCommand: { x: 99, y: 6 }, holdInDeadzone: false, facingOverride: null },
     });
 
     const f = world.getFighter('p1')!;
     expect(f.isMoving).toBe(true);
     expect(f.moveDir).toBe('E');
     expect(f.moveTargetX).toBe(19.5);
-    expect(f.moveTargetY).toBe(7.5);
-    expect(f.y).toBe(7.5);
+    expect(f.moveTargetY).toBe(3.5);
+    expect(f.y).toBe(3.5);
     expect(f.vy).toBe(0);
   });
 });

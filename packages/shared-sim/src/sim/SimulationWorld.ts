@@ -6,6 +6,7 @@ import {
   type SpawnFighterParams,
   type WorldSnapshot,
 } from '../types/sim.js';
+import { isTileWalkable, traceCardinalGridPath } from './gridCollision.js';
 import { computeWorldStateHash } from './hash.js';
 
 function normalizeZero(value: number): number {
@@ -79,6 +80,11 @@ export class SimulationWorld {
 
     const x = normalizeZero(clamp(rawX, 1 + radius, this.config.map.width - 1 - radius));
     const y = normalizeZero(clamp(rawY, 1 + radius, this.config.map.height - 1 - radius));
+    const spawnTileX = Math.floor(x);
+    const spawnTileY = Math.floor(y);
+    if (!isTileWalkable(this.config.map, spawnTileX, spawnTileY)) {
+      throw new Error(`Spawn tile (${spawnTileX}, ${spawnTileY}) is blocked by cover or wall`);
+    }
 
     const fighter: FighterState = {
       id: params.id,
@@ -168,41 +174,51 @@ export class SimulationWorld {
 
       // Accept a new 4-way grid move command ONLY when stationary (transit is strictly locked).
       if (!fighter.isMoving && input.moveCommand !== null) {
-        const rawCmdX = Number.isFinite(input.moveCommand.x) ? Math.round(input.moveCommand.x) : 0;
-        const rawCmdY = Number.isFinite(input.moveCommand.y) ? Math.round(input.moveCommand.y) : 0;
-
         const curTileX = clampInt(Math.floor(fighter.x), minTileX, maxTileX);
         const curTileY = clampInt(Math.floor(fighter.y), minTileY, maxTileY);
-        const cmdTileX = clampInt(rawCmdX, minTileX, maxTileX);
-        const cmdTileY = clampInt(rawCmdY, minTileY, maxTileY);
+        const rawCmdX = Number.isFinite(input.moveCommand.x)
+          ? Math.round(input.moveCommand.x)
+          : curTileX;
+        const rawCmdY = Number.isFinite(input.moveCommand.y)
+          ? Math.round(input.moveCommand.y)
+          : curTileY;
 
-        const diffX = cmdTileX - curTileX;
-        const diffY = cmdTileY - curTileY;
+        const diffX = rawCmdX - curTileX;
+        const diffY = rawCmdY - curTileY;
 
         if (diffX !== 0 || diffY !== 0) {
-          let targetTileX = curTileX;
-          let targetTileY = curTileY;
           let moveDir: Direction4;
+          let requestedSteps: number;
 
           // Enforce pure 4-way cardinal lock (diagonals are impossible even with malformed inputs)
           if (Math.abs(diffX) >= Math.abs(diffY)) {
-            targetTileX = cmdTileX;
             moveDir = diffX > 0 ? 'E' : 'W';
+            requestedSteps = Math.abs(diffX);
           } else {
-            targetTileY = cmdTileY;
             moveDir = diffY > 0 ? 'S' : 'N';
+            requestedSteps = Math.abs(diffY);
           }
 
-          fighter.isMoving = true;
-          fighter.moveDir = moveDir;
+          // Authoritative 4-way grid cover raycast (stops cleanly in front of '#' cover or border)
+          const ray = traceCardinalGridPath(
+            this.config.map,
+            { x: curTileX, y: curTileY },
+            moveDir,
+            requestedSteps,
+          );
+
           fighter.facing = moveDir;
-          fighter.moveStartX = fighter.x;
-          fighter.moveStartY = fighter.y;
-          fighter.moveTargetX = targetTileX + 0.5;
-          fighter.moveTargetY = targetTileY + 0.5;
-          fighter.moveElapsedTicks = 0;
-          fighter.moveDurationTicks = dashDurationTicks;
-          fighter.isHoldingDeadzone = false;
+          if (ray.targetTile !== null) {
+            fighter.isMoving = true;
+            fighter.moveDir = moveDir;
+            fighter.moveStartX = fighter.x;
+            fighter.moveStartY = fighter.y;
+            fighter.moveTargetX = ray.targetTile.x + 0.5;
+            fighter.moveTargetY = ray.targetTile.y + 0.5;
+            fighter.moveElapsedTicks = 0;
+            fighter.moveDurationTicks = dashDurationTicks;
+            fighter.isHoldingDeadzone = false;
+          }
         }
       }
 
