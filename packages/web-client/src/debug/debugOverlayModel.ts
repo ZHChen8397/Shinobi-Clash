@@ -5,6 +5,7 @@ import {
   resolveQuadrantFacing,
   resolveWeaponAttackFrame,
   resolveWeaponHitTiles,
+  type BotTelemetry,
   type CardinalDragPreview,
   type ChargePhase,
   type CoinPickupKind,
@@ -287,6 +288,7 @@ export interface DebugOverlaySnapshot {
   otherFighters: DebugOtherFighterBox[];
   projectiles: DebugProjectileBox[];
   coinPickups: DebugCoinPickupBox[];
+  bots: BotTelemetry[];
   coinCostEnabled: boolean;
   teamKills: Record<TeamId, number>;
   input: DebugInputTelemetry;
@@ -298,6 +300,7 @@ export interface BuildDebugOverlaySnapshotParams {
   otherFighters?: readonly FighterState[];
   projectiles?: readonly ProjectileState[];
   coinPickups?: readonly CoinPickupState[];
+  bots?: readonly BotTelemetry[];
   coinCostEnabled?: boolean;
   teamKills?: Record<TeamId, number>;
   alpha: number;
@@ -485,6 +488,12 @@ export function buildDebugOverlaySnapshot(
     eligibleTeam: p.eligibleTeam,
   }));
   const coinCostEnabled = params.coinCostEnabled ?? config.balance.economy.coinCostEnabled;
+  const bots: BotTelemetry[] = (params.bots ?? []).map((b) => ({
+    ...b,
+    targetTile: b.targetTile ? { ...b.targetTile } : null,
+    plannedPath: b.plannedPath.map((t) => ({ ...t })),
+    topUtilities: b.topUtilities.map((u) => ({ ...u })),
+  }));
 
   if (!fighter) {
     return {
@@ -493,6 +502,7 @@ export function buildDebugOverlaySnapshot(
       otherFighters,
       projectiles,
       coinPickups,
+      bots,
       coinCostEnabled,
       teamKills,
       input: {
@@ -733,6 +743,7 @@ export function buildDebugOverlaySnapshot(
     otherFighters,
     projectiles,
     coinPickups,
+    bots,
     coinCostEnabled,
     teamKills,
     input: {
@@ -998,6 +1009,24 @@ export function formatDebugTelemetryLines(snapshot: DebugOverlaySnapshot): strin
       : 'READY';
   const lineItem = `[ITEM] Cast: ${itemCastStr} | Shared: ${itemCdStr} | Bag: ${itemTotalCount} (${itemSlotsSummary || 'EMPTY'}) | SacredWater: ${actor.infiniteSpTicks}T(≤${spCapLabel}格)`;
 
+  const aiLines =
+    snapshot.bots.length === 0
+      ? ['[AI] Inactive (點擊頂部「AI」或 [F4] 切換藍忍為 AI·初忍 / 中忍 / 上忍)']
+      : snapshot.bots.map((bot) => {
+          const targetPart =
+            bot.targetFighterId !== null
+              ? `${bot.targetFighterId}${bot.targetTile ? `@(${bot.targetTile.x},${bot.targetTile.y})` : ''}`
+              : bot.targetTile
+                ? `(${bot.targetTile.x},${bot.targetTile.y})`
+                : '-';
+          const topPart =
+            bot.topUtilities.length > 0
+              ? bot.topUtilities.map((u) => `${u.state}:${u.score.toFixed(0)}`).join(', ')
+              : '-';
+          const threatPart = bot.reactionThreat ? ` | Threat:${bot.reactionThreat}` : '';
+          return `[AI] ${bot.fighterId}[${bot.difficulty.toUpperCase()}] ${bot.state} | Target:${targetPart} | Plan:${bot.stepCancelPlan} | Path:${bot.plannedPath.length} | Top:${topPart} | In:${bot.lastInputSummary}${threatPart}`;
+        });
+
   return [
     lineSim,
     lineActor,
@@ -1010,5 +1039,6 @@ export function formatDebugTelemetryLines(snapshot: DebugOverlaySnapshot): strin
     lineProj,
     lineEconomy,
     lineItem,
+    ...aiLines,
   ];
 }

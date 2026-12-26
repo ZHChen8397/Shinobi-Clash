@@ -127,7 +127,7 @@ export class DebugOverlayRenderer {
       .text(
         canvasWidth - 16,
         12,
-        'F3 圖例｜綠:碰撞框  黃:死區圓  青:起拖圓  紫:±45°象限  紅:掩體框',
+        'F3 圖例｜綠:碰撞框  黃:死區圓  青:起拖圓  紫:±45°象限  紅:掩體框  洋紅:AI尋路',
         {
           fontFamily: 'Consolas, "Courier New", monospace',
           fontSize: '11px',
@@ -275,6 +275,31 @@ export class DebugOverlayRenderer {
         this.underGraphics.lineStyle(1.2, 0x94a3b8, 0.5);
         this.underGraphics.strokeCircle(bx, by, brPx);
       }
+    }
+
+    // 1e. Bot AI 4-way BFS planned path & target tile markers
+    for (const bot of snapshot.bots) {
+      if (bot.plannedPath.length === 0) continue;
+      const botBox = snapshot.otherFighters.find((f) => f.id === bot.fighterId);
+      let prevX = botBox ? botBox.logicX * tile : (bot.plannedPath[0]!.x + 0.5) * tile;
+      let prevY = botBox ? botBox.logicY * tile : (bot.plannedPath[0]!.y + 0.5) * tile;
+
+      this.underGraphics.lineStyle(2, 0xe879f9, 0.85);
+      for (const step of bot.plannedPath) {
+        const cx = (step.x + 0.5) * tile;
+        const cy = (step.y + 0.5) * tile;
+        drawDashedLine(this.underGraphics, prevX, prevY, cx, cy, 6, 4);
+        this.underGraphics.fillStyle(0xe879f9, 0.55);
+        this.underGraphics.fillCircle(cx, cy, 3);
+        prevX = cx;
+        prevY = cy;
+      }
+
+      const endTile = bot.targetTile ?? bot.plannedPath[bot.plannedPath.length - 1]!;
+      const ex = endTile.x * tile;
+      const ey = endTile.y * tile;
+      this.underGraphics.lineStyle(2, 0xf0abfc, 0.95);
+      this.underGraphics.strokeRect(ex + 5, ey + 5, tile - 10, tile - 10);
     }
 
     const { actor, input } = snapshot;

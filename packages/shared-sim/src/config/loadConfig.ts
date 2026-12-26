@@ -2,10 +2,12 @@ import balanceJson from '../../../../data/balance.json';
 import weaponsJson from '../../../../data/weapons.json';
 import skillsJson from '../../../../data/skills.json';
 import itemsJson from '../../../../data/items.json';
+import botAiJson from '../../../../data/botAi.json';
 import arena01Json from '../../../../data/maps/arena_01.json';
 import type {
   ArenaMapConfig,
   BalanceConfig,
+  BotAiConfig,
   GameConfigBundle,
   ItemsConfig,
   SkillsConfigMap,
@@ -19,6 +21,7 @@ export function loadDefaultGameConfig(): GameConfigBundle {
     weapons: weaponsJson as WeaponsConfigMap,
     skills: skillsJson as SkillsConfigMap,
     items: itemsJson as ItemsConfig,
+    botAi: botAiJson as BotAiConfig,
     map: arena01Json as ArenaMapConfig,
   };
 

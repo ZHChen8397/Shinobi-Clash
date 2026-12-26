@@ -6,11 +6,17 @@ export interface BootSummaryItem {
 }
 
 export function buildBootSummary(config: GameConfigBundle): BootSummaryItem[] {
-  const { balance, weapons, skills, items, map } = config;
+  const { balance, weapons, skills, items, botAi, map } = config;
   const itemDesc = items.defaultLoadout
     .map((entry) => {
       const cfg = items.catalog[entry.itemId];
       return `${cfg.name}×${entry.count}(${cfg.loadoutPoints}點)`;
+    })
+    .join('、');
+  const botDesc = (['easy', 'normal', 'hard'] as const)
+    .map((diff) => {
+      const p = botAi.difficulties[diff];
+      return `${p.label}(決策${p.decisionIntervalTicks}T/反應${p.reactionDelayTicks}T/彈反${Math.round(p.deflectAccuracy * 100)}%/忍走${Math.round(p.stepCancelChance * 100)}%)`;
     })
     .join('、');
   return [
@@ -33,6 +39,10 @@ export function buildBootSummary(config: GameConfigBundle): BootSummaryItem[] {
     {
       label: '經典道具配裝（S1.5-U1）',
       value: `${itemDesc}（上限 ${items.maxSlots} 槽 / ${items.maxBagCount} 顆 / ${items.maxLoadoutPoints} 點・${items.sharedCooldownTicks}T 共用冷卻・移動 ${balance.fighter.moveSpCostPerTile} SP/格・神水保底 ${balance.fighter.sacredWaterMinTiles} 格）`,
+    },
+    {
+      label: '效用狀態機 Bot AI（S1.5-U2）',
+      value: `${botDesc}`,
     },
   ];
 }

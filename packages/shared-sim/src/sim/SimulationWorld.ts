@@ -2183,13 +2183,87 @@ export class SimulationWorld {
     return { ...bounceTarget };
   }
 
+  /**
+   * Prevents a dashing fighter from stopping directly on top of a stationary invulnerable enemy
+   * (e.g., during Coin Shuriken 5T draw invuln, Steel 8T startup, Item 6T startup, or respawn invuln).
+   * - If the dasher is passing *through* the invulnerable enemy to a tile beyond, pass-through is preserved.
+   * - If the dasher's terminal tile equals the stationary invulnerable target's tile, smoothly bounce the
+   *   dasher onto the nearest open adjacent tile (preferring 1 tile in front along the approach vector)
+   *   so the two fighters never end up stacked on the exact same tile when invulnerability ends (such as
+   *   entering Coin Shuriken 'holding').
+   */
+  private preventInvulnerableTileOverlap(
+    dasher: FighterState,
+    invulnTarget: FighterState,
+    dashDir: Direction4 | null,
+    currentTick: number,
+  ): boolean {
+    if (invulnTarget.respawnTicks > 0 || invulnTarget.isMoving || !isFighterInvulnerable(invulnTarget)) {
+      return false;
+    }
+
+    const targetTileX = Math.floor(invulnTarget.x);
+    const targetTileY = Math.floor(invulnTarget.y);
+    const dashEndX =
+      dasher.isMoving && dasher.moveTargetX !== null
+        ? Math.floor(dasher.moveTargetX)
+        : Math.floor(dasher.x);
+    const dashEndY =
+      dasher.isMoving && dasher.moveTargetY !== null
+        ? Math.floor(dasher.moveTargetY)
+        : Math.floor(dasher.y);
+
+    if (dashEndX !== targetTileX || dashEndY !== targetTileY) {
+      return false;
+    }
+
+    const approachDir = dashDir ?? dasher.moveDir ?? dasher.facing;
+    const backDir = oppositeDirection(approachDir);
+    const perpDirs: readonly [Direction4, Direction4] =
+      approachDir === 'N' || approachDir === 'S' ? ['E', 'W'] : ['N', 'S'];
+    const tryDirs: readonly Direction4[] = [backDir, approachDir, perpDirs[0], perpDirs[1]];
+
+    let safeTile: TileCoord | null = null;
+    let bounceDir: Direction4 = backDir;
+    for (const candidateDir of tryDirs) {
+      const step = directionToStep(candidateDir);
+      const cx = targetTileX + step.dx;
+      const cy = targetTileY + step.dy;
+      if (isTileWalkable(this.config.map, cx, cy)) {
+        safeTile = { x: cx, y: cy };
+        bounceDir = candidateDir;
+        break;
+      }
+    }
+    if (safeTile === null) return false;
+
+    const bounceTicks = Math.max(
+      1,
+      Math.min(2, this.config.balance.dashCollision.clashBounceDurationTicks),
+    );
+    dasher.isMoving = true;
+    dasher.moveKind = 'bounce';
+    dasher.moveStartTick = currentTick;
+    dasher.moveDir = bounceDir;
+    dasher.moveStartX = dasher.x;
+    dasher.moveStartY = dasher.y;
+    dasher.moveTargetX = normalizeZero(safeTile.x + 0.5);
+    dasher.moveTargetY = normalizeZero(safeTile.y + 0.5);
+    dasher.moveElapsedTicks = 0;
+    dasher.moveDurationTicks = bounceTicks;
+    dasher.moveSpCostTotal = 0;
+    dasher.moveSpSpent = 0;
+    return true;
+  }
+
   private resolveDashHit(
     attacker: FighterState,
     target: FighterState,
     impactX: number,
     impactY: number,
     currentTick: number,
-  ): void {
+    dashDir: Direction4 | null = null,
+  ): boolean {
     const interruptedAttackPhase = target.attackPhase;
     const interruptedWeaponId = target.attackWeaponId;
     const result = this.applyHit({
@@ -2200,7 +2274,9 @@ export class SimulationWorld {
       grantSoulToAttacker: true,
       vanishOnNonLethalHit: true,
     });
-    if (!result.applied) return;
+    if (!result.applied) {
+      return this.preventInvulnerableTileOverlap(attacker, target, dashDir, currentTick);
+    }
 
     this.tickEvents.push({
       type: 'dash_hit',
@@ -2220,6 +2296,7 @@ export class SimulationWorld {
       x: normalizeZero(impactX),
       y: normalizeZero(impactY),
     });
+    return false;
   }
 
   getFighter(id: string): FighterState | undefined {
@@ -3995,7 +4072,15 @@ export class SimulationWorld {
           );
           bouncedIds.add(fighterA.id);
         } else {
-          this.resolveDashHit(fighterA, fighterB, contactBx, contactBy, currentTick);
+          const bounced = this.resolveDashHit(
+            fighterA,
+            fighterB,
+            contactBx,
+            contactBy,
+            currentTick,
+            motionA?.dir ?? null,
+          );
+          if (bounced) bouncedIds.add(fighterA.id);
         }
       } else if (bDashing) {
         if (fighterA.stepCancelPhase === 'transit' || motionA?.kind === 'step_cancel') {
@@ -4011,7 +4096,15 @@ export class SimulationWorld {
           );
           bouncedIds.add(fighterB.id);
         } else {
-          this.resolveDashHit(fighterB, fighterA, contactAx, contactAy, currentTick);
+          const bounced = this.resolveDashHit(
+            fighterB,
+            fighterA,
+            contactAx,
+            contactAy,
+            currentTick,
+            motionB?.dir ?? null,
+          );
+          if (bounced) bouncedIds.add(fighterB.id);
         }
       }
     }

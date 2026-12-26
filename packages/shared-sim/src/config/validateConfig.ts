@@ -1,6 +1,8 @@
 import type {
   ArenaMapConfig,
   BalanceConfig,
+  BotAiConfig,
+  BotDifficulty,
   GameConfigBundle,
   ItemsConfig,
   SkillsConfigMap,
@@ -371,12 +373,114 @@ export function validateMapConfig(map: ArenaMapConfig): string[] {
   return errors;
 }
 
+export function validateBotAiConfig(botAi: BotAiConfig): string[] {
+  const errors: string[] = [];
+  const requiredDifficulties: readonly BotDifficulty[] = ['easy', 'normal', 'hard'];
+
+  if (!requiredDifficulties.includes(botAi.defaultDifficulty)) {
+    errors.push(`botAi.defaultDifficulty(${String(botAi.defaultDifficulty)}) 必須為 easy / normal / hard`);
+  }
+
+  for (const diff of requiredDifficulties) {
+    const profile = botAi.difficulties[diff];
+    if (!profile) {
+      errors.push(`botAi.difficulties 缺少難度設定：${diff}`);
+      continue;
+    }
+    if (profile.id !== diff) {
+      errors.push(`botAi 難度 key(${diff}) 與 id(${profile.id}) 不一致`);
+    }
+    if (!isPositiveInt(profile.decisionIntervalTicks) || profile.decisionIntervalTicks > 60) {
+      errors.push(`botAi.${diff}.decisionIntervalTicks 必須為 1~60 之間的整數 Tick`);
+    }
+    if (!isNonNegativeInt(profile.reactionDelayTicks) || profile.reactionDelayTicks > 30) {
+      errors.push(`botAi.${diff}.reactionDelayTicks 必須為 0~30 之間的整數 Tick`);
+    }
+    if (!isNonNegativeInt(profile.combatCooldownTicks) || profile.combatCooldownTicks > 60) {
+      errors.push(`botAi.${diff}.combatCooldownTicks 必須為 0~60 之間的整數 Tick`);
+    }
+    for (const [probName, val] of [
+      ['idleHesitationChance', profile.idleHesitationChance],
+      ['deflectAccuracy', profile.deflectAccuracy],
+      ['interceptAccuracy', profile.interceptAccuracy],
+      ['stepCancelChance', profile.stepCancelChance],
+    ] as const) {
+      if (!Number.isFinite(val) || val < 0 || val > 1) {
+        errors.push(`botAi.${diff}.${probName} 必須介於 [0, 1]`);
+      }
+    }
+    if (
+      !Array.isArray(profile.shurikenHoldMixupTicks) ||
+      profile.shurikenHoldMixupTicks.length === 0 ||
+      profile.shurikenHoldMixupTicks.some((t) => !isNonNegativeInt(t) || t > 90)
+    ) {
+      errors.push(`botAi.${diff}.shurikenHoldMixupTicks 必須為非空且值介於 0~90 的整數陣列`);
+    }
+    if (
+      !Number.isFinite(profile.criticalHpRatio) ||
+      !Number.isFinite(profile.lowHpHealRatio) ||
+      profile.criticalHpRatio <= 0 ||
+      profile.lowHpHealRatio <= profile.criticalHpRatio ||
+      profile.lowHpHealRatio >= 1
+    ) {
+      errors.push(`botAi.${diff} 補血血線須滿足 0 < criticalHpRatio < lowHpHealRatio < 1`);
+    }
+    if (
+      !Number.isFinite(profile.chargeStartSp) ||
+      !Number.isFinite(profile.chargeStopSp) ||
+      profile.chargeStartSp < 0 ||
+      profile.chargeStopSp <= profile.chargeStartSp ||
+      profile.chargeStopSp > 100
+    ) {
+      errors.push(`botAi.${diff} 集氣門檻須滿足 0 <= chargeStartSp < chargeStopSp <= 100`);
+    }
+    if (!isPositiveInt(profile.preferredDashMaxTiles) || profile.preferredDashMaxTiles > 20) {
+      errors.push(`botAi.${diff}.preferredDashMaxTiles 必須為 1~20 之間的正整數`);
+    }
+    if (!Number.isFinite(profile.hysteresisBonus) || profile.hysteresisBonus < 0) {
+      errors.push(`botAi.${diff}.hysteresisBonus 不可為負數`);
+    }
+    for (const [wKey, wVal] of Object.entries(profile.utilityWeights)) {
+      if (!Number.isFinite(wVal) || wVal < 0 || wVal > 5) {
+        errors.push(`botAi.${diff}.utilityWeights.${wKey} 必須介於 [0, 5]`);
+      }
+    }
+  }
+
+  const easy = botAi.difficulties.easy;
+  const normal = botAi.difficulties.normal;
+  const hard = botAi.difficulties.hard;
+  if (easy && normal && hard) {
+    if (
+      easy.decisionIntervalTicks < normal.decisionIntervalTicks ||
+      normal.decisionIntervalTicks < hard.decisionIntervalTicks
+    ) {
+      errors.push('botAi 三檔難度之 decisionIntervalTicks 須維持 easy >= normal >= hard');
+    }
+    if (
+      easy.reactionDelayTicks < normal.reactionDelayTicks ||
+      normal.reactionDelayTicks < hard.reactionDelayTicks
+    ) {
+      errors.push('botAi 三檔難度之 reactionDelayTicks 須維持 easy >= normal >= hard');
+    }
+    if (
+      easy.deflectAccuracy > normal.deflectAccuracy ||
+      normal.deflectAccuracy > hard.deflectAccuracy
+    ) {
+      errors.push('botAi 三檔難度之 deflectAccuracy 須維持 easy <= normal <= hard');
+    }
+  }
+
+  return errors;
+}
+
 export function validateGameConfig(bundle: GameConfigBundle): string[] {
   return [
     ...validateBalanceConfig(bundle.balance),
     ...validateWeaponsConfig(bundle.weapons),
     ...validateSkillsConfig(bundle.skills),
     ...validateItemsConfig(bundle.items),
+    ...validateBotAiConfig(bundle.botAi),
     ...validateMapConfig(bundle.map),
   ];
 }

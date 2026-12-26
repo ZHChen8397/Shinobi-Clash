@@ -1,5 +1,6 @@
 import Phaser from 'phaser';
 import {
+  BotManager,
   FixedStepLoop,
   IDLE_FIGHTER_INPUT,
   InputMapper,
@@ -9,6 +10,7 @@ import {
   SimulationWorld,
   computeMoveSpBudget,
   directionToStep,
+  formatBotStateLabelZh,
   formatQueuedActionLabel,
   formatStepCancelComboLabel,
   isFighterInvulnerable,
@@ -17,6 +19,8 @@ import {
   resolveWeaponAttackFrame,
   resolveWeaponHitTiles,
   traceCardinalGridPath,
+  type BotDifficulty,
+  type BotWorldObservation,
   type CoinPickupState,
   type Direction4,
   type FighterInput,
@@ -53,12 +57,22 @@ const HIT_STOP_HEAVY_MS = 72; // Render-only tactile freeze on backstab / head-o
 
 type DummySparringMode =
   | 'idle'
+  | 'bot_easy'
+  | 'bot_normal'
+  | 'bot_hard'
   | 'clash_0t'
   | 'late_2t'
   | 'blue_attack'
   | 'blue_slash_kunai'
   | 'blue_slash_katana'
   | 'blue_shuriken';
+
+function botDifficultyFromMode(mode: DummySparringMode): BotDifficulty | null {
+  if (mode === 'bot_easy') return 'easy';
+  if (mode === 'bot_normal') return 'normal';
+  if (mode === 'bot_hard') return 'hard';
+  return null;
+}
 
 interface ActiveBlueTelegraph {
   startTick: number;
@@ -184,6 +198,12 @@ function sparringModeLabel(mode: DummySparringMode): string {
   switch (mode) {
     case 'idle':
       return '待命';
+    case 'bot_easy':
+      return 'AI·初忍';
+    case 'bot_normal':
+      return 'AI·中忍';
+    case 'bot_hard':
+      return 'AI·上忍';
     case 'clash_0t':
       return '0T互撞';
     case 'late_2t':
@@ -202,6 +222,12 @@ function sparringModeLabel(mode: DummySparringMode): string {
 function nextSparringMode(mode: DummySparringMode): DummySparringMode {
   switch (mode) {
     case 'idle':
+      return 'bot_easy';
+    case 'bot_easy':
+      return 'bot_normal';
+    case 'bot_normal':
+      return 'bot_hard';
+    case 'bot_hard':
       return 'clash_0t';
     case 'clash_0t':
       return 'late_2t';
@@ -221,6 +247,7 @@ function nextSparringMode(mode: DummySparringMode): DummySparringMode {
 export class BootPreviewScene extends Phaser.Scene {
   private readonly gameConfig: GameConfigBundle;
   private world!: SimulationWorld;
+  private botManager!: BotManager;
   private fixedLoop!: FixedStepLoop;
   private rateMonitor!: RateMonitor;
   private inputMapper!: InputMapper;
@@ -290,6 +317,7 @@ export class BootPreviewScene extends Phaser.Scene {
       tile: DUMMY_INITIAL_TILE,
       facing: 'S',
     });
+    this.botManager = new BotManager(this.gameConfig, this.world.getRngState());
 
     this.fixedLoop = new FixedStepLoop({
       tickRate: this.gameConfig.balance.tickRate,
@@ -400,8 +428,12 @@ export class BootPreviewScene extends Phaser.Scene {
     const shurikenCfg = this.gameConfig.skills.coinShuriken;
     const econ = this.gameConfig.balance.economy;
     const costHint = this.world?.isCoinCostEnabled() ? `${shurikenCfg.coinCost}幣` : '免費';
+    const botDiff = botDifficultyFromMode(this.sparringMode);
+    const botHint = botDiff
+      ? `AI 對戰中：${this.gameConfig.botAi.difficulties[botDiff].label}（標準輸入零作弊 · F3 可看 [AI] 效用與繞牆尋路）`
+      : `點擊頂部「AI」或 [F4] 啟動初忍/中忍/上忍 Bot 對決`;
     this.controlsHintText.setText(
-      `[W] 錢鏢(${costHint}) | [RMB] 揮刀彈反 | 地圖搶幣：中路 +${econ.centerPickupCoins} / 兩翼 +${econ.wingPickupCoins} / 擊殺掉幣 +${econ.killDropCoins} / 復活保底 ${econ.respawnMinCoins} 幣`,
+      `[W] 錢鏢(${costHint}) | [1–3] 丸子/飯糰/神水 | [RMB] 揮刀彈反 | ${botHint} | 刷幣：中+${econ.centerPickupCoins}/翼+${econ.wingPickupCoins}`,
     );
     this.syncSandboxToolbarLabels();
   }
@@ -414,6 +446,14 @@ export class BootPreviewScene extends Phaser.Scene {
       const weaponName = player ? this.gameConfig.weapons[player.weaponId].name : '苦無';
       weaponBtn.textContent = `[F2] 武器:${weaponName}`;
       weaponBtn.classList.toggle('active', player?.weaponId === 'katana');
+    }
+    const botBtn = document.getElementById('sandbox-btn-bot');
+    if (botBtn) {
+      const botDiff = botDifficultyFromMode(this.sparringMode);
+      botBtn.textContent = botDiff
+        ? `AI:${this.gameConfig.botAi.difficulties[botDiff].label}`
+        : 'AI:關';
+      botBtn.classList.toggle('active', botDiff !== null);
     }
     const modeBtn = document.getElementById('sandbox-btn-mode');
     if (modeBtn) {
@@ -493,6 +533,8 @@ export class BootPreviewScene extends Phaser.Scene {
       true,
     );
     this.world.resetMatchScores(true);
+    this.syncBotRegistration();
+    this.botManager.resetAll(this.world.getRngState());
     this.hitFlashUntilById.clear();
     this.hitShakeById.clear();
     this.hitStopUntilMs = 0;
@@ -536,11 +578,53 @@ export class BootPreviewScene extends Phaser.Scene {
     }
   }
 
+  private syncBotRegistration(): void {
+    const diff = botDifficultyFromMode(this.sparringMode);
+    if (diff !== null) {
+      this.botManager.setBotDifficulty(DUMMY_BLUE_ID, diff);
+    } else {
+      this.botManager.unregisterBot(DUMMY_BLUE_ID);
+    }
+  }
+
+  private cycleBotDifficultyQuick(): void {
+    const nextMode: DummySparringMode =
+      this.sparringMode === 'bot_easy'
+        ? 'bot_normal'
+        : this.sparringMode === 'bot_normal'
+          ? 'bot_hard'
+          : this.sparringMode === 'bot_hard'
+            ? 'idle'
+            : 'bot_easy';
+    this.sparringMode = nextMode;
+    this.pendingCounterDash = null;
+    this.blueTelegraph = null;
+    this.dummyFacingLock = null;
+    this.syncBotRegistration();
+    this.refreshControlsHint();
+    const dummy = this.world.getFighter(DUMMY_BLUE_ID);
+    if (dummy && dummy.respawnTicks === 0) {
+      const diff = botDifficultyFromMode(nextMode);
+      this.spawnFloatingBanner(
+        dummy.x,
+        dummy.y,
+        diff ? `啟用 Bot AI：${this.gameConfig.botAi.difficulties[diff].label}` : '關閉 Bot AI（藍忍待命）',
+        '#f5d0fe',
+        '#581c87f2',
+        900,
+      );
+    }
+  }
+
   private cycleDummySparringMode(): void {
     this.sparringMode = nextSparringMode(this.sparringMode);
     this.pendingCounterDash = null;
     this.blueTelegraph = null;
     this.nextBlueAutoAttackTick = this.world.getTick() + 15;
+    if (botDifficultyFromMode(this.sparringMode) !== null) {
+      this.dummyFacingLock = null;
+    }
+    this.syncBotRegistration();
     if (
       this.sparringMode === 'blue_slash_kunai' ||
       this.sparringMode === 'blue_slash_katana'
@@ -957,6 +1041,21 @@ export class BootPreviewScene extends Phaser.Scene {
     playerInput: FighterInput,
     dummy: FighterState | undefined,
   ): FighterInput {
+    // Deterministic Utility FSM Bot AI mode: strictly observes public read-only world state
+    // (never reads `playerInput`, never mutates world/coins directly) and outputs standard `FighterInput`.
+    if (botDifficultyFromMode(this.sparringMode) !== null && this.botManager.hasBot(DUMMY_BLUE_ID)) {
+      this.blueTelegraph = null;
+      this.pendingCounterDash = null;
+      const obs: BotWorldObservation = {
+        tick: this.world.getTick(),
+        coinCostEnabled: this.world.isCoinCostEnabled(),
+        fighters: this.world.getFighters(),
+        projectiles: this.world.getProjectiles(),
+        coinPickups: this.world.getCoinPickups(),
+      };
+      return this.botManager.decideForFighter(DUMMY_BLUE_ID, obs);
+    }
+
     if (!dummy || dummy.respawnTicks > 0 || dummy.staggerTicks > 0 || dummy.isMoving) {
       if (!dummy || dummy.respawnTicks > 0 || dummy.staggerTicks > 0) {
         this.blueTelegraph = null;
@@ -2500,6 +2599,7 @@ export class BootPreviewScene extends Phaser.Scene {
 
     const sandboxBindings: Array<[string, () => void]> = [
       ['sandbox-btn-weapon', () => this.toggleLocalWeapon()],
+      ['sandbox-btn-bot', () => this.cycleBotDifficultyQuick()],
       ['sandbox-btn-mode', () => this.cycleDummySparringMode()],
       ['sandbox-btn-facing', () => this.toggleDummyFacingLock()],
       ['sandbox-btn-blue-dash', () => this.triggerBlueDashNow()],
@@ -3655,10 +3755,31 @@ export class BootPreviewScene extends Phaser.Scene {
             : ''
         : '';
     const lockTag = this.dummyFacingLock ? ' 背對' : '';
+    const botTelemetry = this.botManager.getTelemetry(DUMMY_BLUE_ID);
+    const botStateTag =
+      botDifficultyFromMode(this.sparringMode) !== null && botTelemetry
+        ? `|${formatBotStateLabelZh(botTelemetry.state)}`
+        : '';
     this.dummyTagLabel
-      .setText(`藍忍[${sparringModeLabel(this.sparringMode)}] ${Math.round(dummy.hp)}HP${staggerTag}${chargeTag}${shurikenTag}${invulnTag}${lockTag}`)
+      .setText(`藍忍[${sparringModeLabel(this.sparringMode)}${botStateTag}] ${Math.round(dummy.hp)}HP${staggerTag}${chargeTag}${shurikenTag}${invulnTag}${lockTag}`)
       .setPosition(interpX, interpY - radiusPx - (dummy.staggerTicks > 0 ? 18 : 6))
       .setVisible(true);
+
+    // Render dummy weapon, steel, item, Stage 5 pips, and shuriken cast visuals so Bot actions are 100% readable!
+    if (dummy.attackPhase !== 'none' || dummy.attackCooldownTicks > 0) {
+      this.renderWeaponFsmPreview(dummy, interpX, interpY, alpha);
+    }
+    if (
+      dummy.skillCastPhase !== 'none' ||
+      dummy.steelBuffTicks > 0 ||
+      dummy.stepCancelPostInvulnTicks > 0
+    ) {
+      this.renderSteelVisuals(dummy, interpX, interpY, alpha);
+    }
+    if (dummy.itemCastPhase !== 'none' || dummy.stepCancelPostInvulnTicks > 0) {
+      this.renderItemAndStage5Pips(dummy, interpX, interpY, alpha);
+    }
+    this.renderShurikenCastVisuals(dummy, interpX, interpY, alpha);
   }
 
   private renderEffects(): void {
@@ -4289,6 +4410,7 @@ export class BootPreviewScene extends Phaser.Scene {
       otherFighters: dummy ? [dummy] : [],
       projectiles: activeProjectiles,
       coinPickups: activeCoinPickups,
+      bots: this.botManager.getAllTelemetry(),
       coinCostEnabled,
       teamKills,
       alpha,

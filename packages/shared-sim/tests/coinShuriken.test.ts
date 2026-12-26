@@ -470,4 +470,36 @@ describe('[S1.4-U1] shared-sim — 忍術「錢鏢」兩段式持鏢瞄準、無
 
     expect(runReplay(false)).toEqual(runReplay(true));
   });
+
+  it('舉鏢拿鏢無敵期間遭敵方直接衝撞同格：舉鏢者應無傷進入持鏢，且衝撞者應順滑退至身前 1 格絕不重疊', () => {
+    const config = loadDefaultGameConfig();
+    const world = new SimulationWorld(config);
+    world.spawnFighter({ id: 'red', team: 'red', tile: { x: 8, y: 7 }, facing: 'E', coins: 60, sp: 100 });
+    world.spawnFighter({ id: 'blue', team: 'blue', tile: { x: 11, y: 7 }, facing: 'W', coins: 60, sp: 100 });
+
+    // Tick 0: Red draws Coin Shuriken (5T draw invuln) while Blue dashes directly onto Red's tile (8, 7)
+    world.step({
+      red: { ...IDLE_FIGHTER_INPUT, facingOverride: 'E', skillSlotCommand: 1 },
+      blue: { ...IDLE_FIGHTER_INPUT, facingOverride: 'W', moveCommand: { x: 8, y: 7 } },
+    });
+
+    // Advance 8 ticks so Blue finishes bounce and Red enters holding
+    for (let i = 0; i < 8; i += 1) {
+      world.step({});
+    }
+
+    const red = world.getFighter('red')!;
+    const blue = world.getFighter('blue')!;
+    expect(red.hp).toBe(100);
+    expect(red.respawnTicks).toBe(0);
+    expect(red.skillCastId).toBe('coinShuriken');
+    expect(red.skillCastPhase).toBe('holding');
+    expect(Math.floor(red.x)).toBe(8);
+    expect(Math.floor(red.y)).toBe(7);
+
+    // Blue must settle cleanly on tile (9, 7) in front of Red, NEVER overlapping on (8, 7)!
+    expect(blue.isMoving).toBe(false);
+    expect(Math.floor(blue.x)).toBe(9);
+    expect(Math.floor(blue.y)).toBe(7);
+  });
 });

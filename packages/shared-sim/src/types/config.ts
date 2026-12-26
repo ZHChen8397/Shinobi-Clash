@@ -4,6 +4,7 @@ export type WeaponId = 'kunai' | 'katana';
 export type SkillId = 'steel' | 'coinShuriken';
 export type ItemId = 'dango' | 'onigiri' | 'sacredWater';
 export type ItemEffectType = 'heal_hp' | 'sacred_water';
+export type BotDifficulty = 'easy' | 'normal' | 'hard';
 
 export interface TileCoord {
   x: number;
@@ -238,10 +239,78 @@ export interface ArenaMapConfig {
   coinPickups: CoinPickupSpawn[];
 }
 
+export interface BotUtilityWeightsConfig {
+  combatDash: number;
+  weaponSlash: number;
+  shurikenPoke: number;
+  steelBuff: number;
+  heal: number;
+  sacredWater: number;
+  charge: number;
+  seekCoin: number;
+  retreat: number;
+  stepCancel: number;
+}
+
+export interface BotDifficultyConfig {
+  id: BotDifficulty;
+  label: string;
+  /** Minimum ticks between full utility re-evaluations (higher = slower human-like decision cadence). */
+  decisionIntervalTicks: number;
+  /** Minimum ticks after spotting an enemy projectile or dash before triggering a reflex defense. */
+  reactionDelayTicks: number;
+  /** Extra breathing gap (in ticks) after an offensive action (dash / slash / shuriken) so players can punish openings. */
+  combatCooldownTicks: number;
+  /** Deterministic probability [0, 1] of briefly hesitating in neutral instead of acting immediately (simulates beginner observation). */
+  idleHesitationChance: number;
+  /** Deterministic probability [0, 1] of swinging to deflect a detected incoming Coin Shuriken. */
+  deflectAccuracy: number;
+  /** Deterministic probability [0, 1] of swinging to head-on intercept a detected incoming dash. */
+  interceptAccuracy: number;
+  /** Deterministic probability [0, 1] of initiating a classic dual-action 忍走 when conditions match. */
+  stepCancelChance: number;
+  /** Whether the bot may pop Steel invulnerability as a reflex defense against incoming shuriken/dashes. */
+  allowReflexSteelBlock: boolean;
+  /** Whether the bot may perform instant perpendicular sidestep evasion on reflex threats. */
+  allowReflexEvade: boolean;
+  /** Whether the bot proactively casts Steel for 50% damage reduction in neutral combat. */
+  allowSteelBuff: boolean;
+  /** Whether the bot proactively drinks Sacred Water for 0-SP movement. */
+  allowSacredWater: boolean;
+  /** Candidate hold durations (in ticks) when holding a Coin Shuriken to create timing mixups. */
+  shurikenHoldMixupTicks: number[];
+  /** HP ratio below which the bot considers using 丸子 / 飯糰. */
+  lowHpHealRatio: number;
+  /** HP ratio below which healing / retreating becomes critical priority. */
+  criticalHpRatio: number;
+  /** SP level below which the bot wants to hold deadzone and charge. */
+  chargeStartSp: number;
+  /** SP level at which the bot exits charging (hysteresis prevents rapid charge flicker). */
+  chargeStopSp: number;
+  /** SP level at or below which 神水 becomes attractive during combat pressure. */
+  sacredWaterSpThreshold: number;
+  /** Minimum SP required before casting standalone Steel for neutral engagement. */
+  steelEngageSpMin: number;
+  /** Coin count below which seeking map coin bags / kill drops gains strong urgency. */
+  coinSeekThreshold: number;
+  /** Soft cap on single non-lethal chase dash tiles so bots keep emergency SP reserves. */
+  preferredDashMaxTiles: number;
+  /** Score bonus given to the current active utility state to prevent tick-to-tick oscillation. */
+  hysteresisBonus: number;
+  utilityWeights: BotUtilityWeightsConfig;
+}
+
+export interface BotAiConfig {
+  version: string;
+  defaultDifficulty: BotDifficulty;
+  difficulties: Record<BotDifficulty, BotDifficultyConfig>;
+}
+
 export interface GameConfigBundle {
   balance: BalanceConfig;
   weapons: WeaponsConfigMap;
   skills: SkillsConfigMap;
   items: ItemsConfig;
+  botAi: BotAiConfig;
   map: ArenaMapConfig;
 }

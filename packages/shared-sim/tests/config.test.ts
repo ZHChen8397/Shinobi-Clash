@@ -3,6 +3,7 @@ import {
   getWeaponCadenceTicks,
   loadDefaultGameConfig,
   validateBalanceConfig,
+  validateBotAiConfig,
   validateGameConfig,
   validateMapConfig,
   validateSkillsConfig,
@@ -145,5 +146,10 @@ describe('[S0.1] shared-sim — 資料驅動設定與驗證', () => {
     const badMap = structuredClone(config.map);
     badMap.rows[2] = '#..#..#.......#.....#';
     expect(validateMapConfig(badMap).length).toBeGreaterThan(0);
+
+    const badBotAi = structuredClone(config.botAi);
+    badBotAi.difficulties.easy.decisionIntervalTicks = 1;
+    badBotAi.difficulties.hard.decisionIntervalTicks = 10;
+    expect(validateBotAiConfig(badBotAi).length).toBeGreaterThan(0);
   });
 });

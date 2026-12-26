@@ -17,3 +17,6 @@ export * from './sim/hash.js';
 export * from './sim/SimulationWorld.js';
 export * from './sim/FixedStepLoop.js';
 export * from './sim/RateMonitor.js';
+export * from './ai/pathfinding.js';
+export * from './ai/types.js';
+export * from './ai/utilityBot.js';

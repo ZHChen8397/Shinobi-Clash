@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  BotManager,
   InputMapper,
   MOUSE_BUTTON_LEFT,
   SimulationWorld,
@@ -161,7 +162,7 @@ describe('[S0.2-U4] web-client — F3 Debug 判定框與即時遙測', () => {
     expect(dragSnap.input.dragArmed).toBe(true);
 
     const lines = formatDebugTelemetryLines(dragSnap);
-    expect(lines).toHaveLength(11);
+    expect(lines).toHaveLength(12);
     expect(lines[0]).toContain('[F3 DEBUG]');
     expect(lines[0]).toContain('Alpha: 0.50');
     expect(lines[1]).toContain('player_1(red)');
@@ -877,5 +878,70 @@ describe('[S0.2-U4] web-client — F3 Debug 判定框與即時遙測', () => {
     expect(formatCompactHudLine(stage5Snap, false)).toContain('餘2折]');
     expect(formatDebugTelemetryLines(stage5Snap)[7]).toContain('PostInvuln: ITEM(sacredWater)');
     expect(formatDebugTelemetryLines(stage5Snap)[10]).toContain('SacredWater:');
+  });
+
+  it('效用狀態機 Bot AI [AI] 遙測：未啟用時應顯示待命提示，啟用後應準確回報難度、狀態、目標、尋路步數、前 3 效用與標準輸入摘要', () => {
+    const config = loadDefaultGameConfig();
+    const world = new SimulationWorld(config, { rngSeed: 0x10203040 });
+    world.spawnFighter({ id: 'player_1', team: 'red', tile: { x: 2, y: 7 }, facing: 'E' });
+    world.spawnFighter({ id: 'dummy_blue', team: 'blue', tile: { x: 18, y: 7 }, facing: 'W', coins: 0 });
+
+    const inactiveSnap = buildDebugOverlaySnapshot({
+      config,
+      fighter: world.getFighter('player_1'),
+      otherFighters: [world.getFighter('dummy_blue')!],
+      bots: [],
+      alpha: 0,
+      simHz: 30,
+      renderFps: 60,
+      tick: world.getTick(),
+      ticksExecuted: 1,
+      droppedMs: 0,
+      stateHash: world.getStateHash(),
+      pointer: null,
+      dragArmed: false,
+      dragStartRadiusTiles: config.balance.fighter.dragStartRadiusTiles,
+      dragDeadzoneTiles: config.balance.fighter.dragDeadzoneTiles,
+      dragPreview: null,
+    });
+    expect(formatDebugTelemetryLines(inactiveSnap)[11]).toContain('[AI] Inactive');
+
+    const bots = new BotManager(config, 0x10203040);
+    bots.registerBot('dummy_blue', 'hard');
+    const obs = {
+      tick: world.getTick(),
+      coinCostEnabled: world.isCoinCostEnabled(),
+      fighters: world.getFighters(),
+      projectiles: world.getProjectiles(),
+      coinPickups: world.getCoinPickups(),
+    };
+    const botInputs = bots.decideAll(obs);
+    world.step(botInputs);
+
+    const activeSnap = buildDebugOverlaySnapshot({
+      config,
+      fighter: world.getFighter('player_1'),
+      otherFighters: [world.getFighter('dummy_blue')!],
+      bots: bots.getAllTelemetry(),
+      alpha: 0,
+      simHz: 30,
+      renderFps: 60,
+      tick: world.getTick(),
+      ticksExecuted: 1,
+      droppedMs: 0,
+      stateHash: world.getStateHash(),
+      pointer: null,
+      dragArmed: false,
+      dragStartRadiusTiles: config.balance.fighter.dragStartRadiusTiles,
+      dragDeadzoneTiles: config.balance.fighter.dragDeadzoneTiles,
+      dragPreview: null,
+    });
+    expect(activeSnap.bots).toHaveLength(1);
+    const aiLine = formatDebugTelemetryLines(activeSnap)[11] ?? '';
+    expect(aiLine).toContain('[AI] dummy_blue[HARD]');
+    expect(aiLine).toContain('Plan:');
+    expect(aiLine).toContain('Path:');
+    expect(aiLine).toContain('Top:');
+    expect(aiLine).toContain('In:');
   });
 });
