@@ -258,7 +258,6 @@ export class BootPreviewScene extends Phaser.Scene {
   private nextBlueAutoAttackTick = 0;
   private blueShurikenMixupIdx = 0;
   private blueShurikenReleaseAfterTick = 0;
-  private holdingShurikenDrag = false;
   private lastAlpha = 0;
   private lastTicksExecuted = 0;
   private lastDroppedMs = 0;
@@ -481,7 +480,6 @@ export class BootPreviewScene extends Phaser.Scene {
   private resetSandbox(): void {
     const redSpawn = this.gameConfig.map.spawns.red[1] ?? { x: 2, y: 7 };
     this.inputMapper.resetInput();
-    this.holdingShurikenDrag = false;
     this.pendingCounterDash = null;
     this.blueTelegraph = null;
     this.dummyFacingLock = null;
@@ -718,7 +716,6 @@ export class BootPreviewScene extends Phaser.Scene {
       (player.skillCastPhase === 'startup' || player.skillCastPhase === 'holding')
     ) {
       if (slot.slotIndex === player.skillCastSlotIndex) {
-        this.holdingShurikenDrag = false;
         this.inputMapper.triggerSkillSlot(slotIndex, true);
       }
       return;
@@ -1962,10 +1959,7 @@ export class BootPreviewScene extends Phaser.Scene {
           lineWidth: 3,
           kind: 'step_cancel',
         });
-        const label =
-          ev.comboKind === 'shuriken_step'
-            ? '錢鏢走・彈回原地！'
-            : '錢鏢忍走・100% 彈回原地！';
+        const label = '錢鏢忍走・100% 彈回原地！';
         this.spawnFloatingBanner(fx, fy, label, '#fef9c3', '#581c87f2', 760);
       } else if (ev.type === 'step_cancel_repel') {
         this.hitFlashUntilById.set(ev.repelledId, now + 180);
@@ -2190,19 +2184,17 @@ export class BootPreviewScene extends Phaser.Scene {
         remainingBeforeAttack <= ATTACK_RETRIGGER_BUFFER_TICKS;
 
       if (player.staggerTicks > 0 || player.respawnTicks > 0) {
-        this.holdingShurikenDrag = false;
         if (this.inputMapper.isDragArmed()) {
           this.inputMapper.resetInput();
         }
       } else if (
-        player.skillCastPhase === 'startup' ||
+        player.skillCastPhase !== 'none' ||
         player.itemCastPhase === 'startup' ||
         player.stepCancelPhase === 'landing_gap' ||
         (player.attackPhase !== 'none' && player.queuedSecondAction !== null)
       ) {
-        // Strictly forbid dragging during startup animations, dual-action Action 1, or landing_gap
-        // (Dragging IS allowed during Coin Shuriken 'holding' to trigger single-action 錢鏢走!)
-        this.holdingShurikenDrag = false;
+        // Strictly forbid dragging during skill startup/holding, item startup, dual-action Action 1, or landing_gap
+        // (Single-action 錢鏢走 is prohibited; Coin Shuriken can only step-cancel as Action 2 of dual-action combos.)
         if (this.inputMapper.isDragArmed() || this.inputMapper.getQueuedMoveCommand() !== null) {
           this.inputMapper.cancelDrag();
         }
@@ -2322,10 +2314,9 @@ export class BootPreviewScene extends Phaser.Scene {
         );
         return;
       }
-      // While drawing Coin Shuriken (5T startup): left-click buffers immediate directional throw.
-      // While holding Coin Shuriken ('holding'):
-      // - If already stepped out (`stepCancelReturnToOrigin === true`): clicking ANYWHERE throws & snaps back to origin!
-      // - Otherwise: clicking OUTSIDE start radius throws immediately; pressing INSIDE start radius arms 錢鏢走 drag!
+      // While drawing (5T startup) or holding Coin Shuriken ('holding'):
+      // Single-action 錢鏢走 is prohibited, so left-clicking ANYWHERE immediately throws (or buffers throw)
+      // along the chosen 4-way quadrant (and snaps back to origin if holding from a dual-action 錢鏢忍走).
       if (
         pointer.button === MOUSE_BUTTON_LEFT &&
         player.respawnTicks === 0 &&
@@ -2333,19 +2324,6 @@ export class BootPreviewScene extends Phaser.Scene {
         player.skillCastId === 'coinShuriken' &&
         (player.skillCastPhase === 'startup' || player.skillCastPhase === 'holding')
       ) {
-        if (
-          player.skillCastPhase === 'holding' &&
-          !player.stepCancelReturnToOrigin &&
-          this.inputMapper.isPointerInStartRadius(player.x, player.y)
-        ) {
-          this.holdingShurikenDrag = this.inputMapper.handlePointerDown(
-            pointer.button,
-            player.x,
-            player.y,
-            true,
-          );
-          return;
-        }
         const throwDir = resolveQuadrantFacing(
           pointer.x / tile - player.x,
           pointer.y / tile - player.y,
@@ -2377,15 +2355,6 @@ export class BootPreviewScene extends Phaser.Scene {
       this.inputMapper.setPointerWorldPosition(pointer.x / tile, pointer.y / tile);
       const player = this.world.getFighter(LOCAL_PLAYER_ID);
       if (!player) return;
-      const wasHoldingDrag = this.holdingShurikenDrag && pointer.button === MOUSE_BUTTON_LEFT;
-      const previewBeforeUp = wasHoldingDrag
-        ? this.inputMapper.getDragPreview(
-            player.x,
-            player.y,
-            player.facing,
-            this.getMovePreviewBudget(player),
-          )
-        : null;
       this.inputMapper.handlePointerUp(
         pointer.button,
         player.x,
@@ -2393,22 +2362,6 @@ export class BootPreviewScene extends Phaser.Scene {
         player.facing,
         this.getMovePreviewBudget(player),
       );
-      if (wasHoldingDrag) {
-        this.holdingShurikenDrag = false;
-        if (
-          player.skillCastId === 'coinShuriken' &&
-          player.skillCastPhase === 'holding' &&
-          previewBeforeUp?.inDeadzone === true
-        ) {
-          const throwDir = resolveQuadrantFacing(
-            pointer.x / tile - player.x,
-            pointer.y / tile - player.y,
-            player.facing,
-            0.08,
-          );
-          this.inputMapper.triggerShurikenThrow(throwDir, true);
-        }
-      }
     });
 
     // Keep tracking & committing cleanly even if the user drags past canvas border before releasing
@@ -2422,17 +2375,7 @@ export class BootPreviewScene extends Phaser.Scene {
       if (event.button === MOUSE_BUTTON_LEFT && this.inputMapper.isDragArmed()) {
         this.updatePointerFromClientCoords(event.clientX, event.clientY);
         const player = this.world.getFighter(LOCAL_PLAYER_ID);
-        const wasHoldingDrag = this.holdingShurikenDrag;
-        this.holdingShurikenDrag = false;
         if (player) {
-          const previewBeforeUp = wasHoldingDrag
-            ? this.inputMapper.getDragPreview(
-                player.x,
-                player.y,
-                player.facing,
-                this.getMovePreviewBudget(player),
-              )
-            : null;
           this.inputMapper.handlePointerUp(
             MOUSE_BUTTON_LEFT,
             player.x,
@@ -2440,19 +2383,6 @@ export class BootPreviewScene extends Phaser.Scene {
             player.facing,
             this.getMovePreviewBudget(player),
           );
-          if (
-            wasHoldingDrag &&
-            player.skillCastId === 'coinShuriken' &&
-            player.skillCastPhase === 'holding' &&
-            previewBeforeUp?.inDeadzone === true
-          ) {
-            const ptr = this.inputMapper.getPointerWorldPosition();
-            const throwDir =
-              ptr !== null
-                ? resolveQuadrantFacing(ptr.x - player.x, ptr.y - player.y, player.facing, 0.08)
-                : player.facing;
-            this.inputMapper.triggerShurikenThrow(throwDir, true);
-          }
         } else {
           this.inputMapper.resetInput();
         }
@@ -2554,7 +2484,6 @@ export class BootPreviewScene extends Phaser.Scene {
     };
 
     this.onWindowBlur = () => {
-      this.holdingShurikenDrag = false;
       this.inputMapper.resetInput();
     };
 
@@ -3208,7 +3137,7 @@ export class BootPreviewScene extends Phaser.Scene {
         if (!this.inputMapper.isDragArmed()) {
           const holdPrompt = fighter.stepCancelReturnToOrigin
             ? `落點持鏢(${directionArrowSymbol(fighter.facing)}) · 左鍵/[W] 丟出即彈回原位${timeSuffix}`
-            : `持鏢待發(${directionArrowSymbol(fighter.facing)}) · 外點/[W] 丟出 ｜ 起拖=錢鏢走${timeSuffix}`;
+            : `持鏢待發(${directionArrowSymbol(fighter.facing)}) · 左鍵/[W] 丟出${timeSuffix}`;
           this.deadzoneLabel
             .setText(holdPrompt)
             .setColor('#fef08a')
@@ -3962,19 +3891,17 @@ export class BootPreviewScene extends Phaser.Scene {
               : ' · 技上限'
             : '';
         const preDragTag =
-          player.skillCastId === 'coinShuriken' && player.skillCastPhase === 'holding'
-            ? ' · 錢鏢走(丟鏢彈回原地)'
-            : player.stepCancelPostInvulnTicks > 0
-              ? ` · 無敵折角衝撞(餘${player.stepCancelPostMovesLeft}折)`
-              : player.stepCancelPhase === 'link_gap'
-                ? player.stepCancelReturnToOrigin ||
-                  (player.queuedSecondAction?.kind === 'skill' &&
-                    player.queuedSecondAction.skillId === 'coinShuriken')
-                  ? ' · 錢鏢忍走(彈回原地)'
-                  : ' · 忍走！'
-                : player.attackPhase !== 'none'
-                  ? ' · 收刀即衝'
-                  : '';
+          player.stepCancelPostInvulnTicks > 0
+            ? ` · 無敵折角衝撞(餘${player.stepCancelPostMovesLeft}折)`
+            : player.stepCancelPhase === 'link_gap'
+              ? player.stepCancelReturnToOrigin ||
+                (player.queuedSecondAction?.kind === 'skill' &&
+                  player.queuedSecondAction.skillId === 'coinShuriken')
+                ? ' · 錢鏢忍走(彈回原地)'
+                : ' · 忍走！'
+              : player.attackPhase !== 'none'
+                ? ' · 收刀即衝'
+                : '';
         this.targetDistanceLabel
           .setText(`${directionArrowSymbol(dragPreview.direction)} ${steps} 格 (${costLabel}${suffix}${preDragTag})`)
           .setColor(dragPreview.spTruncated ? '#fef08a' : '#e0f2fe')
@@ -4070,25 +3997,16 @@ export class BootPreviewScene extends Phaser.Scene {
       } else if (!player.isMoving) {
         if (!debugEnabled) {
           const dragAllowedNow =
-            player.skillCastPhase !== 'startup' &&
-            !(player.skillCastPhase === 'holding' && player.stepCancelReturnToOrigin) &&
+            player.skillCastPhase === 'none' &&
+            player.itemCastPhase === 'none' &&
             player.stepCancelPhase !== 'landing_gap' &&
             !(player.attackPhase !== 'none' && player.queuedSecondAction !== null);
           const inStartRing = dragAllowedNow && this.inputMapper.isPointerInStartRadius(player.x, player.y);
           if (this.inputMapper.isDragArmed()) {
-            this.actorGraphics.lineStyle(
-              1.5,
-              player.skillCastPhase === 'holding' ? 0xfacc15 : 0x38bdf8,
-              0.55,
-            );
+            this.actorGraphics.lineStyle(1.5, 0x38bdf8, 0.55);
             this.actorGraphics.strokeCircle(interpX, interpY, startRadiusPx);
           } else if (inStartRing) {
-            const ringColor =
-              player.skillCastPhase === 'holding'
-                ? 0xfacc15
-                : player.stepCancelPhase === 'link_gap'
-                  ? 0xe879f9
-                  : 0x38bdf8;
+            const ringColor = player.stepCancelPhase === 'link_gap' ? 0xe879f9 : 0x38bdf8;
             this.actorGraphics.fillStyle(ringColor, 0.14);
             this.actorGraphics.fillCircle(interpX, interpY, startRadiusPx);
             this.actorGraphics.lineStyle(2, ringColor, 0.9);
@@ -4146,14 +4064,8 @@ export class BootPreviewScene extends Phaser.Scene {
             this.actorGraphics.lineStyle(2.5, 0xfbbf24, 0.95);
             this.actorGraphics.strokeCircle(interpX, interpY, deadzonePx + 2);
           }
-          const isHoldingShurikenNow =
-            player.skillCastId === 'coinShuriken' && player.skillCastPhase === 'holding';
           this.deadzoneLabel
-            .setText(
-              isHoldingShurikenNow
-                ? '死區：放開原地丟鏢 / 拉出觸發錢鏢走'
-                : '死區：放開取消 / 持續按住集氣',
-            )
+            .setText('死區：放開取消 / 持續按住集氣')
             .setColor('#fef08a')
             .setBackgroundColor('#0f172ad9')
             .setPosition(interpX, interpY - startRadiusPx - 6)

@@ -795,7 +795,6 @@ export class SimulationWorld {
     fighter.moveSpSpent = 0;
 
     const isShurikenInvolved =
-      comboKind === 'shuriken_step' ||
       fighter.stepCancelReturnToOrigin ||
       (fighter.queuedSecondAction?.kind === 'skill' &&
         fighter.queuedSecondAction.skillId === 'coinShuriken');
@@ -817,14 +816,14 @@ export class SimulationWorld {
       dir: moveDir,
       targetTile: { ...ray.targetTile },
       durationTicks: slideDurationTicks,
-      hasSecondAction: fighter.queuedSecondAction !== null || comboKind === 'shuriken_step',
+      hasSecondAction: fighter.queuedSecondAction !== null,
     });
     return true;
   }
 
   /**
-   * 100% deterministic snapback to origin tile after any Coin Shuriken-related 忍走
-   * (錢鏢走, 鋼鐵+錢鏢+走, 揮刀+錢鏢+走, 錢鏢+鋼鐵+走, 錢鏢+揮刀+走).
+   * 100% deterministic snapback to origin tile after any dual-action Coin Shuriken 忍走
+   * (鋼鐵+錢鏢+走, 揮刀+錢鏢+走, 道具+錢鏢+走).
    * Uses a crisp 0-SP bounce glide back to `originTile` while preserving current facing and
    * any active post-action recovery gap.
    */
@@ -2408,62 +2407,7 @@ export class SimulationWorld {
           });
           continue;
         }
-        const landedComboKind = fighter.stepCancelKind;
-        const landedOriginTile = fighter.stepCancelOriginTile
-          ? { ...fighter.stepCancelOriginTile }
-          : null;
-        const landedSlotIdx = fighter.stepCancelPostSlotIndex ?? 1;
         this.clearStepCancelTransitState(fighter);
-
-        // Single-action 錢鏢走 (shuriken_step): stay at landing tile in vulnerable 'holding' state
-        // without snapping back until the player actually throws the Coin Shuriken!
-        // (If the player clicks a throw direction or presses W on this exact tick, throw & snap back immediately.)
-        if (landedComboKind === 'shuriken_step') {
-          this.clearStepCancelPostInvuln(fighter);
-          const shurikenCfg = this.config.skills.coinShuriken;
-          const clickedDir =
-            input.shurikenThrowDir !== undefined && input.shurikenThrowDir !== null
-              ? input.shurikenThrowDir
-              : null;
-          const pressedSameKey =
-            input.skillSlotCommand !== undefined &&
-            input.skillSlotCommand !== null &&
-            input.skillSlotCommand === landedSlotIdx;
-
-          if (clickedDir !== null || pressedSameKey) {
-            const throwDir = clickedDir ?? input.facingOverride ?? fighter.facing;
-            this.releaseHeldCoinShuriken(fighter, landedSlotIdx, throwDir, currentTick);
-            if (landedOriginTile !== null) {
-              this.startStepCancelSnapback(fighter, landedOriginTile, 'shuriken_step', currentTick);
-            } else {
-              this.clearStepCancelReturnState(fighter);
-            }
-          } else {
-            fighter.skillCastPhase = 'holding';
-            fighter.skillCastSlotIndex = landedSlotIdx;
-            fighter.skillCastId = 'coinShuriken';
-            fighter.skillCastTick = 1;
-            fighter.skillCastTotalTicks = shurikenCfg.maxHoldTicks;
-            fighter.shurikenThrowBufferedDir = null;
-            if (landedOriginTile !== null) {
-              fighter.stepCancelOriginTile = landedOriginTile;
-              fighter.stepCancelReturnToOrigin = true;
-            }
-          }
-          fighter.vx = 0;
-          fighter.vy = 0;
-          if (fighter.moveKind !== 'bounce') {
-            this.clearFighterMotion(fighter);
-          }
-          motionById.set(fighter.id, {
-            kind: 'none',
-            dir: null,
-            startTick: -1,
-            startX: fighter.x,
-            startY: fighter.y,
-          });
-          continue;
-        }
 
         if (fighter.queuedSecondAction !== null) {
           const executed = this.executeQueuedSecondAction(
@@ -2616,52 +2560,22 @@ export class SimulationWorld {
             continue;
           }
 
-          // Classic single-action 錢鏢走 (shuriken_step): dragging from the character while holding
-          // launches an immune 6T 忍走 glide -> 2T landing gap -> stays in 'holding' at landing tile
-          // until the player actually throws the shuriken, then 100% deterministically snaps back to origin!
-          // Guard: once already stepped out (`stepCancelReturnToOrigin === true`), disallow chaining
-          // another free step-cancel before throwing to prevent infinite free immune gliding.
-          if (input.moveCommand !== null && !fighter.stepCancelReturnToOrigin) {
-            const launched = this.tryStartStepCancelTransit(
-              fighter,
-              input.moveCommand,
-              'shuriken_step',
-              currentTick,
-            );
-            if (launched) {
-              this.clearFighterSkillCast(fighter);
-              fighter.stepCancelPostSlotIndex = slotIdx;
-              // Fall through to Phase A movement advancement so Tick 1 of immune transit executes immediately!
-            } else {
-              fighter.skillCastTick += 1;
-              fighter.vx = 0;
-              fighter.vy = 0;
-              this.clearFighterMotion(fighter);
-              this.clearFighterCharge(fighter);
-              motionById.set(fighter.id, {
-                kind: 'none',
-                dir: null,
-                startTick: -1,
-                startX: fighter.x,
-                startY: fighter.y,
-              });
-              continue;
-            }
-          } else {
-            fighter.skillCastTick += 1;
-            fighter.vx = 0;
-            fighter.vy = 0;
-            this.clearFighterMotion(fighter);
-            this.clearFighterCharge(fighter);
-            motionById.set(fighter.id, {
-              kind: 'none',
-              dir: null,
-              startTick: -1,
-              startX: fighter.x,
-              startY: fighter.y,
-            });
-            continue;
-          }
+          // Single-action 錢鏢走 is prohibited: while holding a Coin Shuriken, the fighter remains
+          // strictly stationary (any moveCommand is ignored) until throwing via LMB / W or being scattered/killed.
+          // Dual-action shuriken 忍走 (`鋼鐵/揮刀/道具 + 錢鏢 + 走`) still snaps back to origin on throw above.
+          fighter.skillCastTick += 1;
+          fighter.vx = 0;
+          fighter.vy = 0;
+          this.clearFighterMotion(fighter);
+          this.clearFighterCharge(fighter);
+          motionById.set(fighter.id, {
+            kind: 'none',
+            dir: null,
+            startTick: -1,
+            startX: fighter.x,
+            startY: fighter.y,
+          });
+          continue;
         }
 
         if (fighter.skillCastId === 'coinShuriken' && fighter.skillCastPhase === 'startup') {
@@ -2675,8 +2589,8 @@ export class SimulationWorld {
           // Option A anti-macro & high-speed rhythm guard:
           // Prematurely mashing the SAME Coin Shuriken key during the 5T draw animation (Ticks 1..4)
           // counts toward the 3-strike 失手自爆 misfire (and carries into the 3T post-throw recovery gap).
-          // Note: Original 《忍豆風雲2》 has NO `錢鏢+鋼鐵+走` or `錢鏢+揮刀+走` chains; Coin Shuriken
-          // only initiates single-action `錢鏢走` (from holding) or serves as Action 2 of `鋼鐵/揮刀+錢鏢+走`.
+          // Note: Single-action `錢鏢走` and `錢鏢+鋼鐵/揮刀/道具+走` are disallowed; Coin Shuriken
+          // only serves as Action 2 of dual-action `鋼鐵/揮刀/道具+錢鏢+走`.
           const slotIdx = fighter.skillCastSlotIndex ?? 1;
           if (
             fighter.skillCastTick < fighter.skillCastTotalTicks &&

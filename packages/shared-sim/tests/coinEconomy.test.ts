@@ -303,12 +303,11 @@ describe('[S1.4-U3] shared-sim — 地圖金幣刷新、搶幣經濟、擊殺掉
     expect(wSelf.getCoinPickups().some((p) => p.kind === 'kill_drop')).toBe(false);
   });
 
-  it('架刀正面攔截僵直、0T 互撞彈回禁撿，以及鋼鐵走可搶幣 vs 錢鏢走滑行途中禁撿須落地破綻才撿（A2 精準版）：應精準區分守點與回彈規則', () => {
+  it('架刀正面攔截僵直、0T 互撞彈回禁撿，以及鋼鐵走可搶幣 vs 錢鏢忍走滑行途中禁撿須落地破綻才撿（A2 精準版）：應精準區分守點與回彈規則', () => {
     const config = loadDefaultGameConfig();
     const econ = config.balance.economy;
     const sc = config.balance.stepCancel;
     const steelCfg = config.skills.steel;
-    const shurikenCfg = config.skills.coinShuriken;
 
     // 1. Weapon head-on intercept at center_main (10, 7):
     // Red stands at (9, 7) guarding (10, 7) with Kunai; Blue dashes West from (12, 7) -> (9, 7)
@@ -362,13 +361,14 @@ describe('[S1.4-U3] shared-sim — 地圖金幣刷新、搶幣經濟、擊殺掉
     expect(wSteelSc.getFighter('red')!.coins).toBe(60 + econ.centerPickupCoins);
     expect(wSteelSc.getCoinPickups().find((p) => p.id === 'center_main')!.active).toBe(false);
 
-    // 4a. 錢鏢走 (W+走, snapback 忍走) gliding PAST (10, 7) from (7, 7) -> (11, 7):
+    // 4a. 鋼鐵+錢鏢+走 (dual-action snapback 忍走) gliding PAST (10, 7) from (7, 7) -> (11, 7):
     //     MUST NOT vacuum center_main mid-transit!
     const wShurikenPass = new SimulationWorld(config);
     wShurikenPass.spawnFighter({ id: 'red', team: 'red', tile: { x: 7, y: 7 }, facing: 'E', sp: 100, coins: 60 });
-    wShurikenPass.step({ red: { ...IDLE_FIGHTER_INPUT, skillSlotCommand: 1 } }); // 60 -> 50 coins
-    for (let i = 0; i < shurikenCfg.startupTicks; i += 1) wShurikenPass.step({});
-    expect(wShurikenPass.getFighter('red')!.skillCastPhase).toBe('holding');
+    wShurikenPass.step({ red: { ...IDLE_FIGHTER_INPUT, skillSlotCommand: 0 } }); // Steel Action 1
+    wShurikenPass.step({ red: { ...IDLE_FIGHTER_INPUT, skillSlotCommand: 1 } }); // Queue W (60 -> 50 coins)
+    for (let i = 0; i < steelCfg.startupTicks; i += 1) wShurikenPass.step({});
+    expect(wShurikenPass.getFighter('red')!.stepCancelPhase).toBe('link_gap');
     wShurikenPass.step({ red: { ...IDLE_FIGHTER_INPUT, moveCommand: { x: 11, y: 7 } } });
     expect(wShurikenPass.getFighter('red')!.stepCancelPhase).toBe('transit');
     expect(wShurikenPass.getFighter('red')!.stepCancelReturnToOrigin).toBe(true);
@@ -379,12 +379,13 @@ describe('[S1.4-U3] shared-sim — 地圖金幣刷新、搶幣經濟、擊殺掉
     expect(wShurikenPass.getFighter('red')!.coins).toBe(50);
     expect(wShurikenPass.getCoinPickups().find((p) => p.id === 'center_main')!.active).toBe(true);
 
-    // 4b. 錢鏢走 (W+走) landing DIRECTLY ON (10, 7):
+    // 4b. 鋼鐵+錢鏢+走 landing DIRECTLY ON (10, 7):
     //     NOT collected during immune transit (Ticks 1..6); collected ONLY upon landing in vulnerable landing_gap!
     const wShurikenLand = new SimulationWorld(config);
     wShurikenLand.spawnFighter({ id: 'red', team: 'red', tile: { x: 7, y: 7 }, facing: 'E', sp: 100, coins: 60 });
-    wShurikenLand.step({ red: { ...IDLE_FIGHTER_INPUT, skillSlotCommand: 1 } }); // 60 -> 50 coins
-    for (let i = 0; i < shurikenCfg.startupTicks; i += 1) wShurikenLand.step({});
+    wShurikenLand.step({ red: { ...IDLE_FIGHTER_INPUT, skillSlotCommand: 0 } }); // Steel Action 1
+    wShurikenLand.step({ red: { ...IDLE_FIGHTER_INPUT, skillSlotCommand: 1 } }); // Queue W (60 -> 50 coins)
+    for (let i = 0; i < steelCfg.startupTicks; i += 1) wShurikenLand.step({});
     wShurikenLand.step({ red: { ...IDLE_FIGHTER_INPUT, moveCommand: { x: 10, y: 7 } } });
     for (let i = 1; i < sc.slideDurationTicks; i += 1) {
       const s = wShurikenLand.step({});

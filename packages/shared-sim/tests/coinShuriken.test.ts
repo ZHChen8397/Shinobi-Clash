@@ -135,15 +135,15 @@ describe('[S1.4-U1] shared-sim — 忍術「錢鏢」兩段式持鏢瞄準、無
     }
     expect(world.getFighter('red')!.skillCastPhase).toBe('holding');
 
-    // Attempt to cancel holding with Q (Steel), Right-click (Weapon), or blocked move (into '#' cover) -> ALL blocked!
-    // (Note: S1.4-U2 enables valid cardinal drags with SP during holding to launch 錢鏢走, which still throws the shuriken instead of canceling it.)
+    // Attempt to cancel holding with Q (Steel), Right-click (Weapon), or any move command -> ALL blocked!
+    // (Single-action 錢鏢走 is prohibited; holding Coin Shuriken stays strictly stationary until thrown or scattered/killed.)
     world.step({ red: { ...IDLE_FIGHTER_INPUT, skillSlotCommand: 0 } });
     expect(world.getFighter('red')!.skillCastPhase).toBe('holding');
     expect(world.getFighter('red')!.skillCastId).toBe('coinShuriken');
     world.step({ red: { ...IDLE_FIGHTER_INPUT, attackCommand: true } });
     expect(world.getFighter('red')!.skillCastPhase).toBe('holding');
     expect(world.getFighter('red')!.attackPhase).toBe('none');
-    world.step({ red: { ...IDLE_FIGHTER_INPUT, moveCommand: { x: 7, y: 7 } } });
+    world.step({ red: { ...IDLE_FIGHTER_INPUT, moveCommand: { x: 7, y: 5 } } });
     expect(world.getFighter('red')!.skillCastPhase).toBe('holding');
     expect(world.getFighter('red')!.isMoving).toBe(false);
 

@@ -670,7 +670,7 @@ describe('[S0.2-U4] web-client — F3 Debug 判定框與即時遙測', () => {
     expect(formatDebugTelemetryLines(misfireSnap)[4]).toContain('錢鏢失手自爆硬直鎖定中');
   });
 
-  it('武器彈反投射物（DEF×1）與錢鏢走（ReturnOrigin）遙測：應於 HUD 與 F3 [STEPCANCEL]/[PROJ] 列準確回報', () => {
+  it('武器彈反投射物（DEF×1）與雙動作錢鏢忍走（ReturnOrigin）遙測：應於 HUD 與 F3 [STEPCANCEL]/[PROJ] 列準確回報', () => {
     const config = loadDefaultGameConfig();
     const world = new SimulationWorld(config);
     world.spawnFighter({ id: 'player_1', team: 'red', tile: { x: 4, y: 7 }, facing: 'E', weaponId: 'kunai', coins: 60 });
@@ -697,22 +697,25 @@ describe('[S0.2-U4] web-client — F3 Debug 判定框與即時遙測', () => {
         dragPreview: null,
       });
 
-    // Launch 錢鏢走 North from (4, 7) -> (4, 5) and inspect F3 [STEPCANCEL] ReturnOrigin telemetry
+    // Launch 鋼鐵+錢鏢+走 North from (4, 7) -> (4, 5) and inspect F3 [STEPCANCEL] ReturnOrigin telemetry
+    world.step({
+      player_1: { moveCommand: null, holdInDeadzone: false, facingOverride: 'E', skillSlotCommand: 0 },
+    });
     world.step({
       player_1: { moveCommand: null, holdInDeadzone: false, facingOverride: 'E', skillSlotCommand: 1 },
     });
-    for (let i = 0; i < config.skills.coinShuriken.startupTicks; i += 1) {
+    for (let i = 0; i < config.skills.steel.startupTicks; i += 1) {
       world.step({});
     }
     world.step({
       player_1: { moveCommand: { x: 4, y: 5 }, holdInDeadzone: false, facingOverride: 'N' },
     });
     const scSnap = makeSnap();
-    expect(scSnap.actor?.stepCancelKind).toBe('shuriken_step');
+    expect(scSnap.actor?.stepCancelKind).toBe('skill_skill');
     expect(scSnap.actor?.stepCancelReturnToOrigin).toBe(true);
     expect(scSnap.actor?.stepCancelOriginTile).toEqual({ x: 4, y: 7 });
-    expect(formatCompactHudLine(scSnap, false)).toContain('[忍走免疫:錢鏢走]');
-    expect(formatDebugTelemetryLines(scSnap)[7]).toContain('Kind: shuriken_step');
+    expect(formatCompactHudLine(scSnap, false)).toContain('[忍走免疫:鋼鐵錢鏢走]');
+    expect(formatDebugTelemetryLines(scSnap)[7]).toContain('Kind: skill_skill');
     expect(formatDebugTelemetryLines(scSnap)[7]).toContain('ReturnOrigin: (4,7)');
 
     // Deflect a Blue Coin Shuriken with Kunai and verify [PROJ] reports DEF×1

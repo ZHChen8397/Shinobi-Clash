@@ -305,19 +305,14 @@ describe('[S1.4-U2] shared-sim — 武器揮砍擊飛彈反與錢鏢相關忍走
     expect(wallDestroyed).toBe(true);
   });
 
-  it('單一「錢鏢走」（shuriken_step）延遲回彈：落地未丟鏢不返回原位且禁二次連滑，丟鏢瞬間才 100% 確定性彈回原地', () => {
+  it('禁止單一「錢鏢走」：持鏢待發中送出任意合法移動指令皆應嚴格忽略（不滑行、不扣技、不進忍走），僅丟鏢或遭撞可結束持鏢', () => {
     const config = loadDefaultGameConfig();
-    const sc = config.balance.stepCancel;
     const shurikenCfg = config.skills.coinShuriken;
 
-    // 1. Tactical peek-and-snapback around '#' cover at (5, 7) & (7, 5):
-    // Red starts behind cover at (4, 5), draws W, slides North 2 tiles into the open lane (4, 3) during 6T immune transit
-    // (repelling a Blue dasher crossing (4, 4) along the way!), stays at (4, 3) holding indefinitely until throwing East,
-    // and ONLY snaps back to (4, 5) upon actually throwing the Coin Shuriken!
     const world = new SimulationWorld(config);
-    world.spawnFighter({ id: 'red', team: 'red', tile: { x: 4, y: 5 }, facing: 'E', sp: 100, coins: 60 });
+    // Open row y=3 so throwing East has a clear line of sight to blue_target
+    world.spawnFighter({ id: 'red', team: 'red', tile: { x: 4, y: 3 }, facing: 'E', sp: 100, coins: 60 });
     world.spawnFighter({ id: 'blue_target', team: 'blue', tile: { x: 10, y: 3 }, facing: 'W', coins: 60 });
-    world.spawnFighter({ id: 'blue_ram', team: 'blue', tile: { x: 2, y: 4 }, facing: 'E', sp: 100 });
 
     // Draw Coin Shuriken -> 5T startup -> enters holding
     world.step({ red: { ...IDLE_FIGHTER_INPUT, skillSlotCommand: 1 } });
@@ -326,84 +321,32 @@ describe('[S1.4-U2] shared-sim — 武器揮砍擊飛彈反與錢鏢相關忍走
     }
     expect(world.getFighter('red')!.skillCastPhase).toBe('holding');
 
-    // Launch 錢鏢走 North to (4, 3) while blue_ram dashes East across (4, 4)!
-    const startSnap = world.step({
-      red: { ...IDLE_FIGHTER_INPUT, moveCommand: { x: 4, y: 3 } },
-      blue_ram: { ...IDLE_FIGHTER_INPUT, moveCommand: { x: 6, y: 4 } },
-    });
-    expect(
-      startSnap.events.some(
-        (e) =>
-          e.type === 'step_cancel_start' &&
-          e.fighterId === 'red' &&
-          e.comboKind === 'shuriken_step' &&
-          e.targetTile.x === 4 &&
-          e.targetTile.y === 3,
-      ),
-    ).toBe(true);
-    expect(world.getFighter('red')!.stepCancelPhase).toBe('transit');
-    expect(isFighterInvulnerable(world.getFighter('red')!)).toBe(true);
-
-    // Finish remaining 5 ticks of Stage 3 6T immune transit (check startSnap too since fast ease-out can collide on Tick 1)
-    let repelledRam = startSnap.events.some(
-      (e) => e.type === 'step_cancel_repel' && e.repelledId === 'blue_ram',
-    );
-    for (let i = 1; i < sc.slideDurationTicks; i += 1) {
-      const s = world.step({});
-      if (s.events.some((e) => e.type === 'step_cancel_repel' && e.repelledId === 'blue_ram')) {
-        repelledRam = true;
-      }
-    }
-    expect(repelledRam).toBe(true);
-    expect(world.getFighter('red')!.hp).toBe(100);
-    expect(world.getFighter('red')!.x).toBe(4.5);
-    expect(world.getFighter('red')!.y).toBe(3.5);
-    expect(world.getFighter('red')!.stepCancelPhase).toBe('landing_gap');
-    expect(isFighterInvulnerable(world.getFighter('red')!)).toBe(false);
-
-    // Stage 4: 2T landing_gap (NOT throwing yet)
-    for (let i = 0; i < sc.landingVulnerableTicks; i += 1) {
-      world.step({ red: { ...IDLE_FIGHTER_INPUT, facingOverride: 'E' } });
-    }
-
-    // Stage 5 without throwing: Red stays at landing tile (4.5, 3.5) in 'holding' with snapback deferred!
-    for (let i = 0; i < 45; i += 1) {
-      const holdSnap = world.step({ red: { ...IDLE_FIGHTER_INPUT, facingOverride: i % 2 === 0 ? 'E' : 'S' } });
-      expect(holdSnap.events.some((e) => e.type === 'projectile_spawn')).toBe(false);
-      expect(holdSnap.events.some((e) => e.type === 'step_cancel_snapback')).toBe(false);
+    // Attempt valid cardinal drags in all 4 directions while holding -> ALL strictly ignored!
+    const attemptedTargets: Array<{ x: number; y: number }> = [
+      { x: 4, y: 1 },
+      { x: 4, y: 5 },
+      { x: 7, y: 3 },
+      { x: 2, y: 3 },
+    ];
+    for (const target of attemptedTargets) {
+      const snap = world.step({
+        red: { ...IDLE_FIGHTER_INPUT, moveCommand: target, facingOverride: 'E' },
+      });
+      expect(snap.events.some((e) => e.type === 'step_cancel_start')).toBe(false);
+      expect(snap.events.some((e) => e.type === 'step_cancel_snapback')).toBe(false);
       const rf = world.getFighter('red')!;
       expect(rf.skillCastPhase).toBe('holding');
+      expect(rf.stepCancelPhase).toBe('none');
+      expect(rf.isMoving).toBe(false);
       expect(rf.x).toBe(4.5);
       expect(rf.y).toBe(3.5);
-      expect(rf.stepCancelReturnToOrigin).toBe(true);
-      expect(rf.stepCancelOriginTile).toEqual({ x: 4, y: 5 });
+      expect(rf.sp).toBe(100);
     }
 
-    // Anti-exploit guard: cannot chain a 2nd free 錢鏢走 while already waiting at landing tile to throw!
-    world.step({ red: { ...IDLE_FIGHTER_INPUT, moveCommand: { x: 6, y: 3 } } });
-    expect(world.getFighter('red')!.skillCastPhase).toBe('holding');
-    expect(world.getFighter('red')!.x).toBe(4.5);
-    expect(world.getFighter('red')!.y).toBe(3.5);
-
-    // NOW Red throws East -> projectile spawns at (4.5, 3.5) AND 100% deterministic snapback to (4, 5) fires immediately!
-    const throwAndSnap = world.step({ red: { ...IDLE_FIGHTER_INPUT, shurikenThrowDir: 'E' } });
-    const spawnEv = throwAndSnap.events.find((e) => e.type === 'projectile_spawn' && e.ownerId === 'red');
-    expect(spawnEv).toBeDefined();
-    if (spawnEv && spawnEv.type === 'projectile_spawn') {
-      expect(spawnEv.dir).toBe('E');
-      expect(spawnEv.x).toBe(4.5);
-      expect(spawnEv.y).toBe(3.5);
-    }
-    const snapbackEv = throwAndSnap.events.find((e) => e.type === 'step_cancel_snapback') as
-      | StepCancelSnapbackEvent
-      | undefined;
-    expect(snapbackEv).toBeDefined();
-    expect(snapbackEv!.comboKind).toBe('shuriken_step');
-    expect(snapbackEv!.fromTile).toEqual({ x: 4, y: 3 });
-    expect(snapbackEv!.originTile).toEqual({ x: 4, y: 5 });
-    expect(snapbackEv!.durationTicks).toBe(sc.shurikenReturnDurationTicks);
-
-    // Complete 3T snapback bounce & wait for projectile to hit blue_target
+    // Throwing East from holding still works cleanly in place (zero snapback, hits blue_target!)
+    const throwSnap = world.step({ red: { ...IDLE_FIGHTER_INPUT, shurikenThrowDir: 'E' } });
+    expect(throwSnap.events.some((e) => e.type === 'projectile_spawn' && e.ownerId === 'red' && e.dir === 'E')).toBe(true);
+    expect(throwSnap.events.some((e) => e.type === 'step_cancel_snapback')).toBe(false);
     let targetHit = false;
     for (let i = 0; i < 10; i += 1) {
       const s = world.step({});
@@ -411,19 +354,18 @@ describe('[S1.4-U2] shared-sim — 武器揮砍擊飛彈反與錢鏢相關忍走
         targetHit = true;
       }
     }
-    // Red returned 100% to exact origin (4.5, 5.5), paid only outbound 2 tiles SP (100 - 16 = 84), zero jam strikes!
-    const redFinal = world.getFighter('red')!;
-    expect(redFinal.x).toBe(4.5);
-    expect(redFinal.y).toBe(5.5);
-    expect(redFinal.sp).toBeCloseTo(100 - 2 * config.balance.fighter.moveSpCostPerTile, 6);
-    expect(redFinal.shurikenJamStrikes).toBe(0);
     expect(targetHit).toBe(true);
     expect(world.getFighter('blue_target')!.hp).toBe(100 - shurikenCfg.damage);
+  });
 
-    // 2. Determinism check: 10 consecutive 錢鏢走 trials across all 4 directions with varied hold delays -> 10/10 return to origin ONLY after throw!
+  it('雙動作錢鏢忍走 4 方位連續 10 次確定性延遲回彈（揮刀+錢鏢+走）：落地未丟鏢絕不提前返回，丟鏢當刻 10/10 精準彈回起衝原位', () => {
+    const config = loadDefaultGameConfig();
+    const sc = config.balance.stepCancel;
+    const shurikenCfg = config.skills.coinShuriken;
+
     const worldLoop = new SimulationWorld(config);
     worldLoop.setCoinCostEnabled(false);
-    worldLoop.spawnFighter({ id: 'p1', team: 'red', tile: { x: 10, y: 7 }, facing: 'E', sp: 100 });
+    worldLoop.spawnFighter({ id: 'p1', team: 'red', tile: { x: 10, y: 7 }, facing: 'E', weaponId: 'kunai', sp: 100 });
     const targets: Array<{ x: number; y: number; aim: Direction4; holdDelay: number }> = [
       { x: 13, y: 7, aim: 'N', holdDelay: 0 },
       { x: 7, y: 7, aim: 'S', holdDelay: 5 },
@@ -437,21 +379,33 @@ describe('[S1.4-U2] shared-sim — 武器揮砍擊飛彈反與錢鏢相關忍走
       { x: 6, y: 7, aim: 'W', holdDelay: 10 },
     ];
     for (const trial of targets) {
-      worldLoop.restoreFighterSp('p1');
+      worldLoop.resetFighterPosition('p1', 10, 7, 'E', true);
+      // 揮刀(Kunai) + 錢鏢(W) + 走
+      worldLoop.step({ p1: { ...IDLE_FIGHTER_INPUT, attackCommand: true } });
       worldLoop.step({ p1: { ...IDLE_FIGHTER_INPUT, skillSlotCommand: 1 } });
-      for (let i = 0; i < shurikenCfg.startupTicks; i += 1) {
+      for (let i = 0; i < 6; i += 1) {
+        if (worldLoop.getFighter('p1')!.stepCancelPhase === 'link_gap') break;
         worldLoop.step({});
       }
+      worldLoop.step({}); // link_gap min 2T
       worldLoop.step({ p1: { ...IDLE_FIGHTER_INPUT, moveCommand: { x: trial.x, y: trial.y } } });
-      for (let i = 1; i < sc.slideDurationTicks + sc.landingVulnerableTicks + 1; i += 1) {
+      expect(worldLoop.getFighter('p1')!.stepCancelPhase).toBe('transit');
+      // Finish transit (6T) + landing_gap (2T) + draw-coin startup (5T)
+      for (let i = 1; i < sc.slideDurationTicks + sc.landingVulnerableTicks + shurikenCfg.startupTicks + 1; i += 1) {
         worldLoop.step({});
       }
+      expect(worldLoop.getFighter('p1')!.skillCastPhase).toBe('holding');
       for (let h = 0; h < trial.holdDelay; h += 1) {
         worldLoop.step({ p1: { ...IDLE_FIGHTER_INPUT, facingOverride: trial.aim } });
         expect(worldLoop.getFighter('p1')!.x).toBe(trial.x + 0.5);
         expect(worldLoop.getFighter('p1')!.y).toBe(trial.y + 0.5);
       }
-      worldLoop.step({ p1: { ...IDLE_FIGHTER_INPUT, shurikenThrowDir: trial.aim } });
+      const snapThrow = worldLoop.step({ p1: { ...IDLE_FIGHTER_INPUT, shurikenThrowDir: trial.aim } });
+      const snapbackEv = snapThrow.events.find((e) => e.type === 'step_cancel_snapback') as
+        | StepCancelSnapbackEvent
+        | undefined;
+      expect(snapbackEv).toBeDefined();
+      expect(snapbackEv!.originTile).toEqual({ x: 10, y: 7 });
       for (let i = 0; i < sc.shurikenReturnDurationTicks + shurikenCfg.recoveryGapTicks + 1; i += 1) {
         worldLoop.step({});
       }
