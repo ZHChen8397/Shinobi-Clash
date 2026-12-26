@@ -264,16 +264,24 @@ export class ResourceHud {
               : 0;
         const canAffordCoins = canAffordSkillCoins(fighter.coins, coinCostEnabled, shurikenCfg);
         const canAffordSp = canAffordSkillCast(fighter.sp, fighter.infiniteSpTicks, shurikenCfg);
+        const isQueuedShuriken =
+          fighter.queuedSecondAction?.kind === 'skill' &&
+          fighter.queuedSecondAction.slotIndex === idx;
 
         slotEl.classList.toggle('casting', isDrawingThis);
         slotEl.classList.toggle('holding', isHoldingThis);
-        slotEl.classList.toggle('jammed', isJammed);
-        slotEl.classList.toggle('recast-gap', isLockedGap && !isJammed);
+        slotEl.classList.toggle('queued', isQueuedShuriken);
+        slotEl.classList.toggle('jammed', isJammed && !isQueuedShuriken);
+        slotEl.classList.toggle('recast-gap', isLockedGap && !isJammed && !isQueuedShuriken);
         slotEl.classList.toggle(
           'no-sp',
-          !isDrawingThis && !isHoldingThis && !isLockedGap && (!canAffordCoins || !canAffordSp),
+          !isDrawingThis &&
+            !isHoldingThis &&
+            !isLockedGap &&
+            !isQueuedShuriken &&
+            (!canAffordCoins || !canAffordSp),
         );
-        slotEl.classList.remove('queued', 'buff-active', 'cooldown');
+        slotEl.classList.remove('buff-active', 'cooldown');
 
         if (cdFillEl) {
           cdFillEl.style.height =
@@ -283,30 +291,37 @@ export class ResourceHud {
         }
         if (keyEl) {
           keyEl.textContent = isHoldingThis
-            ? '左鍵/W 丟出'
+            ? fighter.stepCancelReturnToOrigin
+              ? '點丟·彈回原位'
+              : '點丟 / 起拖忍走'
             : coinCostEnabled
               ? `W · ${shurikenCfg.coinCost}幣`
               : 'W · 免費';
         }
         if (nameEl) {
-          const holdText =
-            fighter.skillCastTotalTicks > 0
+          const holdText = fighter.stepCancelReturnToOrigin
+            ? '落點持鏢'
+            : fighter.skillCastTotalTicks > 0
               ? `持鏢 ${(
                   Math.max(0, fighter.skillCastTotalTicks - fighter.skillCastTick + 1) /
                   this.config.balance.tickRate
                 ).toFixed(1)}s`
               : '持鏢待發';
-          nameEl.textContent = isDrawingThis
-            ? `拿鏢 ${fighter.skillCastTick}/${fighter.skillCastTotalTicks}`
-            : isHoldingThis
-              ? holdText
-              : isJammed
-                ? `警示${fighter.shurikenJamStrikes}/${shurikenCfg.misfireMaxStrikes} ${slotState.cooldownTicks}T`
-                : isLockedGap
-                  ? `破綻 ${slotState.cooldownTicks}T`
-                  : !canAffordCoins
-                    ? '金幣不足'
-                    : shurikenCfg.name;
+          nameEl.textContent = isQueuedShuriken
+            ? isVanished
+              ? '遺留觸發'
+              : '預約第2動'
+            : isDrawingThis
+              ? `拿鏢 ${fighter.skillCastTick}/${fighter.skillCastTotalTicks}`
+              : isHoldingThis
+                ? holdText
+                : isJammed
+                  ? `警示${fighter.shurikenJamStrikes}/${shurikenCfg.misfireMaxStrikes} ${slotState.cooldownTicks}T`
+                  : isLockedGap
+                    ? `破綻 ${slotState.cooldownTicks}T`
+                    : !canAffordCoins
+                      ? '金幣不足'
+                      : shurikenCfg.name;
         }
         continue;
       }
@@ -382,7 +397,9 @@ export class ResourceHud {
         });
       }
       if (!isVanished && fighter.stepCancelPhase === 'transit') {
-        const combo = formatStepCancelComboLabel(fighter.stepCancelKind) || '忍走';
+        const combo =
+          formatStepCancelComboLabel(fighter.stepCancelKind, fighter.stepCancelReturnToOrigin) ||
+          '忍走';
         pills.push({ cls: 'step-cancel', text: `${combo}免疫` });
       } else if (!isVanished && fighter.stepCancelPhase === 'link_gap') {
         pills.push({ cls: 'step-gap', text: `可拖曳忍走 ${fighter.stepCancelWindowTicks + 1}T` });
@@ -405,8 +422,9 @@ export class ResourceHud {
       if (!isVanished && fighter.skillCastPhase === 'startup' && fighter.skillCastId === 'coinShuriken') {
         pills.push({ cls: 'shuriken-cast', text: `拿鏢無敵 ${fighter.skillCastTick}/${fighter.skillCastTotalTicks}` });
       } else if (!isVanished && fighter.skillCastPhase === 'holding' && fighter.skillCastId === 'coinShuriken') {
-        const holdLabel =
-          fighter.skillCastTotalTicks > 0
+        const holdLabel = fighter.stepCancelReturnToOrigin
+          ? '落點持鏢·丟即回原位'
+          : fighter.skillCastTotalTicks > 0
             ? `持鏢待發 ${(
                 Math.max(0, fighter.skillCastTotalTicks - fighter.skillCastTick + 1) / tickRate
               ).toFixed(1)}s`

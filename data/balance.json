@@ -33,13 +33,15 @@
     "interceptKnockbackTiles": 2,
     "interceptKnockbackDurationTicks": 3,
     "interceptStaggerTicks": 7,
-    "backstabMultiplier": 1.25
+    "backstabMultiplier": 1.25,
+    "deflectSpeedMultiplier": 1.0
   },
   "stepCancel": {
     "windowTicks": 8,
     "linkGapTicks": 2,
     "slideDurationTicks": 6,
     "landingVulnerableTicks": 2,
+    "shurikenReturnDurationTicks": 3,
     "slideSpeedTilesPerSec": 7.8
   },
   "economy": {

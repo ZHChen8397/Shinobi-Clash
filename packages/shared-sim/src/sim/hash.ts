@@ -121,6 +121,10 @@ export function computeWorldStateHash(snapshot: WorldSnapshot): string {
     hasher.writeBool(f.stepCancelTarget !== null);
     hasher.writeInt32(f.stepCancelTarget?.x ?? 0);
     hasher.writeInt32(f.stepCancelTarget?.y ?? 0);
+    hasher.writeBool(f.stepCancelOriginTile !== null);
+    hasher.writeInt32(f.stepCancelOriginTile?.x ?? 0);
+    hasher.writeInt32(f.stepCancelOriginTile?.y ?? 0);
+    hasher.writeBool(f.stepCancelReturnToOrigin);
     hasher.writeBool(f.queuedSecondAction !== null);
     if (f.queuedSecondAction !== null) {
       hasher.writeString(f.queuedSecondAction.kind);
@@ -128,6 +132,7 @@ export function computeWorldStateHash(snapshot: WorldSnapshot): string {
       if (f.queuedSecondAction.kind === 'skill') {
         hasher.writeInt32(f.queuedSecondAction.slotIndex);
         hasher.writeString(f.queuedSecondAction.skillId);
+        hasher.writeInt32(f.queuedSecondAction.coinPaid);
       } else {
         hasher.writeString(f.queuedSecondAction.facing ?? '');
       }

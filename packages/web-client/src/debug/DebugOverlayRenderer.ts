@@ -234,7 +234,7 @@ export class DebugOverlayRenderer {
       this.overGraphics.lineBetween(ox, oy - 4, ox, oy + 4);
     }
 
-    // 1c. Active projectiles (Coin Shuriken) swept hitbox circles & travel vector
+    // 1c. Active projectiles (Coin Shuriken) swept hitbox circles & deflected halo
     for (const proj of snapshot.projectiles) {
       const px = proj.logicX * tile;
       const py = proj.logicY * tile;
@@ -242,6 +242,10 @@ export class DebugOverlayRenderer {
       const projColor = proj.team === 'red' ? 0xfacc15 : 0x38bdf8;
       this.overGraphics.lineStyle(2, projColor, 0.95);
       this.overGraphics.strokeCircle(px, py, prPx);
+      if (proj.deflectedCount > 0) {
+        this.overGraphics.lineStyle(2, 0x22d3ee, 0.9);
+        this.overGraphics.strokeCircle(px, py, prPx + 5);
+      }
       this.overGraphics.lineStyle(1.5, 0xfef08a, 0.9);
       this.overGraphics.lineBetween(px - 3, py, px + 3, py);
       this.overGraphics.lineBetween(px, py - 3, px, py + 3);

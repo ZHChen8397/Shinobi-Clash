@@ -84,9 +84,12 @@ export function validateBalanceConfig(balance: BalanceConfig): string[] {
     balance.weaponCombat.interceptStaggerTicks > 30 ||
     !Number.isFinite(balance.weaponCombat.backstabMultiplier) ||
     balance.weaponCombat.backstabMultiplier < 1 ||
-    balance.weaponCombat.backstabMultiplier > 3
+    balance.weaponCombat.backstabMultiplier > 3 ||
+    !Number.isFinite(balance.weaponCombat.deflectSpeedMultiplier) ||
+    balance.weaponCombat.deflectSpeedMultiplier < 0.5 ||
+    balance.weaponCombat.deflectSpeedMultiplier > 2.5
   ) {
-    errors.push('weaponCombat 參數不合法（interceptKnockbackTiles 須為 1~4 格、彈退時長不得大於截停僵直、interceptStaggerTicks 須為 1~30 整數 Tick，backstabMultiplier 須介於 1~3）');
+    errors.push('weaponCombat 參數不合法（interceptKnockbackTiles 須為 1~4 格、彈退時長不得大於截停僵直、interceptStaggerTicks 須為 1~30 整數 Tick，backstabMultiplier 須介於 1~3，deflectSpeedMultiplier 須介於 0.5~2.5）');
   }
   if (
     !isPositiveInt(balance.stepCancel.windowTicks) ||
@@ -95,9 +98,11 @@ export function validateBalanceConfig(balance: BalanceConfig): string[] {
     !isPositiveInt(balance.stepCancel.slideDurationTicks) ||
     balance.stepCancel.slideDurationTicks > 30 ||
     !isPositiveInt(balance.stepCancel.landingVulnerableTicks) ||
-    balance.stepCancel.landingVulnerableTicks > 15
+    balance.stepCancel.landingVulnerableTicks > 15 ||
+    !isPositiveInt(balance.stepCancel.shurikenReturnDurationTicks) ||
+    balance.stepCancel.shurikenReturnDurationTicks > 15
   ) {
-    errors.push('stepCancel 參數不合法（windowTicks / linkGapTicks / slideDurationTicks / landingVulnerableTicks 須為合法正整數 Tick）');
+    errors.push('stepCancel 參數不合法（windowTicks / linkGapTicks / slideDurationTicks / landingVulnerableTicks / shurikenReturnDurationTicks 須為合法正整數 Tick）');
   }
   if (
     balance.economy.startingCoins < 0 ||

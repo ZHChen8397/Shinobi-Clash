@@ -667,4 +667,99 @@ describe('[S0.2-U4] web-client — F3 Debug 判定框與即時遙測', () => {
     expect(formatCompactHudLine(misfireSnap, false)).toContain('[自爆:');
     expect(formatDebugTelemetryLines(misfireSnap)[4]).toContain('錢鏢失手自爆硬直鎖定中');
   });
+
+  it('武器彈反投射物（DEF×1）與錢鏢走（ReturnOrigin）遙測：應於 HUD 與 F3 [STEPCANCEL]/[PROJ] 列準確回報', () => {
+    const config = loadDefaultGameConfig();
+    const world = new SimulationWorld(config);
+    world.spawnFighter({ id: 'player_1', team: 'red', tile: { x: 4, y: 7 }, facing: 'E', weaponId: 'kunai', coins: 60 });
+    world.spawnFighter({ id: 'blue', team: 'blue', tile: { x: 10, y: 7 }, facing: 'W', weaponId: 'kunai', coins: 60 });
+
+    const makeSnap = () =>
+      buildDebugOverlaySnapshot({
+        config,
+        fighter: world.getFighter('player_1'),
+        otherFighters: [world.getFighter('blue')!],
+        projectiles: world.getProjectiles(),
+        coinCostEnabled: world.isCoinCostEnabled(),
+        alpha: 0,
+        simHz: 30,
+        renderFps: 60,
+        tick: world.getTick(),
+        ticksExecuted: 1,
+        droppedMs: 0,
+        stateHash: world.getStateHash(),
+        pointer: null,
+        dragArmed: false,
+        dragStartRadiusTiles: config.balance.fighter.dragStartRadiusTiles,
+        dragDeadzoneTiles: config.balance.fighter.dragDeadzoneTiles,
+        dragPreview: null,
+      });
+
+    // Launch 錢鏢走 North from (4, 7) -> (4, 5) and inspect F3 [STEPCANCEL] ReturnOrigin telemetry
+    world.step({
+      player_1: { moveCommand: null, holdInDeadzone: false, facingOverride: 'E', skillSlotCommand: 1 },
+    });
+    for (let i = 0; i < config.skills.coinShuriken.startupTicks; i += 1) {
+      world.step({});
+    }
+    world.step({
+      player_1: { moveCommand: { x: 4, y: 5 }, holdInDeadzone: false, facingOverride: 'N' },
+    });
+    const scSnap = makeSnap();
+    expect(scSnap.actor?.stepCancelKind).toBe('shuriken_step');
+    expect(scSnap.actor?.stepCancelReturnToOrigin).toBe(true);
+    expect(scSnap.actor?.stepCancelOriginTile).toEqual({ x: 4, y: 7 });
+    expect(formatCompactHudLine(scSnap, false)).toContain('[忍走免疫:錢鏢走]');
+    expect(formatDebugTelemetryLines(scSnap)[7]).toContain('Kind: shuriken_step');
+    expect(formatDebugTelemetryLines(scSnap)[7]).toContain('ReturnOrigin: (4,7)');
+
+    // Deflect a Blue Coin Shuriken with Kunai and verify [PROJ] reports DEF×1
+    const worldDef = new SimulationWorld(config);
+    worldDef.spawnFighter({ id: 'player_1', team: 'red', tile: { x: 2, y: 1 }, facing: 'E', weaponId: 'kunai' });
+    worldDef.spawnFighter({ id: 'blue', team: 'blue', tile: { x: 10, y: 1 }, facing: 'W', coins: 60 });
+    worldDef.step({
+      blue: { moveCommand: null, holdInDeadzone: false, facingOverride: 'W', skillSlotCommand: 1 },
+    });
+    for (let i = 0; i < config.skills.coinShuriken.startupTicks - 1; i += 1) {
+      worldDef.step({});
+    }
+    worldDef.step({
+      blue: { moveCommand: null, holdInDeadzone: false, facingOverride: 'W', shurikenThrowDir: 'W' },
+    });
+    let deflectedSnap = null;
+    for (let i = 0; i < 10; i += 1) {
+      const p = worldDef.getProjectiles()[0];
+      const swing = p !== undefined && p.team === 'blue' && p.x <= 7.5 && worldDef.getFighter('player_1')!.attackPhase === 'none';
+      const s = worldDef.step({
+        player_1: swing
+          ? { moveCommand: null, holdInDeadzone: false, facingOverride: 'E', attackCommand: true }
+          : { moveCommand: null, holdInDeadzone: false, facingOverride: 'E' },
+      });
+      if (s.events.some((e) => e.type === 'projectile_deflect')) {
+        deflectedSnap = buildDebugOverlaySnapshot({
+          config,
+          fighter: worldDef.getFighter('player_1'),
+          otherFighters: [worldDef.getFighter('blue')!],
+          projectiles: worldDef.getProjectiles(),
+          coinCostEnabled: worldDef.isCoinCostEnabled(),
+          alpha: 0,
+          simHz: 30,
+          renderFps: 60,
+          tick: worldDef.getTick(),
+          ticksExecuted: 1,
+          droppedMs: 0,
+          stateHash: worldDef.getStateHash(),
+          pointer: null,
+          dragArmed: false,
+          dragStartRadiusTiles: config.balance.fighter.dragStartRadiusTiles,
+          dragDeadzoneTiles: config.balance.fighter.dragDeadzoneTiles,
+          dragPreview: null,
+        });
+        break;
+      }
+    }
+    expect(deflectedSnap).not.toBeNull();
+    expect(deflectedSnap!.projectiles[0]?.deflectedCount).toBe(1);
+    expect(formatDebugTelemetryLines(deflectedSnap!)[8]).toContain('DEF×1');
+  });
 });

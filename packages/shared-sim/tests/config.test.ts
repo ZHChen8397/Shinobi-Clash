@@ -110,6 +110,10 @@ describe('[S0.1] shared-sim — 資料驅動設定與驗證', () => {
     badWeaponCombat.weaponCombat.backstabMultiplier = 0.5;
     expect(validateBalanceConfig(badWeaponCombat).length).toBeGreaterThan(0);
 
+    const badDeflectSpeed = structuredClone(config.balance);
+    badDeflectSpeed.weaponCombat.deflectSpeedMultiplier = 0.1;
+    expect(validateBalanceConfig(badDeflectSpeed).length).toBeGreaterThan(0);
+
     const badStepCancelGap = structuredClone(config.balance);
     badStepCancelGap.stepCancel.linkGapTicks = 0;
     expect(validateBalanceConfig(badStepCancelGap).length).toBeGreaterThan(0);
@@ -117,6 +121,10 @@ describe('[S0.1] shared-sim — 資料驅動設定與驗證', () => {
     const badStepCancelLand = structuredClone(config.balance);
     badStepCancelLand.stepCancel.landingVulnerableTicks = 0;
     expect(validateBalanceConfig(badStepCancelLand).length).toBeGreaterThan(0);
+
+    const badShurikenReturn = structuredClone(config.balance);
+    badShurikenReturn.stepCancel.shurikenReturnDurationTicks = 0;
+    expect(validateBalanceConfig(badShurikenReturn).length).toBeGreaterThan(0);
 
     const badSkills = structuredClone(config.skills);
     badSkills.coinShuriken.knockbackTiles = 1;

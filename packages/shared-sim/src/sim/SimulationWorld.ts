@@ -83,6 +83,7 @@ function cloneFighter(fighter: FighterState): FighterState {
     attackHitTargetIds: [...fighter.attackHitTargetIds],
     skillSlots: fighter.skillSlots.map((slot) => ({ ...slot })),
     stepCancelTarget: fighter.stepCancelTarget ? { ...fighter.stepCancelTarget } : null,
+    stepCancelOriginTile: fighter.stepCancelOriginTile ? { ...fighter.stepCancelOriginTile } : null,
     queuedSecondAction: cloneQueuedAction(fighter.queuedSecondAction),
   };
 }
@@ -141,6 +142,11 @@ function cloneEvent(event: WorldEvent): WorldEvent {
         ...event,
         hitTile: event.hitTile ? { ...event.hitTile } : null,
       };
+    case 'projectile_deflect':
+      return {
+        ...event,
+        hitTile: { ...event.hitTile },
+      };
     case 'shuriken_jam':
       return { ...event };
     case 'shuriken_misfire':
@@ -164,6 +170,12 @@ function cloneEvent(event: WorldEvent): WorldEvent {
       return {
         ...event,
         returnTile: { ...event.returnTile },
+      };
+    case 'step_cancel_snapback':
+      return {
+        ...event,
+        fromTile: { ...event.fromTile },
+        originTile: { ...event.originTile },
       };
   }
 }
@@ -357,6 +369,11 @@ export class SimulationWorld {
     fighter.stepCancelTarget = null;
   }
 
+  private clearStepCancelReturnState(fighter: FighterState): void {
+    fighter.stepCancelOriginTile = null;
+    fighter.stepCancelReturnToOrigin = false;
+  }
+
   private clearStepCancelPostInvuln(fighter: FighterState): void {
     fighter.stepCancelPostInvulnTicks = 0;
     fighter.stepCancelPostInvulnTotalTicks = 0;
@@ -366,6 +383,7 @@ export class SimulationWorld {
 
   private clearAllStepCancelState(fighter: FighterState): void {
     this.clearStepCancelTransitState(fighter);
+    this.clearStepCancelReturnState(fighter);
     this.clearStepCancelPostInvuln(fighter);
     fighter.queuedSecondAction = null;
   }
@@ -376,20 +394,28 @@ export class SimulationWorld {
     firstKind: StepCancelFirstActionKind,
     currentTick: number,
   ): boolean {
-    if (fighter.queuedSecondAction !== null) {
+    if (fighter.queuedSecondAction !== null || fighter.stepCancelReturnToOrigin) {
       return false;
     }
 
     const { maxSp, lowSpWarningRatio } = this.config.balance.fighter;
 
     if (input.skillSlotCommand !== undefined && input.skillSlotCommand !== null) {
-      const res = validateQueueSecondSkill(fighter, input.skillSlotCommand, this.config.skills);
+      const res = validateQueueSecondSkill(
+        fighter,
+        input.skillSlotCommand,
+        this.config.skills,
+        this.coinCostEnabled,
+      );
       if (res.ok && res.skillId !== undefined) {
         const skillCfg = this.config.skills[res.skillId];
-        // Prepay Action 2 SP immediately so remaining SP accurately caps the upcoming 忍走 drag range
-        // and guarantees legacy respawn trigger never fizzles from low SP.
+        // Prepay Action 2 SP & coins immediately so remaining SP accurately caps the upcoming 忍走 drag range
+        // and guarantees legacy respawn trigger never fizzles from low SP/coins.
+        // Note: strictly isolated from Coin Shuriken's same-key anti-macro counter (`shurikenJamStrikes`).
         const spCost = computeSkillSpCost(fighter.infiniteSpTicks, skillCfg);
+        const coinCost = computeSkillCoinCost(this.coinCostEnabled, skillCfg);
         fighter.sp = clampResource(fighter.sp - spCost, maxSp);
+        fighter.coins = Math.max(0, fighter.coins - coinCost);
         fighter.lowSpWarning = isLowSpWarning(fighter.sp, maxSp, lowSpWarningRatio);
 
         const action: QueuedSecondAction = {
@@ -397,6 +423,7 @@ export class SimulationWorld {
           slotIndex: input.skillSlotCommand,
           skillId: res.skillId,
           spPaid: spCost,
+          coinPaid: coinCost,
         };
         const comboKind = classifyStepCancelCombo(firstKind, action);
         fighter.queuedSecondAction = action;
@@ -410,7 +437,22 @@ export class SimulationWorld {
         });
         return true;
       }
-      if (res.reason === 'insufficient_sp' && res.skillId !== undefined) {
+      if (res.reason === 'insufficient_coins' && res.skillId !== undefined) {
+        const skillCfg = this.config.skills[res.skillId];
+        this.tickEvents.push({
+          type: 'skill_cast_denied',
+          tick: currentTick,
+          fighterId: fighter.id,
+          slotIndex: input.skillSlotCommand,
+          skillId: res.skillId,
+          reason: 'insufficient_coins',
+          requiredSp: computeSkillSpCost(fighter.infiniteSpTicks, skillCfg),
+          currentSp: fighter.sp,
+          requiredCoins: res.requiredCoins ?? computeSkillCoinCost(this.coinCostEnabled, skillCfg),
+          currentCoins: fighter.coins,
+          remainingCooldownTicks: 0,
+        });
+      } else if (res.reason === 'insufficient_sp' && res.skillId !== undefined) {
         this.tickEvents.push({
           type: 'skill_cast_denied',
           tick: currentTick,
@@ -546,11 +588,19 @@ export class SimulationWorld {
     fighter.moveSpCostTotal = totalSpCost;
     fighter.moveSpSpent = 0;
 
+    const isShurikenInvolved =
+      comboKind === 'shuriken_step' ||
+      fighter.stepCancelReturnToOrigin ||
+      (fighter.queuedSecondAction?.kind === 'skill' &&
+        fighter.queuedSecondAction.skillId === 'coinShuriken');
+
     fighter.stepCancelPhase = 'transit';
     fighter.stepCancelKind = comboKind;
     fighter.stepCancelTimerTicks = 0;
     fighter.stepCancelWindowTicks = 0;
     fighter.stepCancelTarget = null;
+    fighter.stepCancelOriginTile = { x: curTileX, y: curTileY };
+    fighter.stepCancelReturnToOrigin = isShurikenInvolved;
     this.clearFighterCharge(fighter);
 
     this.tickEvents.push({
@@ -561,7 +611,77 @@ export class SimulationWorld {
       dir: moveDir,
       targetTile: { ...ray.targetTile },
       durationTicks: slideDurationTicks,
-      hasSecondAction: fighter.queuedSecondAction !== null,
+      hasSecondAction: fighter.queuedSecondAction !== null || comboKind === 'shuriken_step',
+    });
+    return true;
+  }
+
+  /**
+   * 100% deterministic snapback to origin tile after any Coin Shuriken-related 忍走
+   * (錢鏢走, 鋼鐵+錢鏢+走, 揮刀+錢鏢+走, 錢鏢+鋼鐵+走, 錢鏢+揮刀+走).
+   * Uses a crisp 0-SP bounce glide back to `originTile` while preserving current facing and
+   * any active post-action recovery gap.
+   */
+  private startStepCancelSnapback(
+    fighter: FighterState,
+    originTile: TileCoord,
+    comboKind: StepCancelComboKind,
+    currentTick: number,
+  ): boolean {
+    const minTileX = 1;
+    const maxTileX = Math.max(1, this.config.map.width - 2);
+    const minTileY = 1;
+    const maxTileY = Math.max(1, this.config.map.height - 2);
+    const fromTile: TileCoord = {
+      x: clampInt(Math.floor(fighter.x), minTileX, maxTileX),
+      y: clampInt(Math.floor(fighter.y), minTileY, maxTileY),
+    };
+    const safeOrigin: TileCoord = isTileWalkable(this.config.map, originTile.x, originTile.y)
+      ? { x: originTile.x, y: originTile.y }
+      : fromTile;
+
+    this.clearStepCancelReturnState(fighter);
+
+    if (fromTile.x === safeOrigin.x && fromTile.y === safeOrigin.y) {
+      return false;
+    }
+
+    const diffX = safeOrigin.x - fromTile.x;
+    const diffY = safeOrigin.y - fromTile.y;
+    const bounceDir: Direction4 =
+      Math.abs(diffX) >= Math.abs(diffY)
+        ? diffX > 0
+          ? 'E'
+          : 'W'
+        : diffY > 0
+          ? 'S'
+          : 'N';
+    const returnDurationTicks = this.config.balance.stepCancel.shurikenReturnDurationTicks;
+
+    fighter.vx = 0;
+    fighter.vy = 0;
+    this.clearFighterCharge(fighter);
+    fighter.isMoving = true;
+    fighter.moveKind = 'bounce';
+    fighter.moveStartTick = currentTick;
+    fighter.moveDir = bounceDir;
+    fighter.moveStartX = fighter.x;
+    fighter.moveStartY = fighter.y;
+    fighter.moveTargetX = safeOrigin.x + 0.5;
+    fighter.moveTargetY = safeOrigin.y + 0.5;
+    fighter.moveElapsedTicks = 0;
+    fighter.moveDurationTicks = returnDurationTicks;
+    fighter.moveSpCostTotal = 0;
+    fighter.moveSpSpent = 0;
+
+    this.tickEvents.push({
+      type: 'step_cancel_snapback',
+      tick: currentTick,
+      fighterId: fighter.id,
+      comboKind,
+      fromTile,
+      originTile: safeOrigin,
+      durationTicks: returnDurationTicks,
     });
     return true;
   }
@@ -579,11 +699,89 @@ export class SimulationWorld {
 
     if (action.kind === 'skill') {
       const slot = fighter.skillSlots[action.slotIndex];
-      if (!slot || slot.skillId !== 'steel') {
+      if (!slot) {
+        this.clearStepCancelReturnState(fighter);
+        return false;
+      }
+
+      if (slot.skillId === 'coinShuriken') {
+        const shurikenCfg = this.config.skills.coinShuriken;
+        if (shurikenCfg.cooldownTicks > 0 && slot.cooldownTicks > 0) {
+          this.clearStepCancelReturnState(fighter);
+          this.tickEvents.push({
+            type: 'skill_cast_denied',
+            tick: currentTick,
+            fighterId: fighter.id,
+            slotIndex: slot.slotIndex,
+            skillId: slot.skillId,
+            reason: 'on_cooldown',
+            requiredSp: computeSkillSpCost(fighter.infiniteSpTicks, shurikenCfg),
+            currentSp: fighter.sp,
+            requiredCoins: action.coinPaid,
+            currentCoins: fighter.coins,
+            remainingCooldownTicks: slot.cooldownTicks,
+          });
+          this.tickEvents.push({
+            type: 'step_cancel_second_action',
+            tick: currentTick,
+            fighterId: fighter.id,
+            action: { ...action },
+            fromRespawn,
+            executed: false,
+            reason: 'on_cooldown',
+          });
+          return false;
+        }
+
+        if (facingOverride !== null) {
+          fighter.facing = facingOverride;
+        }
+        // Coins & SP were already prepaid when Action 2 was queued (isolated from same-key jam counter).
+        this.clearFighterMotion(fighter);
+        this.clearFighterCharge(fighter);
+        fighter.shurikenJamStrikes = 0;
+        if (!fromStepCancelLanding || fromRespawn) {
+          this.clearStepCancelReturnState(fighter);
+        }
+
+        fighter.skillCastPhase = 'startup';
+        fighter.skillCastSlotIndex = slot.slotIndex;
+        fighter.skillCastId = 'coinShuriken';
+        fighter.skillCastTick = 1;
+        fighter.skillCastTotalTicks = shurikenCfg.startupTicks;
+        fighter.skillCastSpPaid = action.spPaid;
+        fighter.vx = 0;
+        fighter.vy = 0;
+
+        this.tickEvents.push({
+          type: 'skill_cast_start',
+          tick: currentTick,
+          fighterId: fighter.id,
+          slotIndex: slot.slotIndex,
+          skillId: 'coinShuriken',
+          spCost: action.spPaid,
+          coinCost: action.coinPaid,
+          startupTicks: shurikenCfg.startupTicks,
+        });
+        this.tickEvents.push({
+          type: 'step_cancel_second_action',
+          tick: currentTick,
+          fighterId: fighter.id,
+          action: { ...action },
+          fromRespawn,
+          executed: true,
+          reason: 'ok',
+        });
+        return true;
+      }
+
+      if (slot.skillId !== 'steel') {
+        this.clearStepCancelReturnState(fighter);
         return false;
       }
       const steelCfg = this.config.skills.steel;
       if (steelCfg.cooldownTicks > 0 && slot.cooldownTicks > 0) {
+        this.clearStepCancelReturnState(fighter);
         this.tickEvents.push({
           type: 'skill_cast_denied',
           tick: currentTick,
@@ -614,8 +812,8 @@ export class SimulationWorld {
       this.clearFighterMotion(fighter);
       this.clearFighterCharge(fighter);
 
-      if (fromStepCancelLanding && !fromRespawn) {
-        // Stage 5 after a completed 忍走 transit: enters 8T free-move Steel invulnerability (max 2 moves),
+      if (fromStepCancelLanding && !fromRespawn && !fighter.stepCancelReturnToOrigin) {
+        // Stage 5 after a completed non-shuriken 忍走 transit: enters 8T free-move Steel invulnerability (max 2 moves),
         // enabling authentic 《忍豆風雲2》 L-shaped / Z-shaped invincible dash follow-ups!
         fighter.steelBuffTicks = steelCfg.durationTicks;
         fighter.steelBuffTotalTicks = steelCfg.durationTicks;
@@ -627,6 +825,9 @@ export class SimulationWorld {
         fighter.vx = 0;
         fighter.vy = 0;
       } else {
+        if (!fromStepCancelLanding || fromRespawn) {
+          this.clearStepCancelReturnState(fighter);
+        }
         fighter.skillCastPhase = 'startup';
         fighter.skillCastSlotIndex = slot.slotIndex;
         fighter.skillCastId = 'steel';
@@ -662,6 +863,7 @@ export class SimulationWorld {
     // Queued weapon slash (SP already prepaid when queued; spRefundOnHit still refunds `action.spPaid` on hit)
     const weapon = this.config.weapons[fighter.weaponId];
     if (fighter.attackCooldownTicks > 0) {
+      this.clearStepCancelReturnState(fighter);
       this.tickEvents.push({
         type: 'step_cancel_second_action',
         tick: currentTick,
@@ -672,6 +874,9 @@ export class SimulationWorld {
         reason: 'on_cooldown',
       });
       return false;
+    }
+    if (!fromStepCancelLanding || fromRespawn) {
+      this.clearStepCancelReturnState(fighter);
     }
 
     const attackDir = facingOverride ?? action.facing ?? fighter.facing;
@@ -1076,6 +1281,8 @@ export class SimulationWorld {
       stepCancelTimerTicks: 0,
       stepCancelWindowTicks: 0,
       stepCancelTarget: null,
+      stepCancelOriginTile: null,
+      stepCancelReturnToOrigin: false,
       queuedSecondAction: null,
       stepCancelPostInvulnTicks: 0,
       stepCancelPostInvulnTotalTicks: 0,
@@ -1326,8 +1533,9 @@ export class SimulationWorld {
       this.clearFighterAttack(fighter);
       this.clearFighterSkillCast(fighter);
       this.clearFighterSteelBuff(fighter);
-      // Classic 忍走 legacy trigger: clear transit/gap state on kill while preserving `queuedSecondAction` for respawn!
+      // Classic 忍走 legacy trigger: clear transit/gap/snapback state on kill while preserving `queuedSecondAction` for respawn!
       this.clearStepCancelTransitState(fighter);
+      this.clearStepCancelReturnState(fighter);
       this.clearStepCancelPostInvuln(fighter);
       fighter.vx = 0;
       fighter.vy = 0;
@@ -1357,8 +1565,9 @@ export class SimulationWorld {
       this.clearFighterCharge(fighter);
       this.clearFighterAttack(fighter);
       this.clearFighterSkillCast(fighter);
-      // Classic 忍走 legacy trigger: clear transit/gap state on scatter vanish while preserving `queuedSecondAction`!
+      // Classic 忍走 legacy trigger: clear transit/gap/snapback state on scatter vanish while preserving `queuedSecondAction`!
       this.clearStepCancelTransitState(fighter);
+      this.clearStepCancelReturnState(fighter);
       this.clearStepCancelPostInvuln(fighter);
       fighter.vx = 0;
       fighter.vy = 0;
@@ -1430,6 +1639,7 @@ export class SimulationWorld {
     this.clearFighterAttack(fighter);
     this.clearFighterSkillCast(fighter);
     this.clearStepCancelTransitState(fighter);
+    this.clearStepCancelReturnState(fighter);
     this.clearStepCancelPostInvuln(fighter);
     fighter.attackCooldownTicks = 0;
     fighter.attackCooldownTotalTicks = 0;
@@ -1760,8 +1970,11 @@ export class SimulationWorld {
         continue;
       }
 
-      // Stage 4: 忍走 landing vulnerable gap ([抵達落點瞬間：極短可命中窗口]) -> auto-fires Stage 5 queuedSecondAction
+      // Stage 4: 忍走 landing vulnerable gap ([抵達落點瞬間：極短可命中窗口]) -> auto-fires Stage 5 action
       if (fighter.stepCancelPhase === 'landing_gap') {
+        if (input.facingOverride !== null) {
+          fighter.facing = input.facingOverride;
+        }
         if (fighter.stepCancelTimerTicks > 0) {
           fighter.stepCancelTimerTicks -= 1;
           fighter.vx = 0;
@@ -1777,7 +1990,63 @@ export class SimulationWorld {
           });
           continue;
         }
+        const landedComboKind = fighter.stepCancelKind;
+        const landedOriginTile = fighter.stepCancelOriginTile
+          ? { ...fighter.stepCancelOriginTile }
+          : null;
+        const landedSlotIdx = fighter.stepCancelPostSlotIndex ?? 1;
         this.clearStepCancelTransitState(fighter);
+
+        // Single-action 錢鏢走 (shuriken_step): stay at landing tile in vulnerable 'holding' state
+        // without snapping back until the player actually throws the Coin Shuriken!
+        // (If the player clicks a throw direction or presses W on this exact tick, throw & snap back immediately.)
+        if (landedComboKind === 'shuriken_step') {
+          this.clearStepCancelPostInvuln(fighter);
+          const shurikenCfg = this.config.skills.coinShuriken;
+          const clickedDir =
+            input.shurikenThrowDir !== undefined && input.shurikenThrowDir !== null
+              ? input.shurikenThrowDir
+              : null;
+          const pressedSameKey =
+            input.skillSlotCommand !== undefined &&
+            input.skillSlotCommand !== null &&
+            input.skillSlotCommand === landedSlotIdx;
+
+          if (clickedDir !== null || pressedSameKey) {
+            const throwDir = clickedDir ?? input.facingOverride ?? fighter.facing;
+            this.releaseHeldCoinShuriken(fighter, landedSlotIdx, throwDir, currentTick);
+            if (landedOriginTile !== null) {
+              this.startStepCancelSnapback(fighter, landedOriginTile, 'shuriken_step', currentTick);
+            } else {
+              this.clearStepCancelReturnState(fighter);
+            }
+          } else {
+            fighter.skillCastPhase = 'holding';
+            fighter.skillCastSlotIndex = landedSlotIdx;
+            fighter.skillCastId = 'coinShuriken';
+            fighter.skillCastTick = 1;
+            fighter.skillCastTotalTicks = shurikenCfg.maxHoldTicks;
+            fighter.shurikenThrowBufferedDir = null;
+            if (landedOriginTile !== null) {
+              fighter.stepCancelOriginTile = landedOriginTile;
+              fighter.stepCancelReturnToOrigin = true;
+            }
+          }
+          fighter.vx = 0;
+          fighter.vy = 0;
+          if (fighter.moveKind !== 'bounce') {
+            this.clearFighterMotion(fighter);
+          }
+          motionById.set(fighter.id, {
+            kind: 'none',
+            dir: null,
+            startTick: -1,
+            startX: fighter.x,
+            startY: fighter.y,
+          });
+          continue;
+        }
+
         if (fighter.queuedSecondAction !== null) {
           const executed = this.executeQueuedSecondAction(
             fighter,
@@ -1798,6 +2067,8 @@ export class SimulationWorld {
             });
             continue;
           }
+        } else {
+          this.clearStepCancelReturnState(fighter);
         }
         // Denied Action 2 or Stage 5 free-move Steel: fall through cleanly
       }
@@ -1854,8 +2125,9 @@ export class SimulationWorld {
             });
             continue;
           }
-          // Link window expired without a drag-release: execute the already-prepaid Action 2 in place (0 wasted SP!)
+          // Link window expired without a drag-release: execute the already-prepaid Action 2 in place (0 wasted SP/coins, no snapback!)
           this.clearStepCancelTransitState(fighter);
+          this.clearStepCancelReturnState(fighter);
           if (fighter.queuedSecondAction !== null) {
             const executed = this.executeQueuedSecondAction(
               fighter,
@@ -1900,7 +2172,65 @@ export class SimulationWorld {
 
           if (clickedDir !== null || pressedSameKey || holdExpired) {
             const throwDir = clickedDir ?? input.facingOverride ?? fighter.facing;
+            const shouldReturn = fighter.stepCancelReturnToOrigin;
+            const originTile = fighter.stepCancelOriginTile
+              ? { ...fighter.stepCancelOriginTile }
+              : null;
             this.releaseHeldCoinShuriken(fighter, slotIdx, throwDir, currentTick);
+            if (shouldReturn && originTile !== null) {
+              this.startStepCancelSnapback(fighter, originTile, 'shuriken_step', currentTick);
+            } else {
+              this.clearStepCancelReturnState(fighter);
+            }
+            fighter.vx = 0;
+            fighter.vy = 0;
+            if (fighter.moveKind !== 'bounce') {
+              this.clearFighterMotion(fighter);
+            }
+            this.clearFighterCharge(fighter);
+            motionById.set(fighter.id, {
+              kind: 'none',
+              dir: null,
+              startTick: -1,
+              startX: fighter.x,
+              startY: fighter.y,
+            });
+            continue;
+          }
+
+          // Classic single-action 錢鏢走 (shuriken_step): dragging from the character while holding
+          // launches an immune 6T 忍走 glide -> 2T landing gap -> stays in 'holding' at landing tile
+          // until the player actually throws the shuriken, then 100% deterministically snaps back to origin!
+          // Guard: once already stepped out (`stepCancelReturnToOrigin === true`), disallow chaining
+          // another free step-cancel before throwing to prevent infinite free immune gliding.
+          if (input.moveCommand !== null && !fighter.stepCancelReturnToOrigin) {
+            const launched = this.tryStartStepCancelTransit(
+              fighter,
+              input.moveCommand,
+              'shuriken_step',
+              currentTick,
+            );
+            if (launched) {
+              this.clearFighterSkillCast(fighter);
+              fighter.stepCancelPostSlotIndex = slotIdx;
+              // Fall through to Phase A movement advancement so Tick 1 of immune transit executes immediately!
+            } else {
+              fighter.skillCastTick += 1;
+              fighter.vx = 0;
+              fighter.vy = 0;
+              this.clearFighterMotion(fighter);
+              this.clearFighterCharge(fighter);
+              motionById.set(fighter.id, {
+                kind: 'none',
+                dir: null,
+                startTick: -1,
+                startX: fighter.x,
+                startY: fighter.y,
+              });
+              continue;
+            }
+          } else {
+            fighter.skillCastTick += 1;
             fighter.vx = 0;
             fighter.vy = 0;
             this.clearFighterMotion(fighter);
@@ -1914,20 +2244,6 @@ export class SimulationWorld {
             });
             continue;
           }
-
-          fighter.skillCastTick += 1;
-          fighter.vx = 0;
-          fighter.vy = 0;
-          this.clearFighterMotion(fighter);
-          this.clearFighterCharge(fighter);
-          motionById.set(fighter.id, {
-            kind: 'none',
-            dir: null,
-            startTick: -1,
-            startX: fighter.x,
-            startY: fighter.y,
-          });
-          continue;
         }
 
         if (fighter.skillCastId === 'coinShuriken' && fighter.skillCastPhase === 'startup') {
@@ -1941,6 +2257,8 @@ export class SimulationWorld {
           // Option A anti-macro & high-speed rhythm guard:
           // Prematurely mashing the SAME Coin Shuriken key during the 5T draw animation (Ticks 1..4)
           // counts toward the 3-strike 失手自爆 misfire (and carries into the 3T post-throw recovery gap).
+          // Note: Original 《忍豆風雲2》 has NO `錢鏢+鋼鐵+走` or `錢鏢+揮刀+走` chains; Coin Shuriken
+          // only initiates single-action `錢鏢走` (from holding) or serves as Action 2 of `鋼鐵/揮刀+錢鏢+走`.
           const slotIdx = fighter.skillCastSlotIndex ?? 1;
           if (
             fighter.skillCastTick < fighter.skillCastTotalTicks &&
@@ -1974,10 +2292,21 @@ export class SimulationWorld {
 
             if (bufferedDir !== null || pressedSameKeyOnReady) {
               const throwDir = bufferedDir ?? input.facingOverride ?? fighter.facing;
+              const shouldReturn = fighter.stepCancelReturnToOrigin;
+              const originTile = fighter.stepCancelOriginTile
+                ? { ...fighter.stepCancelOriginTile }
+                : null;
               this.releaseHeldCoinShuriken(fighter, slotIdx, throwDir, currentTick);
+              if (shouldReturn && originTile !== null) {
+                this.startStepCancelSnapback(fighter, originTile, 'shuriken_step', currentTick);
+              } else {
+                this.clearStepCancelReturnState(fighter);
+              }
             } else {
               // Transition to vulnerable 'holding' state: player holds indefinitely (maxHoldTicks = 0)
-              // until manually throwing via LMB direction / W, or interrupted by scatter / kill!
+              // until manually throwing via LMB direction / W (or interrupted by scatter / kill).
+              // If this cast followed a 忍走 (`stepCancelReturnToOrigin === true`), stay at the landing tile
+              // and defer snapback until the player actually throws the Coin Shuriken!
               fighter.skillCastPhase = 'holding';
               fighter.skillCastTick = 1;
               fighter.skillCastTotalTicks = this.config.skills.coinShuriken.maxHoldTicks;
@@ -1987,7 +2316,9 @@ export class SimulationWorld {
 
           fighter.vx = 0;
           fighter.vy = 0;
-          this.clearFighterMotion(fighter);
+          if (fighter.moveKind !== 'bounce') {
+            this.clearFighterMotion(fighter);
+          }
           this.clearFighterCharge(fighter);
           motionById.set(fighter.id, {
             kind: 'none',
@@ -1999,23 +2330,21 @@ export class SimulationWorld {
           continue;
         }
 
-        const castSkillCfg = this.config.skills[fighter.skillCastId];
-        // S1.4-U2 will unlock coinShuriken step-cancel (100% return-to-origin); in U1 keep step-cancel queueing on Steel.
-        if (
-          castSkillCfg.id === 'steel' &&
-          castSkillCfg.stepCancelable &&
-          fighter.skillCastTick < fighter.skillCastTotalTicks
-        ) {
-          this.tryQueueSecondAction(fighter, input, 'skill', currentTick);
-        }
+        if (fighter.skillCastId === 'steel' && fighter.skillCastPhase === 'startup') {
+          const castSkillCfg = this.config.skills.steel;
+          if (
+            castSkillCfg.stepCancelable &&
+            !fighter.stepCancelReturnToOrigin &&
+            fighter.skillCastTick < fighter.skillCastTotalTicks
+          ) {
+            this.tryQueueSecondAction(fighter, input, 'skill', currentTick);
+          }
 
-        fighter.skillCastTick += 1;
-        if (fighter.skillCastTick > fighter.skillCastTotalTicks) {
-          const completedSlotIndex = fighter.skillCastSlotIndex;
-          const completedSkillId = fighter.skillCastId;
-          this.clearFighterSkillCast(fighter);
+          fighter.skillCastTick += 1;
+          if (fighter.skillCastTick > fighter.skillCastTotalTicks) {
+            const completedSlotIndex = fighter.skillCastSlotIndex;
+            this.clearFighterSkillCast(fighter);
 
-          if (completedSkillId === 'steel') {
             const steelCfg = this.config.skills.steel;
             const effectiveLockoutTicks = Math.max(
               steelCfg.cooldownTicks,
@@ -2039,34 +2368,48 @@ export class SimulationWorld {
               durationTicks: steelCfg.durationTicks,
               cooldownTicks: effectiveLockoutTicks,
             });
-          }
 
-          // Allow simultaneous Action 2 + Move on the exact cast completion tick (first tick of Stage 2 link_gap)
-          if (
-            castSkillCfg.id === 'steel' &&
-            castSkillCfg.stepCancelable &&
-            fighter.queuedSecondAction === null &&
-            input.moveCommand !== null &&
-            (input.skillSlotCommand !== null || input.attackCommand === true)
-          ) {
-            this.tryQueueSecondAction(fighter, input, 'skill', currentTick);
-          }
-
-          // If Action 2 is armed, transition into Stage 2 vulnerable link_gap (8T drag window, min 2T vulnerable)
-          if (fighter.queuedSecondAction !== null) {
-            if (input.moveCommand !== null) {
-              fighter.stepCancelTarget = { ...input.moveCommand };
+            // Allow simultaneous Action 2 + Move on the exact cast completion tick (first tick of Stage 2 link_gap)
+            if (
+              castSkillCfg.stepCancelable &&
+              !fighter.stepCancelReturnToOrigin &&
+              fighter.queuedSecondAction === null &&
+              input.moveCommand !== null &&
+              (input.skillSlotCommand !== null || input.attackCommand === true)
+            ) {
+              this.tryQueueSecondAction(fighter, input, 'skill', currentTick);
             }
-            const linkGapTicks = this.config.balance.stepCancel.linkGapTicks;
-            const windowTicks = this.config.balance.stepCancel.windowTicks;
-            fighter.stepCancelPhase = 'link_gap';
-            fighter.stepCancelKind = classifyStepCancelCombo('skill', fighter.queuedSecondAction);
-            // Current completion tick serves as vulnerable tick 1 of both linkGapTicks and windowTicks
-            fighter.stepCancelTimerTicks = Math.max(0, linkGapTicks - 1);
-            fighter.stepCancelWindowTicks = Math.max(
-              windowTicks - 1,
-              fighter.stepCancelTimerTicks,
-            );
+
+            // If Action 2 is armed, transition into Stage 2 vulnerable link_gap (8T drag window, min 2T vulnerable)
+            if (fighter.queuedSecondAction !== null) {
+              if (input.moveCommand !== null) {
+                fighter.stepCancelTarget = { ...input.moveCommand };
+              }
+              const linkGapTicks = this.config.balance.stepCancel.linkGapTicks;
+              const windowTicks = this.config.balance.stepCancel.windowTicks;
+              fighter.stepCancelPhase = 'link_gap';
+              fighter.stepCancelKind = classifyStepCancelCombo('skill', fighter.queuedSecondAction);
+              // Current completion tick serves as vulnerable tick 1 of both linkGapTicks and windowTicks
+              fighter.stepCancelTimerTicks = Math.max(0, linkGapTicks - 1);
+              fighter.stepCancelWindowTicks = Math.max(
+                windowTicks - 1,
+                fighter.stepCancelTimerTicks,
+              );
+              fighter.vx = 0;
+              fighter.vy = 0;
+              this.clearFighterMotion(fighter);
+              this.clearFighterCharge(fighter);
+              motionById.set(fighter.id, {
+                kind: 'none',
+                dir: null,
+                startTick: -1,
+                startX: fighter.x,
+                startY: fighter.y,
+              });
+              continue;
+            }
+            // Fall through: no Action 2 armed -> fighter can immediately act normally on completion tick
+          } else {
             fighter.vx = 0;
             fighter.vy = 0;
             this.clearFighterMotion(fighter);
@@ -2080,37 +2423,29 @@ export class SimulationWorld {
             });
             continue;
           }
-          // Fall through: no Action 2 armed -> fighter can immediately act normally on completion tick
-        } else {
-          fighter.vx = 0;
-          fighter.vy = 0;
-          this.clearFighterMotion(fighter);
-          this.clearFighterCharge(fighter);
-          motionById.set(fighter.id, {
-            kind: 'none',
-            dir: null,
-            startTick: -1,
-            startX: fighter.x,
-            startY: fighter.y,
-          });
-          continue;
         }
       }
 
-      // Active weapon attack FSM progression (startup -> active -> recovery / early recovery cancel / 揮刀+鋼鐵+走)
+      // Active weapon attack FSM progression (startup -> active -> recovery / early recovery cancel / 揮刀+鋼鐵或錢鏢+走)
       if (fighter.attackPhase !== 'none' && fighter.attackWeaponId !== null) {
         const activeWeapon = this.config.weapons[fighter.attackWeaponId];
         const wasStepCancelOpen = fighter.attackStepCancelOpen;
 
-        if (activeWeapon.stepCancelable && input.skillSlotCommand !== undefined && input.skillSlotCommand !== null) {
+        if (
+          activeWeapon.stepCancelable &&
+          !fighter.stepCancelReturnToOrigin &&
+          input.skillSlotCommand !== undefined &&
+          input.skillSlotCommand !== null
+        ) {
           this.tryQueueSecondAction(fighter, input, 'weapon', currentTick);
         }
 
         // Single-action 揮刀+走 (Option A): cancels weapon recovery early into a NORMAL offensive dash (no immunity, no repel).
-        // True immune 忍走 requires a dual-action chain (e.g., 揮刀+鋼鐵+走).
+        // True immune 忍走 requires a dual-action chain (e.g., 揮刀+鋼鐵+走, 揮刀+錢鏢+走).
         if (
           wasStepCancelOpen &&
           activeWeapon.stepCancelable &&
+          !fighter.stepCancelReturnToOrigin &&
           fighter.queuedSecondAction === null &&
           input.moveCommand !== null
         ) {
@@ -3193,6 +3528,165 @@ export class SimulationWorld {
             bestToi = toi;
             bestTarget = target;
           }
+        }
+
+        // Weapon active-frame projectile deflect (苦無 1-tile / 太刀 3-tile cleave):
+        // Reflects enemy Coin Shuriken along the blade's attackDir, transfers ownership & team,
+        // and refunds full weapon SP (if not already refunded this swing).
+        // Rear-hit causality guard ensures a projectile striking the fighter's body strictly before
+        // reaching their front blade cells still deals normal damage instead of deflecting.
+        let bestDeflect: {
+          deflector: FighterState;
+          weaponId: WeaponId;
+          attackDir: Direction4;
+          toi: number;
+          hitTile: TileCoord;
+          impactX: number;
+          impactY: number;
+        } | null = null;
+
+        for (const deflectorId of sortedIds) {
+          const deflector = this.fighters.get(deflectorId);
+          if (
+            !deflector ||
+            deflector.team === proj.team ||
+            deflector.respawnTicks > 0 ||
+            deflector.staggerTicks > 0 ||
+            deflector.attackPhase !== 'active' ||
+            deflector.attackWeaponId === null ||
+            deflector.attackDir === null
+          ) {
+            continue;
+          }
+          const weaponCfg = this.config.weapons[deflector.attackWeaponId];
+          if (!weaponCfg.canDeflectProjectile) continue;
+
+          const originTile: TileCoord = {
+            x: Math.floor(deflector.x),
+            y: Math.floor(deflector.y),
+          };
+          const hitRes = resolveWeaponHitTiles(
+            originTile,
+            deflector.attackDir,
+            weaponCfg,
+            this.config.map,
+          );
+          if (hitRes.activeTiles.length === 0) continue;
+
+          const deflectSweep = computeSweptCircleTilesUnionImpact(
+            proj.prevX,
+            proj.prevY,
+            nextX,
+            nextY,
+            proj.radius,
+            hitRes.activeTiles,
+          );
+          if (!deflectSweep || deflectSweep.toi > maxToi + 1e-9) continue;
+
+          // Causality guard: if projectile hits the deflector's body strictly before the blade, no deflect
+          const bodyToi = computeSweptCircleImpactTime(
+            proj.prevX,
+            proj.prevY,
+            nextX,
+            nextY,
+            deflector.prevX,
+            deflector.prevY,
+            deflector.x,
+            deflector.y,
+            proj.radius + deflector.radius,
+          );
+          if (bodyToi !== null && bodyToi < deflectSweep.toi - 1e-9) {
+            continue;
+          }
+
+          if (bestDeflect === null || deflectSweep.toi < bestDeflect.toi - 1e-9) {
+            bestDeflect = {
+              deflector,
+              weaponId: weaponCfg.id,
+              attackDir: deflector.attackDir,
+              toi: deflectSweep.toi,
+              hitTile: deflectSweep.hitTile,
+              impactX: deflectSweep.impactX,
+              impactY: deflectSweep.impactY,
+            };
+          }
+        }
+
+        if (
+          bestDeflect !== null &&
+          (bestTarget === null ||
+            bestDeflect.toi <= bestToi + 1e-9 ||
+            bestTarget.id === bestDeflect.deflector.id)
+        ) {
+          const { deflector, weaponId, attackDir, hitTile, impactX, impactY } = bestDeflect;
+          const weaponCfg = this.config.weapons[weaponId];
+          const previousOwnerId = proj.ownerId;
+          const previousDir = proj.dir;
+          const newDir = attackDir;
+          const prevHorizontal = previousDir === 'E' || previousDir === 'W';
+          const newHorizontal = newDir === 'E' || newDir === 'W';
+
+          // Align orthogonal 90° Katana flank deflections cleanly onto the struck walkable tile's
+          // cardinal centerline so the redirected shuriken flies down the exact grid lane without wall clipping.
+          let deflectX = impactX;
+          let deflectY = impactY;
+          if (prevHorizontal !== newHorizontal) {
+            if (newHorizontal) {
+              deflectY = normalizeZero(hitTile.y + 0.5);
+            } else {
+              deflectX = normalizeZero(hitTile.x + 0.5);
+            }
+          }
+
+          const newStep = directionToStep(newDir);
+          const shurikenCfg = this.config.skills.coinShuriken;
+          const maxDeflectedSpeed = shurikenCfg.speedTilesPerSec * 2.5;
+          const newSpeed = Math.min(
+            maxDeflectedSpeed,
+            speedTilesPerSec * this.config.balance.weaponCombat.deflectSpeedMultiplier,
+          );
+
+          proj.ownerId = deflector.id;
+          proj.team = deflector.team;
+          proj.dir = newDir;
+          proj.x = deflectX;
+          proj.y = deflectY;
+          proj.prevX = deflectX;
+          proj.prevY = deflectY;
+          proj.vx = normalizeZero(newStep.dx * newSpeed);
+          proj.vy = normalizeZero(newStep.dy * newSpeed);
+          proj.traveledTiles = 0;
+          proj.deflectedCount += 1;
+
+          // Full weapon SP refund on successful projectile deflect (once per swing)
+          let spRefunded = 0;
+          if (weaponCfg.spRefundOnHit && !deflector.attackRefunded) {
+            if (deflector.attackSpPaid > 0 && deflector.respawnTicks === 0) {
+              const prevSp = deflector.sp;
+              deflector.sp = clampResource(deflector.sp + deflector.attackSpPaid, maxSp);
+              spRefunded = normalizeZero(deflector.sp - prevSp);
+            }
+            deflector.attackRefunded = true;
+          }
+
+          this.tickEvents.push({
+            type: 'projectile_deflect',
+            tick: currentTick,
+            projectileId: proj.id,
+            kind: proj.kind,
+            previousOwnerId,
+            newOwnerId: deflector.id,
+            weaponId,
+            previousDir,
+            newDir,
+            hitTile: { ...hitTile },
+            spRefunded,
+            deflectedCount: proj.deflectedCount,
+            x: deflectX,
+            y: deflectY,
+          });
+          survivingProjectiles.push(proj);
+          continue;
         }
 
         if (bestTarget !== null) {

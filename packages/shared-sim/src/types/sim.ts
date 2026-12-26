@@ -11,12 +11,13 @@ export type StepCancelPhase = 'none' | 'link_gap' | 'transit' | 'landing_gap';
 export type StepCancelComboKind =
   | 'none'
   | 'weapon_step'
+  | 'shuriken_step'
   | 'skill_skill'
   | 'skill_weapon'
   | 'weapon_skill';
 
 export type QueuedSecondAction =
-  | { kind: 'skill'; slotIndex: number; skillId: SkillId; spPaid: number }
+  | { kind: 'skill'; slotIndex: number; skillId: SkillId; spPaid: number; coinPaid: number }
   | { kind: 'weapon'; facing: Direction4 | null; spPaid: number };
 
 export interface SkillSlotState {
@@ -127,6 +128,10 @@ export interface FighterState {
   stepCancelWindowTicks: number;
   /** Pre-buffered cardinal target tile latched during Action 1 or Stage 2 link_gap. */
   stepCancelTarget: TileCoord | null;
+  /** Origin tile recorded when a 忍走 transit begins; used by Coin Shuriken 忍走 for 100% deterministic snapback. */
+  stepCancelOriginTile: TileCoord | null;
+  /** True when the active 忍走 involves Coin Shuriken and MUST 100% deterministically bounce back to `stepCancelOriginTile`. */
+  stepCancelReturnToOrigin: boolean;
   /** Armed second action for dual-action 忍走; preserved across scatter/kill respawn for classic legacy trigger. */
   queuedSecondAction: QueuedSecondAction | null;
   /** Remaining ticks of Stage 5 post-忍走 free-move Steel invulnerability (8T; allows L/Z invincible dash). */
@@ -381,6 +386,23 @@ export interface ProjectileDestroyEvent {
   y: number;
 }
 
+export interface ProjectileDeflectEvent {
+  type: 'projectile_deflect';
+  tick: number;
+  projectileId: string;
+  kind: ProjectileKind;
+  previousOwnerId: string;
+  newOwnerId: string;
+  weaponId: WeaponId;
+  previousDir: Direction4;
+  newDir: Direction4;
+  hitTile: TileCoord;
+  spRefunded: number;
+  deflectedCount: number;
+  x: number;
+  y: number;
+}
+
 export interface ShurikenJamEvent {
   type: 'shuriken_jam';
   tick: number;
@@ -445,6 +467,16 @@ export interface StepCancelRepelEvent {
   returnTile: TileCoord;
 }
 
+export interface StepCancelSnapbackEvent {
+  type: 'step_cancel_snapback';
+  tick: number;
+  fighterId: string;
+  comboKind: StepCancelComboKind;
+  fromTile: TileCoord;
+  originTile: TileCoord;
+  durationTicks: number;
+}
+
 export type WorldEvent =
   | DashHitEvent
   | DashClashEvent
@@ -460,12 +492,14 @@ export type WorldEvent =
   | ProjectileSpawnEvent
   | ProjectileHitEvent
   | ProjectileDestroyEvent
+  | ProjectileDeflectEvent
   | ShurikenJamEvent
   | ShurikenMisfireEvent
   | StepCancelQueuedEvent
   | StepCancelStartEvent
   | StepCancelSecondActionEvent
-  | StepCancelRepelEvent;
+  | StepCancelRepelEvent
+  | StepCancelSnapbackEvent;
 
 export interface SpawnFighterParams {
   id: string;

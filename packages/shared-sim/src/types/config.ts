@@ -48,6 +48,8 @@ export interface BalanceConfig {
     interceptStaggerTicks: number;
     /** Damage multiplier for weapon backstab (`attackDir === target.facing`); set 1.0 to disable. */
     backstabMultiplier: number;
+    /** Speed multiplier applied when a weapon deflects an enemy projectile (default 1.0 = keeps original speed). */
+    deflectSpeedMultiplier: number;
   };
   stepCancel: {
     /** Grace window in ticks after Action 1 ends to commit a step-cancel move when Action 2 is armed. */
@@ -58,6 +60,8 @@ export interface BalanceConfig {
     slideDurationTicks: number;
     /** Mandatory vulnerable ticks in Stage 4 (落地短破綻) before Action 2 triggers (or control resumes). */
     landingVulnerableTicks: number;
+    /** Deterministic bounce-back duration in ticks to origin tile after Coin Shuriken-related 忍走 (100% return-to-origin). */
+    shurikenReturnDurationTicks: number;
     slideSpeedTilesPerSec: number;
   };
   economy: {

@@ -174,6 +174,8 @@ export interface DebugActorTelemetry {
   stepCancelTimerTicks: number;
   stepCancelWindowTicks: number;
   stepCancelTarget: TileCoord | null;
+  stepCancelOriginTile: TileCoord | null;
+  stepCancelReturnToOrigin: boolean;
   queuedSecondAction: QueuedSecondAction | null;
   stepCancelPostInvulnTicks: number;
   stepCancelPostMovesLeft: number;
@@ -243,6 +245,7 @@ export interface DebugProjectileBox {
   radius: number;
   traveledTiles: number;
   maxRangeTiles: number;
+  deflectedCount: number;
 }
 
 export interface DebugOverlaySnapshot {
@@ -429,6 +432,7 @@ export function buildDebugOverlaySnapshot(
     radius: proj.radius,
     traveledTiles: proj.traveledTiles,
     maxRangeTiles: proj.maxRangeTiles,
+    deflectedCount: proj.deflectedCount,
   }));
   const coinCostEnabled = params.coinCostEnabled ?? config.balance.economy.coinCostEnabled;
 
@@ -509,7 +513,7 @@ export function buildDebugOverlaySnapshot(
         : fighter.stepCancelPostInvulnTicks > 0
           ? `忍走第2段鋼鐵無敵(${fighter.stepCancelPostInvulnTicks}T/餘${fighter.stepCancelPostMovesLeft}衝)`
           : fighter.stepCancelPhase === 'transit'
-          ? `${formatStepCancelComboLabel(fighter.stepCancelKind) || '忍走'}免疫中(${fighter.moveDir ?? fighter.facing})`
+          ? `${formatStepCancelComboLabel(fighter.stepCancelKind, fighter.stepCancelReturnToOrigin) || '忍走'}免疫中(${fighter.moveDir ?? fighter.facing})`
           : fighter.stepCancelPhase === 'link_gap'
             ? `忍走銜接空檔(${fighter.stepCancelTimerTicks}T/窗${fighter.stepCancelWindowTicks}T)`
             : fighter.stepCancelPhase === 'landing_gap'
@@ -622,6 +626,8 @@ export function buildDebugOverlaySnapshot(
       stepCancelTimerTicks: fighter.stepCancelTimerTicks,
       stepCancelWindowTicks: fighter.stepCancelWindowTicks,
       stepCancelTarget: fighter.stepCancelTarget ? { ...fighter.stepCancelTarget } : null,
+      stepCancelOriginTile: fighter.stepCancelOriginTile ? { ...fighter.stepCancelOriginTile } : null,
+      stepCancelReturnToOrigin: fighter.stepCancelReturnToOrigin,
       queuedSecondAction: fighter.queuedSecondAction ? { ...fighter.queuedSecondAction } : null,
       stepCancelPostInvulnTicks: fighter.stepCancelPostInvulnTicks,
       stepCancelPostMovesLeft: fighter.stepCancelPostMovesLeft,
@@ -700,7 +706,7 @@ export function formatCompactHudLine(
         : actor && actor.stepCancelPostInvulnTicks > 0
           ? ` [鋼鐵無敵衝 ${actor.stepCancelPostInvulnTicks}T]`
           : actor && actor.stepCancelPhase === 'transit'
-          ? ` [忍走免疫:${formatStepCancelComboLabel(actor.stepCancelKind) || 'SC'}]`
+          ? ` [忍走免疫:${formatStepCancelComboLabel(actor.stepCancelKind, actor.stepCancelReturnToOrigin) || 'SC'}]`
           : actor && actor.stepCancelPhase === 'link_gap'
             ? ` [銜接空檔:${actor.stepCancelTimerTicks}T]`
             : actor && actor.stepCancelPhase === 'landing_gap'
@@ -869,7 +875,10 @@ export function formatDebugTelemetryLines(snapshot: DebugOverlaySnapshot): strin
     actor.stepCancelPostInvulnTicks > 0
       ? ` | PostInvuln: ${actor.stepCancelPostInvulnTicks}T(M:${actor.stepCancelPostMovesLeft})`
       : '';
-  const lineStepCancel = `[STEPCANCEL] Phase: ${scPhaseTag} | Kind: ${actor.stepCancelKind} | Gap: ${actor.stepCancelTimerTicks}T | Win: ${actor.stepCancelWindowTicks}T | 2nd: ${queuedStr} | Target: ${scTargetStr}${postStr}`;
+  const returnStr = actor.stepCancelReturnToOrigin
+    ? ` | ReturnOrigin: ${actor.stepCancelOriginTile ? `(${actor.stepCancelOriginTile.x},${actor.stepCancelOriginTile.y})` : 'ARMED'}`
+    : '';
+  const lineStepCancel = `[STEPCANCEL] Phase: ${scPhaseTag} | Kind: ${actor.stepCancelKind} | Gap: ${actor.stepCancelTimerTicks}T | Win: ${actor.stepCancelWindowTicks}T | 2nd: ${queuedStr} | Target: ${scTargetStr}${postStr}${returnStr}`;
 
   const projSummary =
     snapshot.projectiles.length > 0
@@ -877,7 +886,7 @@ export function formatDebugTelemetryLines(snapshot: DebugOverlaySnapshot): strin
           .slice(0, 3)
           .map(
             (p) =>
-              `${p.id}(${p.team[0]?.toUpperCase() ?? '?'}:${p.dir} ${p.traveledTiles.toFixed(1)}/${p.maxRangeTiles > 0 ? p.maxRangeTiles : 'INF'})`,
+              `${p.id}(${p.team[0]?.toUpperCase() ?? '?'}:${p.dir}${p.deflectedCount > 0 ? ` DEF×${p.deflectedCount}` : ''} ${p.traveledTiles.toFixed(1)}/${p.maxRangeTiles > 0 ? p.maxRangeTiles : 'INF'})`,
           )
           .join(', ')
       : 'NONE';
