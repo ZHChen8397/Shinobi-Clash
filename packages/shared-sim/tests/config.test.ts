@@ -126,6 +126,14 @@ describe('[S0.1] shared-sim — 資料驅動設定與驗證', () => {
     badShurikenReturn.stepCancel.shurikenReturnDurationTicks = 0;
     expect(validateBalanceConfig(badShurikenReturn).length).toBeGreaterThan(0);
 
+    const badEconomyRadius = structuredClone(config.balance);
+    badEconomyRadius.economy.pickupRadiusTiles = 0.6;
+    expect(validateBalanceConfig(badEconomyRadius).length).toBeGreaterThan(0);
+
+    const badEconomyDespawn = structuredClone(config.balance);
+    badEconomyDespawn.economy.killDropDespawnTicks = 0;
+    expect(validateBalanceConfig(badEconomyDespawn).length).toBeGreaterThan(0);
+
     const badSkills = structuredClone(config.skills);
     badSkills.coinShuriken.knockbackTiles = 1;
     expect(validateSkillsConfig(badSkills).length).toBeGreaterThan(0);

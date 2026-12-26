@@ -3,6 +3,7 @@ import {
   IDLE_FIGHTER_INPUT,
   type ApplyHitParams,
   type ApplyHitResult,
+  type CoinPickupState,
   type FighterInput,
   type FighterState,
   type MoveKind,
@@ -15,6 +16,13 @@ import {
   type WorldEvent,
   type WorldSnapshot,
 } from '../types/sim.js';
+import {
+  canFighterCollectCoinPickup,
+  computeRespawnCoins,
+  createInitialMapCoinPickups,
+  oppositeTeam,
+  resolveKillDropTile,
+} from './coinEconomy.js';
 import {
   canAffordSkillCoins,
   computeProjectileWallImpact,
@@ -90,6 +98,13 @@ function cloneFighter(fighter: FighterState): FighterState {
 
 function cloneProjectile(proj: ProjectileState): ProjectileState {
   return { ...proj };
+}
+
+function cloneCoinPickup(pickup: CoinPickupState): CoinPickupState {
+  return {
+    ...pickup,
+    tile: { ...pickup.tile },
+  };
 }
 
 function cloneEvent(event: WorldEvent): WorldEvent {
@@ -177,6 +192,26 @@ function cloneEvent(event: WorldEvent): WorldEvent {
         fromTile: { ...event.fromTile },
         originTile: { ...event.originTile },
       };
+    case 'coin_pickup_collected':
+      return {
+        ...event,
+        tile: { ...event.tile },
+      };
+    case 'coin_pickup_respawn':
+      return {
+        ...event,
+        tile: { ...event.tile },
+      };
+    case 'coin_drop_spawn':
+      return {
+        ...event,
+        tile: { ...event.tile },
+      };
+    case 'coin_drop_despawn':
+      return {
+        ...event,
+        tile: { ...event.tile },
+      };
   }
 }
 
@@ -241,6 +276,10 @@ export class SimulationWorld {
   private readonly fighters = new Map<string, FighterState>();
   private projectiles: ProjectileState[] = [];
   private nextProjectileSeq = 1;
+  private coinPickups: CoinPickupState[] = [];
+  private nextCoinDropSeq = 1;
+  private isStepping = false;
+  private readonly tickSpawnedDropIds = new Set<string>();
   private coinCostEnabled: boolean;
   private readonly teamKills: Record<TeamId, number> = { red: 0, blue: 0 };
   private tickEvents: WorldEvent[] = [];
@@ -253,6 +292,7 @@ export class SimulationWorld {
     this.rngState = this.initialRngSeed;
     this.coinCostEnabled = config.balance.economy.coinCostEnabled;
     this.walkableTiles = collectWalkableTiles(config.map);
+    this.coinPickups = createInitialMapCoinPickups(config.map, config.balance.economy);
   }
 
   getTick(): number {
@@ -291,6 +331,17 @@ export class SimulationWorld {
     this.projectiles = [];
   }
 
+  getCoinPickups(): CoinPickupState[] {
+    return this.coinPickups.map(cloneCoinPickup);
+  }
+
+  resetCoinPickups(resetSeq = false): void {
+    this.coinPickups = createInitialMapCoinPickups(this.config.map, this.config.balance.economy);
+    if (resetSeq) {
+      this.nextCoinDropSeq = 1;
+    }
+  }
+
   getTeamKills(): Record<TeamId, number> {
     return { red: this.teamKills.red, blue: this.teamKills.blue };
   }
@@ -303,6 +354,7 @@ export class SimulationWorld {
     this.teamKills.red = 0;
     this.teamKills.blue = 0;
     this.projectiles = [];
+    this.resetCoinPickups(resetRng);
     for (const fighter of this.fighters.values()) {
       fighter.kills = 0;
       fighter.deaths = 0;
@@ -1558,6 +1610,15 @@ export class SimulationWorld {
         victimTeam: fighter.team,
         teamKills: { red: this.teamKills.red, blue: this.teamKills.blue },
       });
+
+      const isSelfKill = params.sourceId === fighter.id;
+      const killDropCoins = this.config.balance.economy.killDropCoins;
+      if (!isSelfKill && killDropCoins > 0) {
+        this.spawnKillDropCoinBag(
+          fighter,
+          isEnemyAttacker && attacker ? attacker.id : null,
+        );
+      }
     } else if (params.vanishOnNonLethalHit && damageDealt > 0) {
       vanished = true;
       respawnTicksApplied = this.config.balance.dashCollision.vanishRespawnTicks;
@@ -1595,6 +1656,57 @@ export class SimulationWorld {
       remainingHp: fighter.hp,
       remainingSp: fighter.sp,
     };
+  }
+
+  private spawnKillDropCoinBag(victim: FighterState, killerId: string | null): CoinPickupState {
+    const economy = this.config.balance.economy;
+    const tile = resolveKillDropTile(
+      this.config.map,
+      victim.x,
+      victim.y,
+      victim.prevX,
+      victim.prevY,
+    );
+    const id = `drop_${this.nextCoinDropSeq}`;
+    this.nextCoinDropSeq += 1;
+    const x = normalizeZero(tile.x + 0.5);
+    const y = normalizeZero(tile.y + 0.5);
+    const eligibleTeam = oppositeTeam(victim.team);
+    const pickup: CoinPickupState = {
+      id,
+      kind: 'kill_drop',
+      tile,
+      x,
+      y,
+      radius: economy.pickupRadiusTiles,
+      coins: economy.killDropCoins,
+      active: true,
+      respawnTicks: 0,
+      respawnTotalTicks: 0,
+      despawnTicks: economy.killDropDespawnTicks,
+      despawnTotalTicks: economy.killDropDespawnTicks,
+      spawnTick: this.tick,
+      droppedById: victim.id,
+      eligibleTeam,
+    };
+    this.coinPickups.push(pickup);
+    if (this.isStepping) {
+      this.tickSpawnedDropIds.add(id);
+    }
+    this.tickEvents.push({
+      type: 'coin_drop_spawn',
+      tick: this.tick,
+      pickupId: id,
+      victimId: victim.id,
+      killerId,
+      eligibleTeam,
+      coins: pickup.coins,
+      tile: { ...tile },
+      x,
+      y,
+      despawnTicks: pickup.despawnTicks,
+    });
+    return pickup;
   }
 
   private performDeterministicRespawn(fighter: FighterState, currentTick: number): void {
@@ -1651,6 +1763,7 @@ export class SimulationWorld {
     fighter.invulnerableTicks = this.config.balance.dashCollision.respawnInvulnerableTicks;
 
     const { maxHp, maxSp, lowSpWarningRatio } = this.config.balance.fighter;
+    const respawnCoins = computeRespawnCoins(fighter.coins, reason, this.config.balance.economy);
     if (reason === 'kill') {
       fighter.hp = maxHp;
       fighter.sp = maxSp;
@@ -1658,7 +1771,7 @@ export class SimulationWorld {
       fighter.infiniteSpTicks = 0;
       this.clearFighterSteelBuff(fighter);
       this.resetFighterSkillCooldowns(fighter);
-      fighter.coins = Math.max(fighter.coins, this.config.balance.economy.respawnMinCoins);
+      fighter.coins = respawnCoins.coins;
     }
     fighter.lowSpWarning = isLowSpWarning(fighter.sp, maxSp, lowSpWarningRatio);
 
@@ -1668,6 +1781,8 @@ export class SimulationWorld {
       fighterId: fighter.id,
       reason,
       tile: { ...tile },
+      coinsAfterRespawn: fighter.coins,
+      minCoinsApplied: respawnCoins.minCoinsApplied,
     });
 
     // Classic 忍走 legacy trigger: if a second action was queued when scattered or killed, auto-execute it on respawn!
@@ -1837,6 +1952,17 @@ export class SimulationWorld {
 
   step(inputsByFighter: Readonly<Record<string, FighterInput>> = {}): WorldSnapshot {
     this.tickEvents = [];
+    this.tickSpawnedDropIds.clear();
+    this.isStepping = true;
+    try {
+      return this.stepInternal(inputsByFighter);
+    } finally {
+      this.isStepping = false;
+      this.tickSpawnedDropIds.clear();
+    }
+  }
+
+  private stepInternal(inputsByFighter: Readonly<Record<string, FighterInput>>): WorldSnapshot {
     const currentTick = this.tick;
     const fighterCfg = this.config.balance.fighter;
     const chargeCfg = this.config.balance.charge;
@@ -3808,7 +3934,95 @@ export class SimulationWorld {
       this.projectiles = survivingProjectiles;
     }
 
-    // Phase C: Tick down active status timers, transition finished step-cancel transits to Stage 4 landing_gap, & refresh warning flags
+    // Phase B4: Continuous swept-circle coin pickup collection (fixed center/wing bags & kill-drop bags).
+    // Kill-drop bags created on this exact tick (`tickSpawnedDropIds`) land visibly on the ground and
+    // become collectable starting next tick so dash-kills don't instantaneously vacuum drops on frame 0.
+    const collectedMapPickupIds = new Set<string>();
+    if (this.coinPickups.length > 0) {
+      const pickupCandidates: Array<{ fighterId: string; pickupId: string; toi: number }> = [];
+      for (const pickup of this.coinPickups) {
+        if (!pickup.active || this.tickSpawnedDropIds.has(pickup.id)) continue;
+        for (const id of sortedIds) {
+          const fighter = this.fighters.get(id);
+          if (!fighter) continue;
+          const activeMoveKind = motionById.get(id)?.kind ?? fighter.moveKind;
+          if (!canFighterCollectCoinPickup(fighter, pickup, activeMoveKind)) continue;
+          const toi = computeSweptCircleImpactTime(
+            fighter.prevX,
+            fighter.prevY,
+            fighter.x,
+            fighter.y,
+            pickup.x,
+            pickup.y,
+            pickup.x,
+            pickup.y,
+            fighter.radius + pickup.radius,
+          );
+          if (toi !== null) {
+            pickupCandidates.push({ fighterId: fighter.id, pickupId: pickup.id, toi });
+          }
+        }
+      }
+
+      if (pickupCandidates.length > 0) {
+        pickupCandidates.sort((a, b) => {
+          if (Math.abs(a.toi - b.toi) > 1e-9) return a.toi - b.toi;
+          const cmpPickup = a.pickupId.localeCompare(b.pickupId);
+          return cmpPickup !== 0 ? cmpPickup : a.fighterId.localeCompare(b.fighterId);
+        });
+
+        const pickupById = new Map<string, CoinPickupState>();
+        for (const p of this.coinPickups) {
+          pickupById.set(p.id, p);
+        }
+
+        const claimedPickupIds = new Set<string>();
+        const removedDropIds = new Set<string>();
+
+        for (const cand of pickupCandidates) {
+          if (claimedPickupIds.has(cand.pickupId)) continue;
+          const pickup = pickupById.get(cand.pickupId);
+          const fighter = this.fighters.get(cand.fighterId);
+          if (!pickup || !fighter) continue;
+          const activeMoveKind = motionById.get(cand.fighterId)?.kind ?? fighter.moveKind;
+          if (!canFighterCollectCoinPickup(fighter, pickup, activeMoveKind)) continue;
+
+          claimedPickupIds.add(pickup.id);
+          fighter.coins = Math.max(0, Math.trunc(fighter.coins + pickup.coins));
+          pickup.active = false;
+
+          let nextRespawnTicks = 0;
+          if (pickup.kind === 'kill_drop') {
+            removedDropIds.add(pickup.id);
+          } else {
+            pickup.respawnTicks = pickup.respawnTotalTicks;
+            nextRespawnTicks = pickup.respawnTicks;
+            collectedMapPickupIds.add(pickup.id);
+          }
+
+          this.tickEvents.push({
+            type: 'coin_pickup_collected',
+            tick: currentTick,
+            pickupId: pickup.id,
+            kind: pickup.kind,
+            fighterId: fighter.id,
+            team: fighter.team,
+            coinsGained: pickup.coins,
+            newCoins: fighter.coins,
+            tile: { ...pickup.tile },
+            x: pickup.x,
+            y: pickup.y,
+            respawnTicks: nextRespawnTicks,
+          });
+        }
+
+        if (removedDropIds.size > 0) {
+          this.coinPickups = this.coinPickups.filter((p) => !removedDropIds.has(p.id));
+        }
+      }
+    }
+
+    // Phase C: Tick down active status timers, coin respawn/despawn timers, transition finished step-cancel transits to Stage 4 landing_gap, & refresh warning flags
     for (const id of sortedIds) {
       const fighter = this.fighters.get(id);
       if (!fighter) continue;
@@ -3880,6 +4094,53 @@ export class SimulationWorld {
       fighter.lowSpWarning = isLowSpWarning(fighter.sp, maxSp, lowSpWarningRatio);
     }
 
+    // Phase C2: Fixed map coin pickup respawn countdown & kill-drop despawn expiry
+    if (this.coinPickups.length > 0) {
+      const expiredDropIds = new Set<string>();
+      for (const pickup of this.coinPickups) {
+        if (pickup.kind === 'kill_drop') {
+          if (!this.tickSpawnedDropIds.has(pickup.id) && pickup.despawnTicks > 0) {
+            pickup.despawnTicks -= 1;
+            if (pickup.despawnTicks === 0) {
+              expiredDropIds.add(pickup.id);
+              this.tickEvents.push({
+                type: 'coin_drop_despawn',
+                tick: currentTick,
+                pickupId: pickup.id,
+                coins: pickup.coins,
+                tile: { ...pickup.tile },
+                x: pickup.x,
+                y: pickup.y,
+              });
+            }
+          }
+        } else if (
+          !pickup.active &&
+          !collectedMapPickupIds.has(pickup.id) &&
+          pickup.respawnTicks > 0
+        ) {
+          pickup.respawnTicks -= 1;
+          if (pickup.respawnTicks === 0) {
+            pickup.active = true;
+            pickup.spawnTick = currentTick;
+            this.tickEvents.push({
+              type: 'coin_pickup_respawn',
+              tick: currentTick,
+              pickupId: pickup.id,
+              kind: pickup.kind,
+              coins: pickup.coins,
+              tile: { ...pickup.tile },
+              x: pickup.x,
+              y: pickup.y,
+            });
+          }
+        }
+      }
+      if (expiredDropIds.size > 0) {
+        this.coinPickups = this.coinPickups.filter((p) => !expiredDropIds.has(p.id));
+      }
+    }
+
     this.tick += 1;
     return this.getSnapshot();
   }
@@ -3892,9 +4153,11 @@ export class SimulationWorld {
       rngState: this.rngState,
       coinCostEnabled: this.coinCostEnabled,
       nextProjectileSeq: this.nextProjectileSeq,
+      nextCoinDropSeq: this.nextCoinDropSeq,
       teamKills: { red: this.teamKills.red, blue: this.teamKills.blue },
       fighters: this.getFighters(),
       projectiles: this.getProjectiles(),
+      coinPickups: this.getCoinPickups(),
       events: this.tickEvents.map(cloneEvent),
     };
   }

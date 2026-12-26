@@ -32,6 +32,8 @@ export class ResourceHud {
   private readonly spWarnTickEl: HTMLElement | null;
   private readonly soulValEl: HTMLElement | null;
   private readonly soulFillEl: HTMLElement | null;
+  private readonly coinCardEl: HTMLElement | null;
+  private readonly coinLabelEl: HTMLElement | null;
   private readonly coinsValEl: HTMLElement | null;
   private readonly buffBarEl: HTMLElement | null;
   private readonly redScoreEl: HTMLElement | null;
@@ -56,6 +58,8 @@ export class ResourceHud {
     this.spWarnTickEl = hasDocument ? document.getElementById('hud-sp-warn-tick') : null;
     this.soulValEl = hasDocument ? document.getElementById('hud-soul-val') : null;
     this.soulFillEl = hasDocument ? document.getElementById('hud-soul-fill') : null;
+    this.coinCardEl = hasDocument ? document.getElementById('hud-coin-card') : null;
+    this.coinLabelEl = hasDocument ? document.getElementById('hud-coin-label') : null;
     this.coinsValEl = hasDocument ? document.getElementById('hud-coins-val') : null;
     this.buffBarEl = hasDocument ? document.getElementById('hud-buff-bar') : null;
     this.redScoreEl = hasDocument ? document.getElementById('hud-red-score') : null;
@@ -198,6 +202,16 @@ export class ResourceHud {
 
     if (this.coinsValEl) {
       this.coinsValEl.textContent = String(fighter.coins);
+    }
+    if (this.coinCardEl) {
+      this.coinCardEl.classList.toggle('free-mode', !coinCostEnabled);
+      this.coinCardEl.classList.toggle(
+        'low-coins',
+        coinCostEnabled && fighter.coins < this.config.skills.coinShuriken.coinCost,
+      );
+    }
+    if (this.coinLabelEl) {
+      this.coinLabelEl.textContent = coinCostEnabled ? '金幣' : '金幣·免費';
     }
 
     const equippedWeapon = this.config.weapons[fighter.weaponId];

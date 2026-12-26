@@ -7,6 +7,7 @@ export type StaggerReason = 'none' | 'charge_break' | 'intercept' | 'misfire';
 export type WeaponAttackPhase = 'none' | 'startup' | 'active' | 'recovery';
 export type SkillCastPhase = 'none' | 'startup' | 'holding';
 export type ProjectileKind = 'coin_shuriken';
+export type CoinPickupKind = 'center' | 'wing' | 'kill_drop';
 export type StepCancelPhase = 'none' | 'link_gap' | 'transit' | 'landing_gap';
 export type StepCancelComboKind =
   | 'none'
@@ -45,6 +46,31 @@ export interface ProjectileState {
   maxRangeTiles: number;
   spawnTick: number;
   deflectedCount: number;
+}
+
+export interface CoinPickupState {
+  id: string;
+  kind: CoinPickupKind;
+  tile: TileCoord;
+  x: number;
+  y: number;
+  radius: number;
+  coins: number;
+  active: boolean;
+  /** Remaining ticks until a fixed map pickup ('center' | 'wing') respawns (0 when active or kill_drop). */
+  respawnTicks: number;
+  /** Full respawn duration in ticks (used for HUD/arena progress arc). */
+  respawnTotalTicks: number;
+  /** Remaining ticks before an uncollected 'kill_drop' bag expires (0 for fixed map pickups). */
+  despawnTicks: number;
+  /** Full despawn lifetime in ticks for a 'kill_drop' bag. */
+  despawnTotalTicks: number;
+  /** World tick when this coin bag was spawned or last respawned. */
+  spawnTick: number;
+  /** Victim fighter ID for 'kill_drop' bags, or null for fixed map pickups. */
+  droppedById: string | null;
+  /** Team allowed to collect this bag (`null` = neutral map pickup; enemy team for 'kill_drop'). */
+  eligibleTeam: TeamId | null;
 }
 
 export interface FighterInput {
@@ -247,6 +273,8 @@ export interface FighterRespawnEvent {
   fighterId: string;
   reason: 'scatter' | 'kill';
   tile: TileCoord;
+  coinsAfterRespawn: number;
+  minCoinsApplied: boolean;
 }
 
 export interface WeaponAttackStartEvent {
@@ -477,6 +505,56 @@ export interface StepCancelSnapbackEvent {
   durationTicks: number;
 }
 
+export interface CoinPickupCollectedEvent {
+  type: 'coin_pickup_collected';
+  tick: number;
+  pickupId: string;
+  kind: CoinPickupKind;
+  fighterId: string;
+  team: TeamId;
+  coinsGained: number;
+  newCoins: number;
+  tile: TileCoord;
+  x: number;
+  y: number;
+  respawnTicks: number;
+}
+
+export interface CoinPickupRespawnEvent {
+  type: 'coin_pickup_respawn';
+  tick: number;
+  pickupId: string;
+  kind: 'center' | 'wing';
+  coins: number;
+  tile: TileCoord;
+  x: number;
+  y: number;
+}
+
+export interface CoinDropSpawnEvent {
+  type: 'coin_drop_spawn';
+  tick: number;
+  pickupId: string;
+  victimId: string;
+  killerId: string | null;
+  eligibleTeam: TeamId;
+  coins: number;
+  tile: TileCoord;
+  x: number;
+  y: number;
+  despawnTicks: number;
+}
+
+export interface CoinDropDespawnEvent {
+  type: 'coin_drop_despawn';
+  tick: number;
+  pickupId: string;
+  coins: number;
+  tile: TileCoord;
+  x: number;
+  y: number;
+}
+
 export type WorldEvent =
   | DashHitEvent
   | DashClashEvent
@@ -499,7 +577,11 @@ export type WorldEvent =
   | StepCancelStartEvent
   | StepCancelSecondActionEvent
   | StepCancelRepelEvent
-  | StepCancelSnapbackEvent;
+  | StepCancelSnapbackEvent
+  | CoinPickupCollectedEvent
+  | CoinPickupRespawnEvent
+  | CoinDropSpawnEvent
+  | CoinDropDespawnEvent;
 
 export interface SpawnFighterParams {
   id: string;
@@ -531,9 +613,11 @@ export interface WorldSnapshot {
   rngState: number;
   coinCostEnabled: boolean;
   nextProjectileSeq: number;
+  nextCoinDropSeq: number;
   teamKills: Record<TeamId, number>;
   fighters: FighterState[];
   projectiles: ProjectileState[];
+  coinPickups: CoinPickupState[];
   events: WorldEvent[];
 }
 

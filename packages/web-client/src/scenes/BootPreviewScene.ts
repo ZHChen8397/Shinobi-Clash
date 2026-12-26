@@ -17,6 +17,7 @@ import {
   resolveWeaponAttackFrame,
   resolveWeaponHitTiles,
   traceCardinalGridPath,
+  type CoinPickupState,
   type Direction4,
   type FighterInput,
   type FighterState,
@@ -89,7 +90,10 @@ interface VisualRingEffect {
     | 'legacy_trigger'
     | 'shuriken_hit'
     | 'shuriken_jam'
-    | 'shuriken_misfire';
+    | 'shuriken_misfire'
+    | 'coin_pickup'
+    | 'coin_respawn'
+    | 'coin_drop';
 }
 
 interface HitShakeEffect {
@@ -225,6 +229,8 @@ export class BootPreviewScene extends Phaser.Scene {
   private resourceHud!: ResourceHud;
   private lastTimeMs = 0;
 
+  private coinPickupGraphics!: Phaser.GameObjects.Graphics;
+  private coinPickupLabels = new Map<string, Phaser.GameObjects.Text>();
   private previewGraphics!: Phaser.GameObjects.Graphics;
   private actorGraphics!: Phaser.GameObjects.Graphics;
   private fxGraphics!: Phaser.GameObjects.Graphics;
@@ -304,6 +310,7 @@ export class BootPreviewScene extends Phaser.Scene {
     this.debugOverlay = new DebugOverlayRenderer(this, this.gameConfig);
     this.resourceHud = new ResourceHud(this.gameConfig);
 
+    this.coinPickupGraphics = this.add.graphics().setDepth(14);
     this.previewGraphics = this.add.graphics().setDepth(15);
     this.actorGraphics = this.add.graphics().setDepth(20);
     this.fxGraphics = this.add.graphics().setDepth(24);
@@ -391,9 +398,10 @@ export class BootPreviewScene extends Phaser.Scene {
 
   private refreshControlsHint(): void {
     const shurikenCfg = this.gameConfig.skills.coinShuriken;
+    const econ = this.gameConfig.balance.economy;
     const costHint = this.world?.isCoinCostEnabled() ? `${shurikenCfg.coinCost}幣` : '免費';
     this.controlsHintText.setText(
-      `[RMB] 揮刀彈反來鏢(+返SP) | [W] 錢鏢(${costHint})：持鏢外點丟 / 角色起拖=錢鏢走 | [Q/RMB→W+拖曳] 錢鏢忍走(100%彈回原地) | [F4] 藍尬鏢`,
+      `[W] 錢鏢(${costHint}) | [RMB] 揮刀彈反 | 地圖搶幣：中路 +${econ.centerPickupCoins} / 兩翼 +${econ.wingPickupCoins} / 擊殺掉幣 +${econ.killDropCoins} / 復活保底 ${econ.respawnMinCoins} 幣`,
     );
     this.syncSandboxToolbarLabels();
   }
@@ -1437,14 +1445,19 @@ export class BootPreviewScene extends Phaser.Scene {
           lineWidth: 3,
           kind: 'respawn',
         });
-        const label = ev.reason === 'kill' ? '復活重生！' : '隨機重生！';
+        const label =
+          ev.reason === 'kill'
+            ? ev.minCoinsApplied
+              ? `復活重生！保底補給至 ${ev.coinsAfterRespawn} 幣`
+              : '復活重生！'
+            : '隨機重生！';
         this.spawnFloatingBanner(
           rx,
           ry,
           label,
-          '#e0f2fe',
-          '#0369a1e8',
-          720,
+          ev.minCoinsApplied ? '#fef08a' : '#e0f2fe',
+          ev.minCoinsApplied ? '#713f12ee' : '#0369a1e8',
+          ev.minCoinsApplied ? 920 : 720,
         );
       } else if (ev.type === 'weapon_attack_denied') {
         const fighter = this.world.getFighter(ev.fighterId);
@@ -1923,6 +1936,89 @@ export class BootPreviewScene extends Phaser.Scene {
             );
           }
         }
+      } else if (ev.type === 'coin_pickup_collected') {
+        const isKillDrop = ev.kind === 'kill_drop';
+        const isCenter = ev.kind === 'center';
+        this.ringEffects.push({
+          xPx: ev.x * tile,
+          yPx: ev.y * tile,
+          startMs: now,
+          durationMs: isKillDrop || isCenter ? 400 : 320,
+          color: isKillDrop ? 0xfb923c : 0xfacc15,
+          startRadiusPx: 8,
+          endRadiusPx: isKillDrop ? 46 : isCenter ? 42 : 34,
+          lineWidth: isKillDrop || isCenter ? 3.5 : 2.5,
+          kind: 'coin_pickup',
+        });
+        const sideLabel = this.fighterSideLabel(ev.fighterId);
+        const bagLabel = isKillDrop
+          ? '擊殺掉幣'
+          : isCenter
+            ? '中路大袋'
+            : '兩翼小袋';
+        this.spawnFloatingBanner(
+          ev.x,
+          ev.y,
+          `${sideLabel}搶得${bagLabel}！+${ev.coinsGained} 幣`,
+          isKillDrop ? '#ffedd5' : '#fef9c3',
+          isKillDrop ? '#9a3412f2' : '#713f12f2',
+          860,
+        );
+      } else if (ev.type === 'coin_pickup_respawn') {
+        this.ringEffects.push({
+          xPx: ev.x * tile,
+          yPx: ev.y * tile,
+          startMs: now,
+          durationMs: 420,
+          color: 0xfde047,
+          startRadiusPx: 36,
+          endRadiusPx: 12,
+          lineWidth: 2.5,
+          kind: 'coin_respawn',
+        });
+        const bagLabel = ev.kind === 'center' ? '中路大袋' : '兩翼小袋';
+        this.spawnFloatingBanner(
+          ev.x,
+          ev.y,
+          `${bagLabel}刷新 (+${ev.coins} 幣)`,
+          '#fef08a',
+          '#422006ee',
+          760,
+        );
+      } else if (ev.type === 'coin_drop_spawn') {
+        const teamColor = ev.eligibleTeam === 'red' ? 0xf87171 : 0x60a5fa;
+        const teamText = ev.eligibleTeam === 'red' ? '紅隊' : '藍隊';
+        this.ringEffects.push({
+          xPx: ev.x * tile,
+          yPx: ev.y * tile,
+          startMs: now,
+          durationMs: 420,
+          color: teamColor,
+          startRadiusPx: 8,
+          endRadiusPx: 42,
+          lineWidth: 3,
+          kind: 'coin_drop',
+        });
+        this.spawnFloatingBanner(
+          ev.x,
+          ev.y,
+          `擊殺掉幣！+${ev.coins} 幣（限${teamText}拾取）`,
+          ev.eligibleTeam === 'red' ? '#fee2e2' : '#dbeafe',
+          ev.eligibleTeam === 'red' ? '#991b1bf0' : '#1e3a8af0',
+          880,
+        );
+      } else if (ev.type === 'coin_drop_despawn') {
+        this.ringEffects.push({
+          xPx: ev.x * tile,
+          yPx: ev.y * tile,
+          startMs: now,
+          durationMs: 280,
+          color: 0x94a3b8,
+          startRadiusPx: 12,
+          endRadiusPx: 26,
+          lineWidth: 2,
+          kind: 'coin_drop',
+        });
       }
     }
   }
@@ -2376,6 +2472,10 @@ export class BootPreviewScene extends Phaser.Scene {
         mark.textObj.destroy();
       }
       this.impactMarks = [];
+      for (const label of this.coinPickupLabels.values()) {
+        label.destroy();
+      }
+      this.coinPickupLabels.clear();
       if (this.onWindowPointerMove) {
         window.removeEventListener('pointermove', this.onWindowPointerMove);
       }
@@ -2441,18 +2541,156 @@ export class BootPreviewScene extends Phaser.Scene {
     for (const pickup of map.coinPickups) {
       const cx = (pickup.x + 0.5) * tile;
       const cy = (pickup.y + 0.5) * tile;
-      const radius = pickup.kind === 'center' ? tile * 0.26 : tile * 0.2;
-      g.fillStyle(0xf59e0b, 0.85);
-      g.fillCircle(cx, cy, radius);
-      g.lineStyle(2, 0xfef3c7, 1);
-      g.strokeCircle(cx, cy, radius);
-      this.add
-        .text(cx, cy, pickup.kind === 'center' ? '幣+' : '幣', {
-          fontSize: '11px',
-          color: '#1e1b4b',
-          fontStyle: 'bold',
-        })
-        .setOrigin(0.5);
+      const padR = pickup.kind === 'center' ? tile * 0.36 : tile * 0.3;
+      g.fillStyle(0xf59e0b, 0.08);
+      g.fillCircle(cx, cy, padR);
+      g.lineStyle(1.2, 0xf59e0b, 0.3);
+      g.strokeCircle(cx, cy, padR);
+    }
+  }
+
+  /**
+   * Renders live dynamic coin bags on the arena:
+   * - Active fixed map bags: center large pouch (+30) & wing small pouches (+15) with gentle bobbing glow
+   * - Respawning map sockets: radial amber progress arc + live countdown seconds
+   * - Dynamic kill-drop coin bags (+40): radiant gold-orange aura, blinking in final 3 seconds before expiry
+   */
+  private renderCoinPickups(pickups: readonly CoinPickupState[]): void {
+    const tile = this.gameConfig.map.tileSizePx;
+    const tickRate = this.gameConfig.balance.tickRate;
+    const now = this.lastTimeMs;
+
+    this.coinPickupGraphics.clear();
+    const seenIds = new Set<string>();
+
+    for (let i = 0; i < pickups.length; i += 1) {
+      const p = pickups[i]!;
+      seenIds.add(p.id);
+      const cx = p.x * tile;
+      const cy = p.y * tile;
+
+      let label = this.coinPickupLabels.get(p.id);
+      if (!label) {
+        label = this.add
+          .text(cx, cy, '', {
+            fontFamily: 'Consolas, "Microsoft JhengHei", monospace',
+            fontSize: '11px',
+            fontStyle: 'bold',
+            color: '#1e1b4b',
+          })
+          .setOrigin(0.5)
+          .setDepth(18);
+        this.coinPickupLabels.set(p.id, label);
+      }
+
+      if (p.active) {
+        const isKillDrop = p.kind === 'kill_drop';
+        const isCenter = p.kind === 'center';
+        const expiringSoon = isKillDrop && p.despawnTicks > 0 && p.despawnTicks <= tickRate * 3;
+        const blinkAlpha = expiringSoon
+          ? 0.35 + 0.65 * Math.abs(Math.sin(now * 0.025))
+          : 1;
+        const bob = Math.sin(now * 0.006 + i * 1.7) * 2.5;
+        const drawY = cy + bob;
+        const baseR = isKillDrop ? tile * 0.3 : isCenter ? tile * 0.28 : tile * 0.22;
+
+        // Soft ground shadow
+        this.coinPickupGraphics.fillStyle(0x020617, 0.45 * blinkAlpha);
+        this.coinPickupGraphics.fillEllipse(cx, cy + baseR * 0.72, baseR * 1.5, baseR * 0.55);
+
+        // Outer radiant aura (kill drops carry the eligible team's rim color so players immediately tell friend vs foe bounty!)
+        const teamTint =
+          p.eligibleTeam === 'red' ? 0xef4444 : p.eligibleTeam === 'blue' ? 0x3b82f6 : 0xf97316;
+        const auraColor = isKillDrop ? teamTint : 0xfacc15;
+        this.coinPickupGraphics.fillStyle(auraColor, (isKillDrop ? 0.28 : 0.2) * blinkAlpha);
+        this.coinPickupGraphics.fillCircle(cx, drawY, baseR + 5);
+
+        // Main coin bag body + crisp rim
+        const fillColor = isKillDrop ? 0xfbbf24 : isCenter ? 0xf59e0b : 0xd97706;
+        const rimColor = isKillDrop
+          ? p.eligibleTeam === 'red'
+            ? 0xfca5a5
+            : p.eligibleTeam === 'blue'
+              ? 0x93c5fd
+              : 0xffedd5
+          : 0xfef3c7;
+        this.coinPickupGraphics.fillStyle(fillColor, 0.96 * blinkAlpha);
+        this.coinPickupGraphics.fillCircle(cx, drawY, baseR);
+        this.coinPickupGraphics.lineStyle(isKillDrop ? 2.8 : 2, rimColor, 0.98 * blinkAlpha);
+        this.coinPickupGraphics.strokeCircle(cx, drawY, baseR);
+
+        // Expiry ring on kill-drop bags so players know how long remains to grab
+        if (isKillDrop && p.despawnTotalTicks > 0) {
+          const remainRatio = Math.max(0, Math.min(1, p.despawnTicks / p.despawnTotalTicks));
+          this.coinPickupGraphics.lineStyle(
+            2.5,
+            expiringSoon ? 0xef4444 : teamTint,
+            0.92 * blinkAlpha,
+          );
+          this.coinPickupGraphics.beginPath();
+          this.coinPickupGraphics.arc(
+            cx,
+            drawY,
+            baseR + 4,
+            -Math.PI / 2,
+            -Math.PI / 2 + Math.PI * 2 * remainRatio,
+            false,
+          );
+          this.coinPickupGraphics.strokePath();
+        }
+
+        label
+          .setText(`+${p.coins}`)
+          .setColor(isKillDrop ? '#450a0a' : '#1e1b4b')
+          .setFontSize(isKillDrop || isCenter ? '11px' : '10px')
+          .setPosition(cx, drawY)
+          .setAlpha(blinkAlpha)
+          .setVisible(true);
+      } else {
+        // Respawning fixed map pickup: dark socket + radial fill progress + seconds remaining
+        const isCenter = p.kind === 'center';
+        const sockR = isCenter ? tile * 0.28 : tile * 0.22;
+        const elapsedRatio =
+          p.respawnTotalTicks > 0
+            ? Math.max(0, Math.min(1, 1 - p.respawnTicks / p.respawnTotalTicks))
+            : 0;
+
+        this.coinPickupGraphics.fillStyle(0x0f172a, 0.72);
+        this.coinPickupGraphics.fillCircle(cx, cy, sockR);
+        this.coinPickupGraphics.lineStyle(1.5, 0x475569, 0.75);
+        this.coinPickupGraphics.strokeCircle(cx, cy, sockR);
+
+        if (elapsedRatio > 0.01) {
+          this.coinPickupGraphics.lineStyle(2.5, 0xf59e0b, 0.9);
+          this.coinPickupGraphics.beginPath();
+          this.coinPickupGraphics.arc(
+            cx,
+            cy,
+            sockR + 2,
+            -Math.PI / 2,
+            -Math.PI / 2 + Math.PI * 2 * elapsedRatio,
+            false,
+          );
+          this.coinPickupGraphics.strokePath();
+        }
+
+        const remSec = p.respawnTicks / tickRate;
+        const secText = remSec >= 5 ? `${Math.ceil(remSec)}s` : `${remSec.toFixed(1)}s`;
+        label
+          .setText(secText)
+          .setColor('#fcd34d')
+          .setFontSize('10px')
+          .setPosition(cx, cy)
+          .setAlpha(0.92)
+          .setVisible(true);
+      }
+    }
+
+    for (const [id, label] of this.coinPickupLabels.entries()) {
+      if (!seenIds.has(id)) {
+        label.destroy();
+        this.coinPickupLabels.delete(id);
+      }
     }
   }
 
@@ -3827,8 +4065,10 @@ export class BootPreviewScene extends Phaser.Scene {
     }
 
     const activeProjectiles = this.world.getProjectiles();
+    const activeCoinPickups = this.world.getCoinPickups();
     const coinCostEnabled = this.world.isCoinCostEnabled();
 
+    this.renderCoinPickups(activeCoinPickups);
     this.renderEffects();
     this.renderProjectiles(activeProjectiles, renderAlpha);
     this.renderShurikenBursts();
@@ -3870,6 +4110,7 @@ export class BootPreviewScene extends Phaser.Scene {
       fighter: player,
       otherFighters: dummy ? [dummy] : [],
       projectiles: activeProjectiles,
+      coinPickups: activeCoinPickups,
       coinCostEnabled,
       teamKills,
       alpha,

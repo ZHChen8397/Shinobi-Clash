@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>《忍影亂鬥》Shinobi Clash — S1.4-U1 忍術「錢鏢」與尬鏢防巨集</title>
+  <title>《忍影亂鬥》Shinobi Clash — S1.4-U3 地圖金幣刷新與搶幣經濟</title>
   <style>
     * { box-sizing: border-box; }
     html, body {
@@ -387,6 +387,25 @@
       font-family: Consolas, "Courier New", monospace;
       font-variant-numeric: tabular-nums;
       box-shadow: inset 0 0 12px rgba(245, 158, 11, 0.08);
+      transition: border-color 0.15s ease, background-color 0.15s ease;
+    }
+
+    .coin-weapon-card.free-mode {
+      border-color: #22d3ee;
+      background: #0c1f2b;
+    }
+
+    .coin-weapon-card.free-mode .coin-label {
+      color: #67e8f9;
+    }
+
+    .coin-weapon-card.low-coins {
+      border-color: #ef4444;
+      background: #2b0f13;
+    }
+
+    .coin-weapon-card.low-coins .coin-val {
+      color: #fca5a5;
     }
 
     .coin-card-top {
@@ -972,7 +991,7 @@
       </div>
 
       <div class="match-right">
-        <span class="stage-pill">M1 / S1.4-U1 忍術「錢鏢」</span>
+        <span class="stage-pill">M1 / S1.4-U3 金幣經濟系統</span>
         <button id="summary-toggle" class="info-btn" type="button" aria-expanded="false">
           設定摘要
         </button>
@@ -1047,11 +1066,12 @@
         <div class="hotbar" title="右鍵 / Space 零延遲揮砍；[1–5] 堆疊道具（總攜帶上限 12 顆）；[Q W E R] 4 格標準忍術（預留 2 格擴充位）">
           <!-- Gold Coins + Read-only Equipped Weapon Card (right next to ninjutsu/shuriken bar) -->
           <div
+            id="hud-coin-card"
             class="coin-weapon-card"
-            title="局內金幣（S1.4 錢鏢專用彈藥）與目前局外裝備武器（沙盒按 [F2] 切換測試）"
+            title="局內金幣（開局 60 · 中路 +30 / 兩翼 +15 / 擊殺掉幣 +25 限敵隊 / 復活保底 30）與目前局外裝備武器（沙盒按 [F2] 切換測試）"
           >
             <div class="coin-card-top">
-              <span class="coin-label">金幣</span>
+              <span id="hud-coin-label" class="coin-label">金幣</span>
               <span id="hud-coins-val" class="coin-val">60</span>
             </div>
             <div id="hud-weapon-badge" class="weapon-badge">

@@ -500,6 +500,9 @@ describe('[S1.4-U2] shared-sim — 武器揮砍擊飛彈反與錢鏢相關忍走
       w1.step({});
     }
     expect(w1.getFighter('red')!.x).toBe(11.5);
+    // A2-precision rule: shuriken-returning 忍走 (`stepCancelReturnToOrigin === true`) does NOT vacuum
+    // coin pickups mid-transit while gliding across (10, 7) -> coins remain exactly 50!
+    expect(w1.getFighter('red')!.coins).toBe(50);
     // 2T landing_gap -> Stage 5 starts 5T draw-coin invuln at (11.5, 7.5)
     for (let i = 0; i < sc.landingVulnerableTicks; i += 1) {
       w1.step({});

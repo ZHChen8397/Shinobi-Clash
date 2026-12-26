@@ -69,6 +69,10 @@ export interface BalanceConfig {
     startingCoins: number;
     respawnMinCoins: number;
     killDropCoins: number;
+    /** Lifetime in ticks before an uncollected kill-drop coin bag expires and despawns. */
+    killDropDespawnTicks: number;
+    /** Collision radius in tiles for coin bag pickups (< 0.5 to prevent adjacent-tile false grabs). */
+    pickupRadiusTiles: number;
     centerPickupCoins: number;
     centerPickupRespawnTicks: number;
     wingPickupCoins: number;

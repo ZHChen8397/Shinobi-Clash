@@ -9,6 +9,7 @@ export * from './sim/dashCollision.js';
 export * from './sim/weaponAttack.js';
 export * from './sim/steelSkill.js';
 export * from './sim/coinShuriken.js';
+export * from './sim/coinEconomy.js';
 export * from './sim/stepCancel.js';
 export * from './sim/resources.js';
 export * from './sim/hash.js';

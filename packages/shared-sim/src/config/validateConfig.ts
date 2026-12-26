@@ -105,12 +105,19 @@ export function validateBalanceConfig(balance: BalanceConfig): string[] {
     errors.push('stepCancel 參數不合法（windowTicks / linkGapTicks / slideDurationTicks / landingVulnerableTicks / shurikenReturnDurationTicks 須為合法正整數 Tick）');
   }
   if (
-    balance.economy.startingCoins < 0 ||
-    balance.economy.respawnMinCoins < 0 ||
+    !isNonNegativeInt(balance.economy.startingCoins) ||
+    !isNonNegativeInt(balance.economy.respawnMinCoins) ||
+    !isNonNegativeInt(balance.economy.killDropCoins) ||
+    !isNonNegativeInt(balance.economy.centerPickupCoins) ||
+    !isNonNegativeInt(balance.economy.wingPickupCoins) ||
+    !isPositiveInt(balance.economy.killDropDespawnTicks) ||
     !isPositiveInt(balance.economy.centerPickupRespawnTicks) ||
-    !isPositiveInt(balance.economy.wingPickupRespawnTicks)
+    !isPositiveInt(balance.economy.wingPickupRespawnTicks) ||
+    !Number.isFinite(balance.economy.pickupRadiusTiles) ||
+    balance.economy.pickupRadiusTiles <= 0 ||
+    balance.economy.pickupRadiusTiles >= 0.5
   ) {
-    errors.push('economy 參數不可為負數，刷新時間須為正整數 Tick');
+    errors.push('economy 參數不合法（金幣數值須為非負整數、刷新/消失時間須為正整數 Tick、拾取半徑須介於 (0, 0.5)）');
   }
   if (!isPositiveInt(balance.match.targetKills) || !isPositiveInt(balance.match.respawnTicks)) {
     errors.push('match.targetKills 與 respawnTicks 必須為正整數');

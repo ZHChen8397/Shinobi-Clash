@@ -251,6 +251,32 @@ export class DebugOverlayRenderer {
       this.overGraphics.lineBetween(px, py - 3, px, py + 3);
     }
 
+    // 1d. Map coin pickups & kill-drop coin bags collision circles
+    for (const bag of snapshot.coinPickups) {
+      const bx = bag.x * tile;
+      const by = bag.y * tile;
+      const brPx = bag.radius * tile;
+      if (bag.active) {
+        const bagColor =
+          bag.kind === 'kill_drop'
+            ? bag.eligibleTeam === 'red'
+              ? 0xf87171
+              : bag.eligibleTeam === 'blue'
+                ? 0x60a5fa
+                : 0xfb923c
+            : bag.kind === 'center'
+              ? 0xfacc15
+              : 0xf59e0b;
+        this.underGraphics.lineStyle(1.5, bagColor, 0.7);
+        this.underGraphics.strokeRect(bag.tile.x * tile + 2, bag.tile.y * tile + 2, tile - 4, tile - 4);
+        this.overGraphics.lineStyle(2, bagColor, 0.95);
+        this.overGraphics.strokeCircle(bx, by, brPx);
+      } else {
+        this.underGraphics.lineStyle(1.2, 0x94a3b8, 0.5);
+        this.underGraphics.strokeCircle(bx, by, brPx);
+      }
+    }
+
     const { actor, input } = snapshot;
     if (!actor || actor.respawnTicks > 0) {
       for (const dir of DIRECTIONS) {

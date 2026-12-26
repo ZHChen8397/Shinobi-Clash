@@ -161,7 +161,7 @@ describe('[S0.2-U4] web-client — F3 Debug 判定框與即時遙測', () => {
     expect(dragSnap.input.dragArmed).toBe(true);
 
     const lines = formatDebugTelemetryLines(dragSnap);
-    expect(lines).toHaveLength(9);
+    expect(lines).toHaveLength(10);
     expect(lines[0]).toContain('[F3 DEBUG]');
     expect(lines[0]).toContain('Alpha: 0.50');
     expect(lines[1]).toContain('player_1(red)');
@@ -177,6 +177,7 @@ describe('[S0.2-U4] web-client — F3 Debug 判定框與即時遙測', () => {
     expect(lines[6]).toContain('[SKILL] Cast: IDLE');
     expect(lines[7]).toContain('[STEPCANCEL] Phase: IDLE');
     expect(lines[8]).toContain('[PROJ] Active: 0');
+    expect(lines[9]).toContain('[ECONOMY]');
   });
 
   it('衝刺中邏輯座標與插值座標遙測：應正確計算插值位置與鎖定衝刺進度', () => {
@@ -761,5 +762,52 @@ describe('[S0.2-U4] web-client — F3 Debug 判定框與即時遙測', () => {
     expect(deflectedSnap).not.toBeNull();
     expect(deflectedSnap!.projectiles[0]?.deflectedCount).toBe(1);
     expect(formatDebugTelemetryLines(deflectedSnap!)[8]).toContain('DEF×1');
+  });
+
+  it('地圖金幣刷新、冷卻倒數與擊殺掉幣 [ECONOMY] 遙測：應於 F3 面板準確回報場上金幣袋、刷新冷卻與掉幣袋狀態', () => {
+    const config = loadDefaultGameConfig();
+    const world = new SimulationWorld(config);
+    world.spawnFighter({ id: 'player_1', team: 'red', tile: { x: 9, y: 7 }, facing: 'E', coins: 60 });
+    world.spawnFighter({ id: 'blue', team: 'blue', tile: { x: 14, y: 7 }, facing: 'W', hp: 15, coins: 60 });
+
+    const makeSnap = () =>
+      buildDebugOverlaySnapshot({
+        config,
+        fighter: world.getFighter('player_1'),
+        otherFighters: [world.getFighter('blue')!],
+        projectiles: world.getProjectiles(),
+        coinPickups: world.getCoinPickups(),
+        coinCostEnabled: world.isCoinCostEnabled(),
+        alpha: 0,
+        simHz: 30,
+        renderFps: 60,
+        tick: world.getTick(),
+        ticksExecuted: 1,
+        droppedMs: 0,
+        stateHash: world.getStateHash(),
+        pointer: null,
+        dragArmed: false,
+        dragStartRadiusTiles: config.balance.fighter.dragStartRadiusTiles,
+        dragDeadzoneTiles: config.balance.fighter.dragDeadzoneTiles,
+        dragPreview: null,
+      });
+
+    // Initial state: 3/3 map bags active, 0 kill drops
+    const initLines = formatDebugTelemetryLines(makeSnap());
+    expect(initLines[9]).toContain('[ECONOMY] Cost: ON | Coins: 60 | MapBags: 3/3');
+    expect(initLines[9]).toContain('center_main:+30');
+    expect(initLines[9]).toContain('Drops: 0');
+
+    // Dash East onto center_main (10, 7) to grab +30, and kill Blue to spawn +40 drop bag
+    world.step({
+      player_1: { moveCommand: { x: 10, y: 7 }, holdInDeadzone: false, facingOverride: 'E' },
+    });
+    world.applyHit({ targetId: 'blue', sourceId: 'player_1', damage: 20 });
+    world.setCoinCostEnabled(false);
+
+    const afterLines = formatDebugTelemetryLines(makeSnap());
+    expect(afterLines[9]).toContain('[ECONOMY] Cost: FREE | Coins: 90 | MapBags: 2/3');
+    expect(afterLines[9]).toContain(`center_main:CD ${config.balance.economy.centerPickupRespawnTicks}T`);
+    expect(afterLines[9]).toContain(`Drops: 1 (drop_1:+${config.balance.economy.killDropCoins}[R]`);
   });
 });

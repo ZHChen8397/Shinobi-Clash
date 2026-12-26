@@ -61,6 +61,7 @@ export function computeWorldStateHash(snapshot: WorldSnapshot): string {
   hasher.writeInt32(snapshot.rngState | 0);
   hasher.writeBool(snapshot.coinCostEnabled);
   hasher.writeInt32(snapshot.nextProjectileSeq);
+  hasher.writeInt32(snapshot.nextCoinDropSeq);
   hasher.writeInt32(snapshot.teamKills.red);
   hasher.writeInt32(snapshot.teamKills.blue);
 
@@ -187,6 +188,27 @@ export function computeWorldStateHash(snapshot: WorldSnapshot): string {
     hasher.writeFloat64(p.maxRangeTiles);
     hasher.writeInt32(p.spawnTick);
     hasher.writeInt32(p.deflectedCount);
+  }
+
+  const sortedPickups = [...snapshot.coinPickups].sort((a, b) => a.id.localeCompare(b.id));
+  hasher.writeInt32(sortedPickups.length);
+  for (const c of sortedPickups) {
+    hasher.writeString(c.id);
+    hasher.writeString(c.kind);
+    hasher.writeInt32(c.tile.x);
+    hasher.writeInt32(c.tile.y);
+    hasher.writeFloat64(c.x);
+    hasher.writeFloat64(c.y);
+    hasher.writeFloat64(c.radius);
+    hasher.writeInt32(c.coins);
+    hasher.writeBool(c.active);
+    hasher.writeInt32(c.respawnTicks);
+    hasher.writeInt32(c.respawnTotalTicks);
+    hasher.writeInt32(c.despawnTicks);
+    hasher.writeInt32(c.despawnTotalTicks);
+    hasher.writeInt32(c.spawnTick);
+    hasher.writeString(c.droppedById ?? '');
+    hasher.writeString(c.eligibleTeam ?? '');
   }
 
   return hasher.digestHex();

@@ -7,6 +7,8 @@ import {
   resolveWeaponHitTiles,
   type CardinalDragPreview,
   type ChargePhase,
+  type CoinPickupKind,
+  type CoinPickupState,
   type Direction4,
   type FighterState,
   type GameConfigBundle,
@@ -248,11 +250,28 @@ export interface DebugProjectileBox {
   deflectedCount: number;
 }
 
+export interface DebugCoinPickupBox {
+  id: string;
+  kind: CoinPickupKind;
+  tile: TileCoord;
+  x: number;
+  y: number;
+  radius: number;
+  coins: number;
+  active: boolean;
+  respawnTicks: number;
+  respawnTotalTicks: number;
+  despawnTicks: number;
+  despawnTotalTicks: number;
+  eligibleTeam: TeamId | null;
+}
+
 export interface DebugOverlaySnapshot {
   sim: DebugSimTelemetry;
   actor: DebugActorTelemetry | null;
   otherFighters: DebugOtherFighterBox[];
   projectiles: DebugProjectileBox[];
+  coinPickups: DebugCoinPickupBox[];
   coinCostEnabled: boolean;
   teamKills: Record<TeamId, number>;
   input: DebugInputTelemetry;
@@ -263,6 +282,7 @@ export interface BuildDebugOverlaySnapshotParams {
   fighter: FighterState | undefined;
   otherFighters?: readonly FighterState[];
   projectiles?: readonly ProjectileState[];
+  coinPickups?: readonly CoinPickupState[];
   coinCostEnabled?: boolean;
   teamKills?: Record<TeamId, number>;
   alpha: number;
@@ -434,6 +454,21 @@ export function buildDebugOverlaySnapshot(
     maxRangeTiles: proj.maxRangeTiles,
     deflectedCount: proj.deflectedCount,
   }));
+  const coinPickups: DebugCoinPickupBox[] = (params.coinPickups ?? []).map((p) => ({
+    id: p.id,
+    kind: p.kind,
+    tile: { x: p.tile.x, y: p.tile.y },
+    x: p.x,
+    y: p.y,
+    radius: p.radius,
+    coins: p.coins,
+    active: p.active,
+    respawnTicks: p.respawnTicks,
+    respawnTotalTicks: p.respawnTotalTicks,
+    despawnTicks: p.despawnTicks,
+    despawnTotalTicks: p.despawnTotalTicks,
+    eligibleTeam: p.eligibleTeam,
+  }));
   const coinCostEnabled = params.coinCostEnabled ?? config.balance.economy.coinCostEnabled;
 
   if (!fighter) {
@@ -442,6 +477,7 @@ export function buildDebugOverlaySnapshot(
       actor: null,
       otherFighters,
       projectiles,
+      coinPickups,
       coinCostEnabled,
       teamKills,
       input: {
@@ -666,6 +702,7 @@ export function buildDebugOverlaySnapshot(
     },
     otherFighters,
     projectiles,
+    coinPickups,
     coinCostEnabled,
     teamKills,
     input: {
@@ -892,6 +929,27 @@ export function formatDebugTelemetryLines(snapshot: DebugOverlaySnapshot): strin
       : 'NONE';
   const lineProj = `[PROJ] Active: ${snapshot.projectiles.length} (${projSummary}) | Coins: ${actor.coins} (Cost:${snapshot.coinCostEnabled ? 'ON' : 'FREE'}) | ShurikenJam: ${actor.shurikenJamStrikes}`;
 
+  const mapBags = snapshot.coinPickups.filter((p) => p.kind === 'center' || p.kind === 'wing');
+  const activeMapBags = mapBags.filter((p) => p.active).length;
+  const mapBagSummary =
+    mapBags.length > 0
+      ? mapBags
+          .map((p) => `${p.id}:${p.active ? `+${p.coins}` : `CD ${p.respawnTicks}T`}`)
+          .join(', ')
+      : 'NONE';
+  const killDrops = snapshot.coinPickups.filter((p) => p.kind === 'kill_drop' && p.active);
+  const dropSummary =
+    killDrops.length > 0
+      ? ` (${killDrops
+          .slice(0, 3)
+          .map(
+            (d) =>
+              `${d.id}:+${d.coins}${d.eligibleTeam ? `[${d.eligibleTeam[0]?.toUpperCase()}]` : ''} ${d.despawnTicks}T`,
+          )
+          .join(', ')})`
+      : '';
+  const lineEconomy = `[ECONOMY] Cost: ${snapshot.coinCostEnabled ? 'ON' : 'FREE'} | Coins: ${actor.coins} | MapBags: ${activeMapBags}/${mapBags.length} (${mapBagSummary}) | Drops: ${killDrops.length}${dropSummary}`;
+
   return [
     lineSim,
     lineActor,
@@ -902,5 +960,6 @@ export function formatDebugTelemetryLines(snapshot: DebugOverlaySnapshot): strin
     lineSkill,
     lineStepCancel,
     lineProj,
+    lineEconomy,
   ];
 }
