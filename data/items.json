@@ -1,0 +1,54 @@
+{
+  "maxSlots": 5,
+  "maxBagCount": 12,
+  "maxLoadoutPoints": 19,
+  "sharedCooldownTicks": 15,
+  "allowPostStepCancelLDash": true,
+  "postStepCancelMaxMoves": 2,
+  "defaultLoadout": [
+    { "itemId": "dango", "count": 5 },
+    { "itemId": "onigiri", "count": 4 },
+    { "itemId": "sacredWater", "count": 3 }
+  ],
+  "catalog": {
+    "dango": {
+      "id": "dango",
+      "name": "丸子",
+      "shortLabel": "丸",
+      "effectType": "heal_hp",
+      "loadoutPoints": 1,
+      "startupTicks": 6,
+      "recoveryGapTicks": 2,
+      "stepCancelable": true,
+      "spCost": 0,
+      "healAmount": 20,
+      "durationTicks": 0
+    },
+    "onigiri": {
+      "id": "onigiri",
+      "name": "飯糰",
+      "shortLabel": "飯",
+      "effectType": "heal_hp",
+      "loadoutPoints": 2,
+      "startupTicks": 6,
+      "recoveryGapTicks": 2,
+      "stepCancelable": true,
+      "spCost": 0,
+      "healAmount": 60,
+      "durationTicks": 0
+    },
+    "sacredWater": {
+      "id": "sacredWater",
+      "name": "神水",
+      "shortLabel": "水",
+      "effectType": "sacred_water",
+      "loadoutPoints": 2,
+      "startupTicks": 6,
+      "recoveryGapTicks": 2,
+      "stepCancelable": true,
+      "spCost": 0,
+      "healAmount": 0,
+      "durationTicks": 180
+    }
+  }
+}

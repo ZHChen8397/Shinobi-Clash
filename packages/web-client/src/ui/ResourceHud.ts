@@ -45,6 +45,10 @@ export class ResourceHud {
   private readonly skillKeyEls: Array<HTMLElement | null>;
   private readonly skillNameEls: Array<HTMLElement | null>;
   private readonly skillCdFillEls: Array<HTMLElement | null>;
+  private readonly itemSlotEls: Array<HTMLButtonElement | null>;
+  private readonly itemNameEls: Array<HTMLElement | null>;
+  private readonly itemQtyEls: Array<HTMLElement | null>;
+  private readonly itemCdFillEls: Array<HTMLElement | null>;
   private lastBuffSignature = '';
 
   constructor(config: GameConfigBundle) {
@@ -81,6 +85,20 @@ export class ResourceHud {
     this.skillCdFillEls = [0, 1].map((idx) =>
       hasDocument ? document.getElementById(`hud-skill-cd-fill-${idx}`) : null,
     );
+    this.itemSlotEls = [0, 1, 2].map((idx) =>
+      hasDocument
+        ? (document.getElementById(`hud-item-slot-${idx}`) as HTMLButtonElement | null)
+        : null,
+    );
+    this.itemNameEls = [0, 1, 2].map((idx) =>
+      hasDocument ? document.getElementById(`hud-item-name-${idx}`) : null,
+    );
+    this.itemQtyEls = [0, 1, 2].map((idx) =>
+      hasDocument ? document.getElementById(`hud-item-qty-${idx}`) : null,
+    );
+    this.itemCdFillEls = [0, 1, 2].map((idx) =>
+      hasDocument ? document.getElementById(`hud-item-cd-fill-${idx}`) : null,
+    );
 
     if (this.spWarnTickEl) {
       const pct = Math.round(config.balance.fighter.lowSpWarningRatio * 100);
@@ -91,6 +109,24 @@ export class ResourceHud {
   bindSkillSlots(handler: (slotIndex: number) => void): () => void {
     const unbinds: Array<() => void> = [];
     this.skillSlotEls.forEach((btn, idx) => {
+      if (!btn) return;
+      const onClick = () => {
+        handler(idx);
+        btn.blur();
+      };
+      btn.addEventListener('click', onClick);
+      unbinds.push(() => btn.removeEventListener('click', onClick));
+    });
+    return () => {
+      for (const unbind of unbinds) {
+        unbind();
+      }
+    };
+  }
+
+  bindItemSlots(handler: (slotIndex: number) => void): () => void {
+    const unbinds: Array<() => void> = [];
+    this.itemSlotEls.forEach((btn, idx) => {
       if (!btn) return;
       const onClick = () => {
         handler(idx);
@@ -142,7 +178,7 @@ export class ResourceHud {
     const isSteelCasting =
       !isVanished &&
       ((fighter.skillCastPhase === 'startup' && fighter.skillCastId === 'steel') ||
-        fighter.stepCancelPostInvulnTicks > 0);
+        (fighter.stepCancelPostInvulnTicks > 0 && fighter.stepCancelPostActionKind === 'skill'));
     const isSteelActive = !isVanished && fighter.steelBuffTicks > 0;
     const isStepCancelTransit = !isVanished && fighter.stepCancelPhase === 'transit';
 
@@ -342,7 +378,9 @@ export class ResourceHud {
 
       const isCastingThis =
         (fighter.skillCastPhase === 'startup' && fighter.skillCastSlotIndex === idx) ||
-        (fighter.stepCancelPostInvulnTicks > 0 && fighter.stepCancelPostSlotIndex === idx);
+        (fighter.stepCancelPostInvulnTicks > 0 &&
+          fighter.stepCancelPostActionKind === 'skill' &&
+          fighter.stepCancelPostSlotIndex === idx);
       const isZeroCdGap =
         !isCastingThis && steelCfg.cooldownTicks === 0 && slotState.cooldownTicks > 0;
       const slotOnCd =
@@ -386,6 +424,59 @@ export class ResourceHud {
       }
     }
 
+    // Render active consumable item slots (1 = dango, 2 = onigiri, 3 = sacredWater)
+    const itemCdRatio =
+      fighter.itemSharedCooldownTicks > 0 && fighter.itemSharedCooldownTotalTicks > 0
+        ? Math.max(
+            0,
+            Math.min(1, fighter.itemSharedCooldownTicks / fighter.itemSharedCooldownTotalTicks),
+          )
+        : 0;
+    for (let idx = 0; idx < this.itemSlotEls.length; idx += 1) {
+      const slotEl = this.itemSlotEls[idx];
+      const nameEl = this.itemNameEls[idx];
+      const qtyEl = this.itemQtyEls[idx];
+      const cdFillEl = this.itemCdFillEls[idx];
+      const slotState = fighter.itemSlots[idx];
+      if (!slotEl || !slotState) continue;
+
+      const itemCfg = this.config.items.catalog[slotState.itemId];
+      const isCastingItem =
+        (fighter.itemCastPhase === 'startup' && fighter.itemCastSlotIndex === idx) ||
+        (fighter.stepCancelPostInvulnTicks > 0 &&
+          fighter.stepCancelPostActionKind === 'item' &&
+          fighter.stepCancelPostSlotIndex === idx);
+      const isQueuedItem =
+        fighter.queuedSecondAction?.kind === 'item' &&
+        fighter.queuedSecondAction.slotIndex === idx;
+      const isOnCd = !isCastingItem && !isQueuedItem && fighter.itemSharedCooldownTicks > 0;
+      const isEmpty = !isCastingItem && !isQueuedItem && slotState.count <= 0;
+
+      slotEl.classList.toggle('sacred-water', slotState.itemId === 'sacredWater');
+      slotEl.classList.toggle('casting', isCastingItem);
+      slotEl.classList.toggle('queued', isQueuedItem);
+      slotEl.classList.toggle('cooldown', isOnCd);
+      slotEl.classList.toggle('empty', isEmpty);
+
+      if (cdFillEl) {
+        cdFillEl.style.height = isOnCd ? `${(itemCdRatio * 100).toFixed(1)}%` : '0%';
+      }
+      if (nameEl) {
+        nameEl.textContent = isQueuedItem
+          ? isVanished
+            ? '遺留'
+            : '預約'
+          : isCastingItem
+            ? fighter.stepCancelPostInvulnTicks > 0
+              ? `衝${fighter.stepCancelPostInvulnTicks}T`
+              : `${itemCfg.shortLabel}${fighter.itemCastTick}/${fighter.itemCastTotalTicks}`
+            : itemCfg.name;
+      }
+      if (qtyEl) {
+        qtyEl.textContent = isOnCd ? `${fighter.itemSharedCooldownTicks}T` : `×${slotState.count}`;
+      }
+    }
+
     const tickRate = this.config.balance.tickRate;
 
     // Dynamic Buff/Debuff badge bar: completely empty when idle/normal; shows concise timed pills
@@ -404,6 +495,7 @@ export class ResourceHud {
           this.config.skills,
           this.config.weapons,
           fighter.weaponId,
+          this.config.items,
         );
         pills.push({
           cls: 'step-queued',
@@ -451,10 +543,22 @@ export class ResourceHud {
           text: `錢鏢卡拍 ${fighter.shurikenJamStrikes}/${shurikenCfg.misfireMaxStrikes}`,
         });
       }
-      if (fighter.stepCancelPostInvulnTicks > 0) {
+      if (!isVanished && fighter.itemCastPhase === 'startup' && fighter.itemCastId !== null) {
+        const iName = this.config.items.catalog[fighter.itemCastId]?.name ?? fighter.itemCastId;
         pills.push({
-          cls: 'steel-cast',
-          text: `鋼鐵無敵衝 ${fighter.stepCancelPostInvulnTicks}T`,
+          cls: 'item-cast',
+          text: `${iName}保護 ${fighter.itemCastTick}/${fighter.itemCastTotalTicks}`,
+        });
+      }
+      if (fighter.stepCancelPostInvulnTicks > 0) {
+        const isItemStage5 =
+          fighter.stepCancelPostActionKind === 'item' && fighter.stepCancelPostItemId !== null;
+        const postName = isItemStage5
+          ? `${this.config.items.catalog[fighter.stepCancelPostItemId!]?.name ?? '道具'}無敵衝`
+          : '鋼鐵無敵衝';
+        pills.push({
+          cls: isItemStage5 ? 'item-cast' : 'steel-cast',
+          text: `${postName} ${fighter.stepCancelPostInvulnTicks}T (剩${fighter.stepCancelPostMovesLeft}折)`,
         });
       } else if (isSteelCasting) {
         pills.push({ cls: 'steel-cast', text: '鋼鐵無敵' });
@@ -465,7 +569,7 @@ export class ResourceHud {
       }
       if (fighter.infiniteSpTicks > 0) {
         const sec = (fighter.infiniteSpTicks / tickRate).toFixed(1);
-        pills.push({ cls: 'infinite', text: `神水移動免費 ${sec}s` });
+        pills.push({ cls: 'infinite', text: `神水免費 ≤${budget.maxTiles}格 ${sec}s` });
       }
       if (isCharging) {
         pills.push({ cls: 'charging', text: '集氣中' });

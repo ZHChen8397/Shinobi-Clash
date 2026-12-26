@@ -247,10 +247,19 @@ export interface SampleInputOptions {
    */
   retainPendingSkill?: boolean;
   /**
+   * When true during the final ticks of a short lock, preserves a freshly pressed item slot key.
+   */
+  retainPendingItem?: boolean;
+  /**
    * When true while `isActionLocked` is active (e.g., mid-Action-1 of a 忍走 chain),
    * emits a freshly pressed skill slot key immediately so SimulationWorld can queue Action 2.
    */
   allowSkillDuringLock?: boolean;
+  /**
+   * When true while `isActionLocked` is active (e.g., mid-Action-1 of a 忍走 chain),
+   * emits a freshly pressed item slot key immediately so SimulationWorld can queue an item as Action 2.
+   */
+  allowItemDuringLock?: boolean;
   /**
    * When true while `isActionLocked` is active (e.g., mid-Steel startup),
    * emits a freshly pressed weapon attack immediately so SimulationWorld can queue Weapon as Action 2.
@@ -277,6 +286,7 @@ export class InputMapper {
   private pendingAttackCommand = false;
   private pendingWeaponSwitch: WeaponId | null = null;
   private pendingSkillSlotCommand: number | null = null;
+  private pendingItemSlotCommand: number | null = null;
   private pendingShurikenThrowDir: Direction4 | null = null;
 
   constructor(options: InputMapperOptions = {}) {
@@ -423,6 +433,7 @@ export class InputMapper {
       this.pendingMoveCommand = null;
     }
     this.pendingSkillSlotCommand = null;
+    this.pendingItemSlotCommand = null;
     this.pendingAttackCommand = true;
     return true;
   }
@@ -439,8 +450,27 @@ export class InputMapper {
     this.dragArmed = false;
     this.pendingMoveCommand = null;
     this.pendingAttackCommand = false;
+    this.pendingItemSlotCommand = null;
     this.pendingShurikenThrowDir = null;
     this.pendingSkillSlotCommand = slotIndex;
+    return true;
+  }
+
+  /**
+   * One-shot consumable item slot trigger (keys 1..5 -> slotIndex 0..4).
+   * Cancels any active left-drag or pending move because dragging is strictly disallowed
+   * during item consumption startup (drag opens in Stage 2 link gap for item 忍走).
+   */
+  triggerItemSlot(slotIndex: number, canUse = true): boolean {
+    if (!canUse || !Number.isInteger(slotIndex) || slotIndex < 0) {
+      return false;
+    }
+    this.dragArmed = false;
+    this.pendingMoveCommand = null;
+    this.pendingAttackCommand = false;
+    this.pendingSkillSlotCommand = null;
+    this.pendingShurikenThrowDir = null;
+    this.pendingItemSlotCommand = slotIndex;
     return true;
   }
 
@@ -456,6 +486,7 @@ export class InputMapper {
     this.pendingMoveCommand = null;
     this.pendingAttackCommand = false;
     this.pendingSkillSlotCommand = null;
+    this.pendingItemSlotCommand = null;
     this.pendingShurikenThrowDir = dir;
     return true;
   }
@@ -478,6 +509,7 @@ export class InputMapper {
     this.pendingAttackCommand = false;
     this.pendingWeaponSwitch = null;
     this.pendingSkillSlotCommand = null;
+    this.pendingItemSlotCommand = null;
     this.pendingShurikenThrowDir = null;
   }
 
@@ -506,9 +538,32 @@ export class InputMapper {
       this.pendingSkillSlotCommand = null;
     }
 
-    let attackCommand: boolean;
+    let itemSlotCommand: number | null;
     if (isActionLocked || skillSlotCommand !== null) {
-      if (isActionLocked && skillSlotCommand === null && options?.allowAttackDuringLock) {
+      if (isActionLocked && skillSlotCommand === null && options?.allowItemDuringLock) {
+        itemSlotCommand = this.pendingItemSlotCommand;
+        this.pendingItemSlotCommand = null;
+      } else {
+        itemSlotCommand = null;
+        if (!options?.retainPendingItem) {
+          this.pendingItemSlotCommand = null;
+        }
+      }
+    } else if (options?.retainPendingItem) {
+      itemSlotCommand = null;
+    } else {
+      itemSlotCommand = this.pendingItemSlotCommand;
+      this.pendingItemSlotCommand = null;
+    }
+
+    let attackCommand: boolean;
+    if (isActionLocked || skillSlotCommand !== null || itemSlotCommand !== null) {
+      if (
+        isActionLocked &&
+        skillSlotCommand === null &&
+        itemSlotCommand === null &&
+        options?.allowAttackDuringLock
+      ) {
         attackCommand = this.pendingAttackCommand;
         this.pendingAttackCommand = false;
       } else {
@@ -536,9 +591,11 @@ export class InputMapper {
       if (!options?.retainPendingMove) {
         this.pendingMoveCommand = null;
       }
-    } else if ((attackCommand || skillSlotCommand !== null) && !options?.allowMoveWithAction) {
-      // Preserve a move queued by releasing LMB *after* RMB/Skill within the same 33ms tick
-      // (triggerAttack / triggerSkillSlot already cleared any stale move queued prior)
+    } else if (
+      (attackCommand || skillSlotCommand !== null || itemSlotCommand !== null) &&
+      !options?.allowMoveWithAction
+    ) {
+      // Preserve a move queued by releasing LMB *after* RMB/Skill/Item within the same 33ms tick
       moveCommand = null;
     } else {
       moveCommand = this.pendingMoveCommand;
@@ -553,6 +610,7 @@ export class InputMapper {
         attackCommand,
         weaponSwitch,
         skillSlotCommand,
+        itemSlotCommand,
         shurikenThrowDir,
       };
     }
@@ -572,6 +630,7 @@ export class InputMapper {
       !isActionLocked &&
       !attackCommand &&
       skillSlotCommand === null &&
+      itemSlotCommand === null &&
       shurikenThrowDir === null &&
       moveCommand === null &&
       this.dragArmed &&
@@ -584,6 +643,7 @@ export class InputMapper {
       attackCommand,
       weaponSwitch,
       skillSlotCommand,
+      itemSlotCommand,
       shurikenThrowDir,
     };
   }

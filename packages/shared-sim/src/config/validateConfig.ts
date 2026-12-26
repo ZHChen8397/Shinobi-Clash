@@ -1,4 +1,13 @@
-import type { ArenaMapConfig, BalanceConfig, GameConfigBundle, SkillsConfigMap, TileCoord, WeaponsConfigMap } from '../types/config.js';
+import type {
+  ArenaMapConfig,
+  BalanceConfig,
+  GameConfigBundle,
+  ItemsConfig,
+  SkillsConfigMap,
+  TileCoord,
+  WeaponsConfigMap,
+} from '../types/config.js';
+import { validateItemLoadout } from '../sim/items.js';
 
 function isPositiveInt(n: number): boolean {
   return Number.isInteger(n) && n > 0;
@@ -44,6 +53,9 @@ export function validateBalanceConfig(balance: BalanceConfig): string[] {
   }
   if (balance.fighter.moveSpCostPerTile <= 0) {
     errors.push('必須符合原版移動即耗技（moveSpCostPerTile > 0）');
+  }
+  if (!isPositiveInt(balance.fighter.sacredWaterMinTiles) || balance.fighter.sacredWaterMinTiles > 12) {
+    errors.push('fighter.sacredWaterMinTiles 必須為 1~12 之間的正整數格數');
   }
   if (balance.fighter.zeroSpMoveFactor < 0 || balance.fighter.zeroSpMoveFactor > 1) {
     errors.push('zeroSpMoveFactor 必須介於 0 與 1 之間');
@@ -239,6 +251,59 @@ export function validateSkillsConfig(skills: SkillsConfigMap): string[] {
   return errors;
 }
 
+export function validateItemsConfig(items: ItemsConfig): string[] {
+  const errors: string[] = [];
+
+  if (!isPositiveInt(items.maxSlots) || items.maxSlots > 8) {
+    errors.push('items.maxSlots 必須為 1~8 之間的正整數');
+  }
+  if (!isPositiveInt(items.maxBagCount) || items.maxBagCount > 30) {
+    errors.push('items.maxBagCount 必須為 1~30 之間的正整數');
+  }
+  if (!isPositiveInt(items.maxLoadoutPoints)) {
+    errors.push('items.maxLoadoutPoints 必須為正整數');
+  }
+  if (!isNonNegativeInt(items.sharedCooldownTicks) || items.sharedCooldownTicks > 180) {
+    errors.push('items.sharedCooldownTicks 必須為 0~180 之間的整數 Tick');
+  }
+  if (!isNonNegativeInt(items.postStepCancelMaxMoves) || items.postStepCancelMaxMoves > 4) {
+    errors.push('items.postStepCancelMaxMoves 必須為 0~4 之間的整數');
+  }
+
+  for (const [key, item] of Object.entries(items.catalog)) {
+    if (item.id !== key) {
+      errors.push(`道具 key(${key}) 與 id(${item.id}) 不一致`);
+    }
+    if (!isPositiveInt(item.loadoutPoints)) {
+      errors.push(`道具 ${key} 的 loadoutPoints 必須為正整數`);
+    }
+    if (
+      !isPositiveInt(item.startupTicks) ||
+      item.startupTicks > 30 ||
+      !isNonNegativeInt(item.recoveryGapTicks) ||
+      item.recoveryGapTicks > 30
+    ) {
+      errors.push(`道具 ${key} 的起手/收招空隙 Tick 不合法`);
+    }
+    if (!Number.isFinite(item.spCost) || item.spCost < 0) {
+      errors.push(`道具 ${key} 的 spCost 不可為負數`);
+    }
+    if (item.effectType === 'heal_hp' && item.healAmount <= 0) {
+      errors.push(`回復類道具 ${key} 的 healAmount 必須大於 0`);
+    }
+    if (item.effectType === 'sacred_water' && !isPositiveInt(item.durationTicks)) {
+      errors.push(`神水類道具 ${key} 的 durationTicks 必須為正整數 Tick`);
+    }
+  }
+
+  const loadoutCheck = validateItemLoadout(items.defaultLoadout, items);
+  if (!loadoutCheck.ok) {
+    errors.push(...loadoutCheck.errors.map((e) => `預設道具配裝錯誤：${e}`));
+  }
+
+  return errors;
+}
+
 export function validateMapConfig(map: ArenaMapConfig): string[] {
   const errors: string[] = [];
 
@@ -311,6 +376,7 @@ export function validateGameConfig(bundle: GameConfigBundle): string[] {
     ...validateBalanceConfig(bundle.balance),
     ...validateWeaponsConfig(bundle.weapons),
     ...validateSkillsConfig(bundle.skills),
+    ...validateItemsConfig(bundle.items),
     ...validateMapConfig(bundle.map),
   ];
 }

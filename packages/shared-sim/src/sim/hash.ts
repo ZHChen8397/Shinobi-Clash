@@ -111,6 +111,23 @@ export function computeWorldStateHash(snapshot: WorldSnapshot): string {
     hasher.writeInt32(f.skillCastTick);
     hasher.writeInt32(f.skillCastTotalTicks);
     hasher.writeFloat64(f.skillCastSpPaid);
+    hasher.writeInt32(f.itemSlots.length);
+    for (const slot of f.itemSlots) {
+      hasher.writeInt32(slot.slotIndex);
+      hasher.writeString(slot.itemId);
+      hasher.writeInt32(slot.count);
+      hasher.writeInt32(slot.maxCount);
+    }
+    hasher.writeString(f.itemCastPhase);
+    hasher.writeInt32(f.itemCastSlotIndex ?? -1);
+    hasher.writeString(f.itemCastId ?? '');
+    hasher.writeInt32(f.itemCastTick);
+    hasher.writeInt32(f.itemCastTotalTicks);
+    hasher.writeBool(f.itemCastEffectApplied);
+    hasher.writeFloat64(f.itemCastAppliedHeal);
+    hasher.writeInt32(f.itemCastAppliedInfSp);
+    hasher.writeInt32(f.itemSharedCooldownTicks);
+    hasher.writeInt32(f.itemSharedCooldownTotalTicks);
     hasher.writeInt32(f.steelBuffTicks);
     hasher.writeInt32(f.steelBuffTotalTicks);
     hasher.writeInt32(f.shurikenJamStrikes);
@@ -134,14 +151,20 @@ export function computeWorldStateHash(snapshot: WorldSnapshot): string {
         hasher.writeInt32(f.queuedSecondAction.slotIndex);
         hasher.writeString(f.queuedSecondAction.skillId);
         hasher.writeInt32(f.queuedSecondAction.coinPaid);
+      } else if (f.queuedSecondAction.kind === 'item') {
+        hasher.writeInt32(f.queuedSecondAction.slotIndex);
+        hasher.writeString(f.queuedSecondAction.itemId);
       } else {
         hasher.writeString(f.queuedSecondAction.facing ?? '');
       }
     }
     hasher.writeInt32(f.stepCancelPostInvulnTicks);
     hasher.writeInt32(f.stepCancelPostInvulnTotalTicks);
+    hasher.writeString(f.stepCancelPostActionKind);
+    hasher.writeString(f.stepCancelPostItemId ?? '');
     hasher.writeInt32(f.stepCancelPostSlotIndex ?? -1);
     hasher.writeInt32(f.stepCancelPostMovesLeft);
+    hasher.writeInt32(f.stepCancelPostMovesMax);
     hasher.writeBool(f.isMoving);
     hasher.writeString(f.moveKind);
     hasher.writeInt32(f.moveStartTick);

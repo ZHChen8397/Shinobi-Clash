@@ -268,6 +268,7 @@ export class BootPreviewScene extends Phaser.Scene {
   private onWindowKeyDown?: (event: KeyboardEvent) => void;
   private onWindowBlur?: () => void;
   private unbindSkillSlots?: () => void;
+  private unbindItemSlots?: () => void;
   private unbindSandboxButtons?: () => void;
 
   constructor(gameConfig: GameConfigBundle) {
@@ -650,7 +651,11 @@ export class BootPreviewScene extends Phaser.Scene {
         before.stepCancelPhase === 'transit'
           ? '忍走移動免疫！完全閃避'
           : before.stepCancelPostInvulnTicks > 0
-            ? '忍走第2段鋼鐵無敵！完全格擋'
+            ? before.stepCancelPostActionKind === 'item'
+              ? '忍走第2段道具無敵！完全格擋'
+              : '忍走第2段鋼鐵無敵！完全格擋'
+            : before.itemCastPhase === 'startup'
+              ? '道具短無敵！完全格擋'
             : before.skillCastPhase === 'startup'
               ? before.skillCastId === 'coinShuriken'
                 ? '錢鏢拿鏢無敵！完全格擋'
@@ -724,9 +729,10 @@ export class BootPreviewScene extends Phaser.Scene {
       player.respawnTicks === 0 &&
       player.attackPhase === 'none' &&
       player.skillCastPhase === 'none' &&
+      player.itemCastPhase === 'none' &&
       player.stepCancelPhase === 'none';
-    // Dual-action 忍走 Action 2 queueing: supports Steel (`Q+Q+走`, `揮刀+鋼鐵+走`) AND Coin Shuriken
-    // (`鋼鐵+錢鏢+走`, `揮刀+錢鏢+走`) without ever triggering Coin Shuriken's same-key anti-macro guard!
+    // Dual-action 忍走 Action 2 queueing: supports Steel (`Q+Q+走`, `揮刀+鋼鐵+走`, `道具+鋼鐵+走`) AND Coin Shuriken
+    // (`鋼鐵+錢鏢+走`, `揮刀+錢鏢+走`, `道具+錢鏢+走`) without ever triggering Coin Shuriken's same-key anti-macro guard!
     const canQueueSecondAction =
       Boolean(this.gameConfig.skills[slot.skillId]?.stepCancelable) &&
       !player.isMoving &&
@@ -736,9 +742,62 @@ export class BootPreviewScene extends Phaser.Scene {
       !player.stepCancelReturnToOrigin &&
       player.queuedSecondAction === null &&
       ((player.skillCastPhase === 'startup' && player.skillCastId === 'steel') ||
+        player.itemCastPhase === 'startup' ||
         player.attackPhase !== 'none' ||
         player.stepCancelPostInvulnTicks > 0);
     this.inputMapper.triggerSkillSlot(slotIndex, isIdleReady || canQueueSecondAction);
+  }
+
+  private triggerLocalItemSlot(slotIndex: number): void {
+    const player = this.world.getFighter(LOCAL_PLAYER_ID);
+    if (!player) return;
+    const slot = player.itemSlots[slotIndex];
+    if (!slot) return;
+    // Coin Shuriken drawing/holding cannot chain into items (matches original 《忍豆風雲2》)
+    if (
+      player.skillCastId === 'coinShuriken' &&
+      (player.skillCastPhase === 'startup' || player.skillCastPhase === 'holding')
+    ) {
+      return;
+    }
+    const isIdleReady =
+      !player.isMoving &&
+      player.staggerTicks === 0 &&
+      player.respawnTicks === 0 &&
+      player.attackPhase === 'none' &&
+      player.skillCastPhase === 'none' &&
+      player.itemCastPhase === 'none' &&
+      player.stepCancelPhase === 'none' &&
+      player.stepCancelPostInvulnTicks === 0;
+    const canQueueSecondAction =
+      Boolean(this.gameConfig.items.catalog[slot.itemId]?.stepCancelable) &&
+      !player.isMoving &&
+      player.staggerTicks === 0 &&
+      player.respawnTicks === 0 &&
+      player.stepCancelPhase === 'none' &&
+      !player.stepCancelReturnToOrigin &&
+      player.queuedSecondAction === null &&
+      ((player.skillCastPhase === 'startup' && player.skillCastId === 'steel') ||
+        player.itemCastPhase === 'startup' ||
+        player.attackPhase !== 'none' ||
+        player.stepCancelPostInvulnTicks > 0);
+    this.inputMapper.triggerItemSlot(slotIndex, isIdleReady || canQueueSecondAction);
+  }
+
+  private refillSandboxItems(): void {
+    this.world.refillFighterItems(LOCAL_PLAYER_ID);
+    this.world.refillFighterItems(DUMMY_BLUE_ID);
+    const player = this.world.getFighter(LOCAL_PLAYER_ID);
+    if (player) {
+      this.spawnFloatingBanner(
+        player.x,
+        player.y,
+        '道具補滿！（丸5 / 飯4 / 水3 = 12顆·19點）',
+        '#d1fae5',
+        '#065f46f2',
+        950,
+      );
+    }
   }
 
   private toggleLocalWeapon(): void {
@@ -749,7 +808,8 @@ export class BootPreviewScene extends Phaser.Scene {
       player.staggerTicks > 0 ||
       player.isMoving ||
       player.attackPhase !== 'none' ||
-      player.skillCastPhase !== 'none'
+      player.skillCastPhase !== 'none' ||
+      player.itemCastPhase !== 'none'
     ) {
       return;
     }
@@ -1511,6 +1571,66 @@ export class BootPreviewScene extends Phaser.Scene {
             820,
           );
         }
+      } else if (ev.type === 'item_use_start') {
+        const fighter = this.world.getFighter(ev.fighterId);
+        if (fighter) {
+          const isWater = ev.itemId === 'sacredWater';
+          this.ringEffects.push({
+            xPx: fighter.x * tile,
+            yPx: fighter.y * tile,
+            startMs: now,
+            durationMs: 240,
+            color: isWater ? 0x38bdf8 : 0x34d399,
+            startRadiusPx: 6,
+            endRadiusPx: 30,
+            lineWidth: 3,
+            kind: 'steel_activate',
+          });
+        }
+      } else if (ev.type === 'item_use_complete') {
+        const fighter = this.world.getFighter(ev.fighterId);
+        if (fighter) {
+          const itemCfg = this.gameConfig.items.catalog[ev.itemId];
+          const isWater = ev.itemId === 'sacredWater';
+          this.ringEffects.push({
+            xPx: fighter.x * tile,
+            yPx: fighter.y * tile,
+            startMs: now,
+            durationMs: 360,
+            color: isWater ? 0x22d3ee : 0x10b981,
+            startRadiusPx: 36,
+            endRadiusPx: 14,
+            lineWidth: 3,
+            kind: 'steel_activate',
+          });
+          const label = isWater
+            ? `神水啟動！移動免費 ${(ev.infiniteSpTicksGranted / this.gameConfig.balance.tickRate).toFixed(1)}s`
+            : ev.hpHealed > 0
+              ? `${itemCfg.name} +${Math.round(ev.hpHealed)} HP`
+              : `${itemCfg.name}（滿血）`;
+          this.spawnFloatingBanner(
+            fighter.x,
+            fighter.y,
+            label,
+            isWater ? '#cffafe' : '#d1fae5',
+            isWater ? '#0e7490f2' : '#065f46f2',
+            780,
+          );
+        }
+      } else if (ev.type === 'item_use_denied') {
+        const fighter = this.world.getFighter(ev.fighterId);
+        if (fighter && ev.fighterId === LOCAL_PLAYER_ID) {
+          const itemName = ev.itemId ? this.gameConfig.items.catalog[ev.itemId].name : '道具';
+          const text =
+            ev.reason === 'out_of_stock'
+              ? `${itemName}已用完！`
+              : ev.reason === 'on_cooldown'
+                ? `道具共用冷卻中 (${ev.remainingCooldownTicks}T)`
+                : ev.reason === 'item_relay_blocked'
+                  ? '道具第5段禁止再接力道具！'
+                  : '無裝備道具';
+          this.spawnFloatingBanner(fighter.x, fighter.y, text, '#fde68a', '#78350ff0', 640);
+        }
       } else if (ev.type === 'projectile_spawn') {
         const vec = directionToUnitVector(ev.dir);
         this.shurikenBursts.push({
@@ -2049,14 +2169,21 @@ export class BootPreviewScene extends Phaser.Scene {
         player.attackPhase !== 'none' && player.attackTick < player.attackTotalTicks;
       const isMidSkillCastNotEnding =
         player.skillCastPhase === 'startup' && player.skillCastTick < player.skillCastTotalTicks;
+      const isMidItemCastNotEnding =
+        player.itemCastPhase === 'startup' && player.itemCastTick < player.itemCastTotalTicks;
       const isWaitingLinkGap =
         player.stepCancelPhase === 'link_gap' && player.stepCancelTimerTicks > 0;
       const playerActionLocked =
-        isHardLocked || isMidAttackNotEnding || isMidSkillCastNotEnding || isWaitingLinkGap;
+        isHardLocked ||
+        isMidAttackNotEnding ||
+        isMidSkillCastNotEnding ||
+        isMidItemCastNotEnding ||
+        isWaitingLinkGap;
       const remainingBeforeAttack = this.getRemainingTicksBeforeNextAttack(player);
       const retainPendingAttack =
         !isHardLocked &&
         !isMidSkillCastNotEnding &&
+        !isMidItemCastNotEnding &&
         player.skillCastPhase !== 'holding' &&
         player.stepCancelPhase === 'none' &&
         remainingBeforeAttack > 0 &&
@@ -2069,6 +2196,7 @@ export class BootPreviewScene extends Phaser.Scene {
         }
       } else if (
         player.skillCastPhase === 'startup' ||
+        player.itemCastPhase === 'startup' ||
         player.stepCancelPhase === 'landing_gap' ||
         (player.attackPhase !== 'none' && player.queuedSecondAction !== null)
       ) {
@@ -2097,12 +2225,17 @@ export class BootPreviewScene extends Phaser.Scene {
             isShurikenActiveCast ||
             (!isHardLocked &&
               !player.stepCancelReturnToOrigin &&
-              (isMidAttackNotEnding || isMidSteelCastNotEnding) &&
+              (isMidAttackNotEnding || isMidSteelCastNotEnding || isMidItemCastNotEnding) &&
               player.queuedSecondAction === null),
+          allowItemDuringLock:
+            !isHardLocked &&
+            !player.stepCancelReturnToOrigin &&
+            (isMidAttackNotEnding || isMidSteelCastNotEnding || isMidItemCastNotEnding) &&
+            player.queuedSecondAction === null,
           allowAttackDuringLock:
             !isHardLocked &&
             !player.stepCancelReturnToOrigin &&
-            isMidSteelCastNotEnding &&
+            (isMidSteelCastNotEnding || isMidItemCastNotEnding) &&
             player.attackCooldownTicks === 0 &&
             player.queuedSecondAction === null,
           allowMoveWithAction: false,
@@ -2168,6 +2301,7 @@ export class BootPreviewScene extends Phaser.Scene {
         player.staggerTicks === 0 &&
         player.respawnTicks === 0 &&
         player.skillCastPhase === 'none' &&
+        player.itemCastPhase === 'none' &&
         player.stepCancelPhase === 'none' &&
         player.stepCancelPostInvulnTicks === 0 &&
         this.getRemainingTicksBeforeNextAttack(player) <= ATTACK_RETRIGGER_BUFFER_TICKS;
@@ -2177,6 +2311,7 @@ export class BootPreviewScene extends Phaser.Scene {
         player.respawnTicks === 0 &&
         !player.stepCancelReturnToOrigin &&
         ((player.skillCastPhase === 'startup' && player.skillCastId === 'steel') ||
+          player.itemCastPhase === 'startup' ||
           player.stepCancelPostInvulnTicks > 0) &&
         player.attackCooldownTicks === 0 &&
         player.queuedSecondAction === null;
@@ -2227,6 +2362,7 @@ export class BootPreviewScene extends Phaser.Scene {
         player.staggerTicks === 0 &&
         player.respawnTicks === 0 &&
         player.skillCastPhase === 'none' &&
+        player.itemCastPhase === 'none' &&
         player.stepCancelPhase !== 'landing_gap' &&
         !(player.attackPhase !== 'none' && player.queuedSecondAction !== null);
       this.inputMapper.handlePointerDown(
@@ -2339,6 +2475,7 @@ export class BootPreviewScene extends Phaser.Scene {
           player.staggerTicks === 0 &&
           player.respawnTicks === 0 &&
           player.skillCastPhase === 'none' &&
+          player.itemCastPhase === 'none' &&
           player.stepCancelPhase === 'none' &&
           player.stepCancelPostInvulnTicks === 0 &&
           this.getRemainingTicksBeforeNextAttack(player) <= ATTACK_RETRIGGER_BUFFER_TICKS;
@@ -2348,6 +2485,7 @@ export class BootPreviewScene extends Phaser.Scene {
           player.respawnTicks === 0 &&
           !player.stepCancelReturnToOrigin &&
           ((player.skillCastPhase === 'startup' && player.skillCastId === 'steel') ||
+            player.itemCastPhase === 'startup' ||
             player.stepCancelPostInvulnTicks > 0) &&
           player.attackCooldownTicks === 0 &&
           player.queuedSecondAction === null;
@@ -2364,6 +2502,13 @@ export class BootPreviewScene extends Phaser.Scene {
       if (!event.repeat && event.code === DEFAULT_COMBAT_KEYBINDS.skillSlots[1]) {
         this.triggerLocalSkillSlot(1);
         return;
+      }
+      if (!event.repeat) {
+        const itemSlotIdx = DEFAULT_COMBAT_KEYBINDS.itemSlots.indexOf(event.code);
+        if (itemSlotIdx >= 0) {
+          this.triggerLocalItemSlot(itemSlotIdx);
+          return;
+        }
       }
       // Non-combat sandbox hotkeys (completely clear of 1-5 / Q W E R / A-F combat zone)
       if (!event.repeat && event.code === DEFAULT_SANDBOX_KEYBINDS.toggleWeapon) {
@@ -2420,6 +2565,9 @@ export class BootPreviewScene extends Phaser.Scene {
     this.unbindSkillSlots = this.resourceHud.bindSkillSlots((slotIndex) => {
       this.triggerLocalSkillSlot(slotIndex);
     });
+    this.unbindItemSlots = this.resourceHud.bindItemSlots((slotIndex) => {
+      this.triggerLocalItemSlot(slotIndex);
+    });
 
     const sandboxBindings: Array<[string, () => void]> = [
       ['sandbox-btn-weapon', () => this.toggleLocalWeapon()],
@@ -2429,6 +2577,7 @@ export class BootPreviewScene extends Phaser.Scene {
       ['sandbox-btn-faceoff', () => this.setupCenterLaneFaceoff()],
       ['sandbox-btn-hit', () => this.simulateIncomingHitOnPlayer()],
       ['sandbox-btn-inf-sp', () => this.grantPlayerInfiniteSp()],
+      ['sandbox-btn-refill-items', () => this.refillSandboxItems()],
       ['sandbox-btn-coin-mode', () => this.toggleCoinCostMode()],
       ['sandbox-btn-add-coins', () => this.addSandboxCoins()],
       [
@@ -2463,6 +2612,7 @@ export class BootPreviewScene extends Phaser.Scene {
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
       this.resourceHud.setDragging(false);
       this.unbindSkillSlots?.();
+      this.unbindItemSlots?.();
       this.unbindSandboxButtons?.();
       for (const banner of this.floatingBanners) {
         banner.textObj.destroy();
@@ -2741,7 +2891,8 @@ export class BootPreviewScene extends Phaser.Scene {
     // 8T (267ms) invulnerable transformation: white flash orb -> vertical cyan-white light pillar
     // Plays both during stationary Steel startup AND follows the ninja during Stage 5 free-move Steel invuln!
     const isStationarySteelCast = fighter.skillCastPhase === 'startup' && fighter.skillCastId === 'steel';
-    const isPostStepSteelInvuln = fighter.stepCancelPostInvulnTicks > 0;
+    const isPostStepSteelInvuln =
+      fighter.stepCancelPostInvulnTicks > 0 && fighter.stepCancelPostActionKind === 'skill';
     if (isStationarySteelCast || isPostStepSteelInvuln) {
       const total = isStationarySteelCast
         ? Math.max(1, fighter.skillCastTotalTicks)
@@ -2815,6 +2966,108 @@ export class BootPreviewScene extends Phaser.Scene {
         false,
       );
       this.actorGraphics.strokePath();
+    }
+  }
+
+  /**
+   * Renders consumable item 6T short-invulnerability aura (distinct warm emerald/gold/sky glow
+   * so opponents instantly distinguish it from Steel's vertical cyan pillar) AND battlefield
+   * Stage 5 L-dash remaining move pips (`●●` -> `●○` -> `○○`) for both Steel and Item Stage 5!
+   */
+  private renderItemAndStage5Pips(
+    fighter: FighterState,
+    interpX: number,
+    interpY: number,
+    alpha: number,
+  ): void {
+    const tile = this.gameConfig.map.tileSizePx;
+    const radiusPx = fighter.radius * tile;
+
+    const isStationaryItemCast = fighter.itemCastPhase === 'startup' && fighter.itemCastId !== null;
+    const isPostStepItemInvuln =
+      fighter.stepCancelPostInvulnTicks > 0 &&
+      fighter.stepCancelPostActionKind === 'item' &&
+      fighter.stepCancelPostItemId !== null;
+
+    if (isStationaryItemCast || isPostStepItemInvuln) {
+      const activeItemId = isStationaryItemCast
+        ? fighter.itemCastId!
+        : fighter.stepCancelPostItemId!;
+      const total = isStationaryItemCast
+        ? Math.max(1, fighter.itemCastTotalTicks)
+        : Math.max(1, fighter.stepCancelPostInvulnTotalTicks);
+      const elapsedTick = isStationaryItemCast
+        ? fighter.itemCastTick - 1
+        : Math.max(0, total - fighter.stepCancelPostInvulnTicks);
+      const t = Math.max(0, Math.min(1, (elapsedTick + alpha) / total));
+
+      const isWater = activeItemId === 'sacredWater';
+      const primaryColor = isWater ? 0x38bdf8 : activeItemId === 'onigiri' ? 0xfbbf24 : 0x34d399;
+      const rimColor = isWater ? 0xe0f2fe : 0xfef3c7;
+
+      // Distinct warm dome halo (never a tall cyan Steel pillar)
+      const haloR = radiusPx + 5 + Math.sin(t * Math.PI) * 5;
+      this.fxGraphics.fillStyle(primaryColor, 0.24 * (1 - t * 0.25));
+      this.fxGraphics.fillCircle(interpX, interpY, haloR);
+      this.fxGraphics.lineStyle(2.5, rimColor, 0.96);
+      this.fxGraphics.strokeCircle(interpX, interpY, haloR);
+
+      // Rising sparkles around the ninja while consuming item
+      for (let i = 0; i < 4; i += 1) {
+        const angle = (Math.PI * 2 * i) / 4 + t * 2.4;
+        const px = interpX + Math.cos(angle) * (radiusPx + 4);
+        const py = interpY + Math.sin(angle) * (radiusPx * 0.55) - t * 14;
+        this.fxGraphics.fillStyle(rimColor, 0.9 * (1 - t * 0.5));
+        this.fxGraphics.fillCircle(px, py, 2.8);
+      }
+
+      // 6T item short-invuln progress arc
+      this.actorGraphics.lineStyle(3, primaryColor, 0.98);
+      this.actorGraphics.beginPath();
+      this.actorGraphics.arc(
+        interpX,
+        interpY,
+        radiusPx + 7,
+        -Math.PI / 2,
+        -Math.PI / 2 + Math.PI * 2 * t,
+        false,
+      );
+      this.actorGraphics.strokePath();
+    }
+
+    // Battlefield Stage 5 L-dash remaining turns pips (●● -> ●○ -> ○○):
+    // Cyan-white pips for Steel Stage 5, golden-amber pips for Item Stage 5 so all players can read state & count!
+    if (fighter.stepCancelPostInvulnTicks > 0 && fighter.stepCancelPostMovesMax > 0) {
+      const isItemStage5 = fighter.stepCancelPostActionKind === 'item';
+      const fillColor = isItemStage5 ? 0xfbbf24 : 0x67e8f9;
+      const rimColor = isItemStage5 ? 0xfef3c7 : 0xecfeff;
+      const count = fighter.stepCancelPostMovesMax;
+      const spacing = 11;
+      const startX = interpX - ((count - 1) * spacing) / 2;
+      const pipY = interpY - radiusPx - 15;
+
+      // Dark pill backdrop for crisp contrast against any arena tile
+      const bgW = count * spacing + 10;
+      this.actorGraphics.fillStyle(0x020617, 0.82);
+      this.actorGraphics.fillRoundedRect(interpX - bgW / 2, pipY - 6, bgW, 12, 6);
+      this.actorGraphics.lineStyle(1.2, fillColor, 0.85);
+      this.actorGraphics.strokeRoundedRect(interpX - bgW / 2, pipY - 6, bgW, 12, 6);
+
+      for (let i = 0; i < count; i += 1) {
+        const px = startX + i * spacing;
+        const available = i < fighter.stepCancelPostMovesLeft;
+        if (available) {
+          this.actorGraphics.fillStyle(fillColor, 0.98);
+          this.actorGraphics.fillCircle(px, pipY, 3.6);
+          this.actorGraphics.lineStyle(1.2, rimColor, 0.95);
+          this.actorGraphics.strokeCircle(px, pipY, 3.6);
+        } else {
+          this.actorGraphics.fillStyle(0x1e293b, 0.9);
+          this.actorGraphics.fillCircle(px, pipY, 3.2);
+          this.actorGraphics.lineStyle(1.2, 0x64748b, 0.85);
+          this.actorGraphics.strokeCircle(px, pipY, 3.2);
+        }
+      }
     }
   }
 
@@ -3269,24 +3522,29 @@ export class BootPreviewScene extends Phaser.Scene {
     const tyPx = fighter.moveTargetY * tile;
 
     const isInvulnDash = !isStepCancel && !isBounce && fighter.stepCancelPostInvulnTicks > 0;
-    const trailOuterColor = isInvulnDash
-      ? 0x67e8f9
-      : isStepCancel
-        ? 0x818cf8
-        : isBounce
-          ? 0xfacc15
-          : fighter.team === 'red'
-            ? 0x38bdf8
-            : 0x60a5fa;
-    const trailCoreColor = isInvulnDash
-      ? 0xffffff
-      : isStepCancel
+    const isItemInvulnDash = isInvulnDash && fighter.stepCancelPostActionKind === 'item';
+    const trailOuterColor = isItemInvulnDash
+      ? 0xfbbf24
+      : isInvulnDash
         ? 0x67e8f9
-        : isBounce
-          ? 0xfef9c3
-          : fighter.team === 'red'
-            ? 0xf97316
-            : 0x38bdf8;
+        : isStepCancel
+          ? 0x818cf8
+          : isBounce
+            ? 0xfacc15
+            : fighter.team === 'red'
+              ? 0x38bdf8
+              : 0x60a5fa;
+    const trailCoreColor = isItemInvulnDash
+      ? 0xfef3c7
+      : isInvulnDash
+        ? 0xffffff
+        : isStepCancel
+          ? 0x67e8f9
+          : isBounce
+            ? 0xfef9c3
+            : fighter.team === 'red'
+              ? 0xf97316
+              : 0x38bdf8;
 
     this.previewGraphics.fillStyle(trailOuterColor, isStepCancel ? 0.26 : isBounce ? 0.2 : 0.22);
     this.previewGraphics.fillRect(targetTileX * tile + 2, targetTileY * tile + 2, tile - 4, tile - 4);
@@ -3694,18 +3952,20 @@ export class BootPreviewScene extends Phaser.Scene {
         const steps = dragPreview.pathTiles.length;
         const costLabel =
           player.infiniteSpTicks > 0
-            ? '無限技'
+            ? '神水0SP'
             : `-${Math.round(dragPreview.estimatedSpCost)} SP`;
         const suffix = dragPreview.blocked
           ? ' · 掩體截斷'
           : dragPreview.spTruncated
-            ? ' · 技上限'
+            ? player.infiniteSpTicks > 0
+              ? ' · 神水SP距上限'
+              : ' · 技上限'
             : '';
         const preDragTag =
           player.skillCastId === 'coinShuriken' && player.skillCastPhase === 'holding'
             ? ' · 錢鏢走(丟鏢彈回原地)'
             : player.stepCancelPostInvulnTicks > 0
-              ? ' · 無敵折角衝撞'
+              ? ` · 無敵折角衝撞(餘${player.stepCancelPostMovesLeft}折)`
               : player.stepCancelPhase === 'link_gap'
                 ? player.stepCancelReturnToOrigin ||
                   (player.queuedSecondAction?.kind === 'skill' &&
@@ -4086,6 +4346,9 @@ export class BootPreviewScene extends Phaser.Scene {
       ) {
         this.renderSteelVisuals(dummy, dummyX, dummyY, renderAlpha);
       }
+      if (dummy.itemCastPhase !== 'none' || dummy.stepCancelPostInvulnTicks > 0) {
+        this.renderItemAndStage5Pips(dummy, dummyX, dummyY, renderAlpha);
+      }
       this.renderShurikenCastVisuals(dummy, dummyX, dummyY, renderAlpha);
     }
     if (player && player.respawnTicks === 0) {
@@ -4101,6 +4364,9 @@ export class BootPreviewScene extends Phaser.Scene {
         player.stepCancelPostInvulnTicks > 0
       ) {
         this.renderSteelVisuals(player, interpX, interpY, renderAlpha);
+      }
+      if (player.itemCastPhase !== 'none' || player.stepCancelPostInvulnTicks > 0) {
+        this.renderItemAndStage5Pips(player, interpX, interpY, renderAlpha);
       }
       this.renderShurikenCastVisuals(player, interpX, interpY, renderAlpha);
     }

@@ -1,8 +1,16 @@
 import balanceJson from '../../../../data/balance.json';
 import weaponsJson from '../../../../data/weapons.json';
 import skillsJson from '../../../../data/skills.json';
+import itemsJson from '../../../../data/items.json';
 import arena01Json from '../../../../data/maps/arena_01.json';
-import type { ArenaMapConfig, BalanceConfig, GameConfigBundle, SkillsConfigMap, WeaponsConfigMap } from '../types/config.js';
+import type {
+  ArenaMapConfig,
+  BalanceConfig,
+  GameConfigBundle,
+  ItemsConfig,
+  SkillsConfigMap,
+  WeaponsConfigMap,
+} from '../types/config.js';
 import { validateGameConfig } from './validateConfig.js';
 
 export function loadDefaultGameConfig(): GameConfigBundle {
@@ -10,6 +18,7 @@ export function loadDefaultGameConfig(): GameConfigBundle {
     balance: balanceJson as BalanceConfig,
     weapons: weaponsJson as WeaponsConfigMap,
     skills: skillsJson as SkillsConfigMap,
+    items: itemsJson as ItemsConfig,
     map: arena01Json as ArenaMapConfig,
   };
 

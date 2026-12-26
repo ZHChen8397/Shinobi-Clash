@@ -2,6 +2,8 @@ export type Direction4 = 'N' | 'S' | 'E' | 'W';
 export type TeamId = 'red' | 'blue';
 export type WeaponId = 'kunai' | 'katana';
 export type SkillId = 'steel' | 'coinShuriken';
+export type ItemId = 'dango' | 'onigiri' | 'sacredWater';
+export type ItemEffectType = 'heal_hp' | 'sacred_water';
 
 export interface TileCoord {
   x: number;
@@ -20,6 +22,8 @@ export interface BalanceConfig {
     dragDeadzoneTiles: number;
     dashDurationTicks: number;
     moveSpCostPerTile: number;
+    /** Minimum guaranteed movement tiles per dash while under 神水 (even at 0 SP). */
+    sacredWaterMinTiles: number;
     zeroSpMoveFactor: number;
     lowSpWarningRatio: number;
     soulGainPerDamage: number;
@@ -166,6 +170,49 @@ export interface SkillsConfigMap {
   coinShuriken: CoinShurikenSkillConfig;
 }
 
+export interface ItemConfig {
+  id: ItemId;
+  name: string;
+  shortLabel: string;
+  effectType: ItemEffectType;
+  /** Pre-match loadout point weight (prevents free-loadout degenerate all-onigiri stacking). */
+  loadoutPoints: number;
+  /** Short invulnerable startup animation in ticks (default 6T = 200ms). */
+  startupTicks: number;
+  /** Minimum vulnerable recovery gap in ticks if sharedCooldownTicks is ever lowered to 0. */
+  recoveryGapTicks: number;
+  stepCancelable: boolean;
+  spCost: number;
+  /** HP restored on completion for `heal_hp` items (dango = 20, onigiri = 60). */
+  healAmount: number;
+  /** Buff duration in ticks for `sacred_water` (180T = 6.0s free-SP movement scaled by current SP). */
+  durationTicks: number;
+}
+
+export type ItemsCatalogMap = Record<ItemId, ItemConfig>;
+
+export interface ItemLoadoutEntry {
+  itemId: ItemId;
+  count: number;
+}
+
+export interface ItemsConfig {
+  /** Maximum distinct stacked item hotbar slots (5 slots: keys 1-5). */
+  maxSlots: number;
+  /** Classic 《忍豆風雲2》 total item carry limit across all slots (12 items). */
+  maxBagCount: number;
+  /** Maximum pre-match loadout point budget across all chosen items (default 19 pts for 5/4/3). */
+  maxLoadoutPoints: number;
+  /** Shared cooldown in ticks across all item slots after an item finishes (prevents 0-SP invuln spam & infinite item-only relay). */
+  sharedCooldownTicks: number;
+  /** Whether landing an item as Action 2 of a 忍走 opens a Stage 5 free-move invulnerable L-dash window. */
+  allowPostStepCancelLDash: boolean;
+  /** Maximum invincible L-dash moves allowed during Stage 5 item post-step-cancel window (default 2). */
+  postStepCancelMaxMoves: number;
+  defaultLoadout: ItemLoadoutEntry[];
+  catalog: ItemsCatalogMap;
+}
+
 export interface CoinPickupSpawn {
   id: string;
   kind: 'center' | 'wing';
@@ -195,5 +242,6 @@ export interface GameConfigBundle {
   balance: BalanceConfig;
   weapons: WeaponsConfigMap;
   skills: SkillsConfigMap;
+  items: ItemsConfig;
   map: ArenaMapConfig;
 }

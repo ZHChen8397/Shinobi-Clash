@@ -69,27 +69,31 @@ describe('[S1.3-U2] shared-sim — 經典「忍走（Step-Cancel）」5 段時�
     expect(isFighterInvulnerable(world.getFighter('red')!)).toBe(false);
 
     // Tick 10 (3rd tick of 8T link_gap): Player drags 9 tiles East toward (15, 7)
-    // Remaining 50 SP caps drag at floor(50 / 8) = 6 tiles -> (12, 7)!
+    // Remaining 50 SP caps drag at floor(50 / moveSpCostPerTile) tiles!
+    const spCostPerTile = config.balance.fighter.moveSpCostPerTile;
+    const expectedSteps = Math.floor(50 / spCostPerTile);
+    const expectedTargetX = 6 + expectedSteps;
+    const expectedRemainderSp = 50 - expectedSteps * spCostPerTile;
     const launchSnap = world.step({ red: { ...IDLE_FIGHTER_INPUT, moveCommand: { x: 15, y: 7 } } });
     expect(
       launchSnap.events.some(
         (e) =>
           e.type === 'step_cancel_start' &&
           e.comboKind === 'skill_skill' &&
-          e.targetTile.x === 12 &&
+          e.targetTile.x === expectedTargetX &&
           e.targetTile.y === 7,
       ),
     ).toBe(true);
     expect(world.getFighter('red')!.stepCancelPhase).toBe('transit');
     expect(isFighterInvulnerable(world.getFighter('red')!)).toBe(true);
 
-    // Finish remaining 5 transit ticks (Ticks 11..15) -> snaps to (12.5, 7.5), SP = 2, enters Stage 4 landing_gap
+    // Finish remaining 5 transit ticks (Ticks 11..15) -> snaps to target tile, enters Stage 4 landing_gap
     for (let s = 1; s < sc.slideDurationTicks; s += 1) {
       world.step({});
     }
     const landed = world.getFighter('red')!;
-    expect(landed.x).toBe(12.5);
-    expect(landed.sp).toBeCloseTo(2, 6);
+    expect(landed.x).toBe(expectedTargetX + 0.5);
+    expect(landed.sp).toBeCloseTo(expectedRemainderSp, 6);
     expect(landed.stepCancelPhase).toBe('landing_gap');
     expect(isFighterInvulnerable(landed)).toBe(false);
 
@@ -113,7 +117,7 @@ describe('[S1.3-U2] shared-sim — 經典「忍走（Step-Cancel）」5 段時�
     expect(stage5.stepCancelPostMovesLeft).toBe(2);
     expect(isFighterInvulnerable(stage5)).toBe(true);
     expect(stage5.steelBuffTicks).toBe(steel.durationTicks - 1);
-    expect(stage5.sp).toBeCloseTo(2, 6);
+    expect(stage5.sp).toBeCloseTo(expectedRemainderSp, 6);
 
     // Advance remaining 7 ticks (Ticks 19..25): invulnerable through Tick 25, then ends cleanly with 2T recast gap!
     for (let k = 0; k < steel.startupTicks - 2; k += 1) {
@@ -324,9 +328,14 @@ describe('[S1.3-U2] shared-sim — 經典「忍走（Step-Cancel）」5 段時�
     w2.step({}); // Tick 16: Stage 5 Steel #2 begins (stepCancelPostInvulnTicks = 7)
     expect(w2.getFighter('red')!.stepCancelPostInvulnTicks).toBe(config.skills.steel.startupTicks - 1);
 
-    // Tick 17: Press Q during Stage 5 (Wave-2 Action 3!) -> prepays 25 SP (46 -> 21 SP), locks into stationary startup!
+    // Tick 17: Press Q during Stage 5 (Wave-2 Action 3!) -> prepays 25 SP, locks into stationary startup!
     w2.step({ red: { ...IDLE_FIGHTER_INPUT, skillSlotCommand: 0 } });
-    expect(w2.getFighter('red')!.sp).toBeCloseTo(21, 6);
+    const expectedSpAfterRelay =
+      100 -
+      config.weapons.katana.spCost -
+      2 * config.skills.steel.spCost -
+      3 * config.balance.fighter.moveSpCostPerTile;
+    expect(w2.getFighter('red')!.sp).toBeCloseTo(expectedSpAfterRelay, 6);
     expect(w2.getFighter('red')!.queuedSecondAction?.kind).toBe('skill');
     expect(w2.getFighter('red')!.skillCastPhase).toBe('startup');
     expect(w2.getFighter('red')!.stepCancelPostInvulnTicks).toBe(0);
@@ -380,8 +389,9 @@ describe('[S1.3-U2] shared-sim — 經典「忍走（Step-Cancel）」5 段時�
     for (let i = 0; i < 5; i += 1) {
       wScatter.step({});
     }
+    const expectedScatterRemSp = 50 - 6 * config.balance.fighter.moveSpCostPerTile;
     expect(wScatter.getFighter('red')!.stepCancelPhase).toBe('landing_gap');
-    expect(wScatter.getFighter('red')!.sp).toBeCloseTo(2, 6);
+    expect(wScatter.getFighter('red')!.sp).toBeCloseTo(expectedScatterRemSp, 6);
 
     const scatterSnap = wScatter.step({
       blue: { ...IDLE_FIGHTER_INPUT, moveCommand: { x: 10, y: 7 } },
@@ -398,7 +408,7 @@ describe('[S1.3-U2] shared-sim — 經典「忍走（Step-Cancel）」5 段時�
       ),
     ).toBe(true);
     expect(wScatter.getFighter('red')!.skillCastPhase).toBe('startup');
-    expect(wScatter.getFighter('red')!.sp).toBeCloseTo(2, 6);
+    expect(wScatter.getFighter('red')!.sp).toBeCloseTo(expectedScatterRemSp, 6);
 
     const wKill = new SimulationWorld(config, { rngSeed: 9001 });
     wKill.spawnFighter({ id: 'red', team: 'red', tile: { x: 8, y: 7 }, facing: 'E', sp: 100, hp: 10 });

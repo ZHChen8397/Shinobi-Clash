@@ -64,17 +64,24 @@ export function isSkillCastInvulnerable(
 /**
  * Authoritative combat immunity / invulnerability check combining:
  * - Respawn protection (`invulnerableTicks > 0`)
- * - Invulnerable skill cast startup frames (e.g., Steel 8T vertical light pillar)
- * - Stage 5 post-忍走 free-move Steel invulnerability (`stepCancelPostInvulnTicks > 0`)
+ * - Invulnerable skill cast startup frames (Steel 8T vertical light pillar, Coin Shuriken 5T draw)
+ * - Short invulnerable item consumption startup frames (6T dango/onigiri/sacredWater)
+ * - Stage 5 post-忍走 free-move invulnerability (Steel 8T or Item 6T, `stepCancelPostInvulnTicks > 0`)
  * - Stage 3 忍走 transit immunity (`stepCancelPhase === 'transit'`)
  */
 export function isFighterInvulnerable(
   fighter: Pick<FighterState, 'invulnerableTicks' | 'skillCastPhase' | 'skillCastId'> &
-    Partial<Pick<FighterState, 'stepCancelPhase' | 'stepCancelPostInvulnTicks'>>,
+    Partial<
+      Pick<
+        FighterState,
+        'stepCancelPhase' | 'stepCancelPostInvulnTicks' | 'itemCastPhase' | 'itemCastId'
+      >
+    >,
 ): boolean {
   return (
     fighter.invulnerableTicks > 0 ||
     isSkillCastInvulnerable(fighter) ||
+    (fighter.itemCastPhase === 'startup' && fighter.itemCastId !== null && fighter.itemCastId !== undefined) ||
     fighter.stepCancelPhase === 'transit'
   );
 }

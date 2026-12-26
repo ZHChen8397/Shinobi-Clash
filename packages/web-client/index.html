@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>《忍影亂鬥》Shinobi Clash — S1.4-U3 地圖金幣刷新與搶幣經濟</title>
+  <title>《忍影亂鬥》Shinobi Clash — S1.5-U1 經典道具與道具忍走</title>
   <style>
     * { box-sizing: border-box; }
     html, body {
@@ -643,6 +643,7 @@
 
     .hotbar-slot.item-slot {
       position: relative;
+      overflow: hidden;
       height: 26px;
       flex-direction: row;
       justify-content: space-between;
@@ -651,6 +652,95 @@
       background: #0f172a;
       border: 1px dashed #2b3b55;
       color: #64748b;
+    }
+
+    .hotbar-slot.item-slot.item-active {
+      border-style: solid;
+      border-color: #10b981;
+      background: #062820;
+      color: #d1fae5;
+      cursor: pointer;
+      transition: background-color 0.12s ease, border-color 0.12s ease, box-shadow 0.12s ease;
+    }
+
+    .hotbar-slot.item-slot.item-active.sacred-water {
+      border-color: #38bdf8;
+      background: #082436;
+      color: #e0f2fe;
+    }
+
+    .hotbar-slot.item-slot.item-active:hover {
+      background: #064e3b;
+      border-color: #34d399;
+    }
+
+    .hotbar-slot.item-slot.item-active.sacred-water:hover {
+      background: #0c4a6e;
+      border-color: #7dd3fc;
+    }
+
+    .hotbar-slot.item-slot.item-active .slot-key,
+    .hotbar-slot.item-slot.item-active .slot-name,
+    .hotbar-slot.item-slot.item-active .item-qty {
+      position: relative;
+      z-index: 1;
+    }
+
+    .hotbar-slot.item-slot.item-active .slot-key {
+      color: #6ee7b7;
+      font-weight: 700;
+    }
+
+    .hotbar-slot.item-slot.item-active.sacred-water .slot-key {
+      color: #7dd3fc;
+    }
+
+    .hotbar-slot.item-slot.item-active .slot-name {
+      color: #ecfdf5;
+      font-weight: 700;
+    }
+
+    .hotbar-slot.item-slot.item-active .item-qty {
+      color: #fde68a;
+      font-weight: 700;
+    }
+
+    .hotbar-slot.item-slot.item-active.casting {
+      background: #b45309;
+      border-color: #fef08a;
+      color: #ffffff;
+      box-shadow: 0 0 12px rgba(251, 191, 36, 0.85);
+    }
+
+    .hotbar-slot.item-slot.item-active.queued {
+      background: #3b0764;
+      border-color: #e879f9;
+      color: #fae8ff;
+      box-shadow: 0 0 10px rgba(232, 121, 249, 0.75);
+    }
+
+    .hotbar-slot.item-slot.item-active.cooldown {
+      background: #131d31;
+      border-color: #475569;
+      color: #94a3b8;
+    }
+
+    .hotbar-slot.item-slot.item-active.empty {
+      background: #111827;
+      border-color: #334155;
+      color: #64748b;
+      opacity: 0.65;
+    }
+
+    .hotbar-slot.item-slot.item-active.empty .slot-name,
+    .hotbar-slot.item-slot.item-active.empty .item-qty {
+      color: #64748b;
+    }
+
+    .buff-pill.item-cast {
+      background: #78350f;
+      border-color: #fbbf24;
+      color: #fef3c7;
     }
 
     .item-slot .slot-key {
@@ -991,7 +1081,7 @@
       </div>
 
       <div class="match-right">
-        <span class="stage-pill">M1 / S1.4-U3 金幣經濟系統</span>
+        <span class="stage-pill">M1 / S1.5-U1 經典道具與道具忍走</span>
         <button id="summary-toggle" class="info-btn" type="button" aria-expanded="false">
           設定摘要
         </button>
@@ -1008,7 +1098,8 @@
         <button id="sandbox-btn-blue-dash" class="sandbox-btn" type="button" title="藍忍立即蓄勢衝刺 (F7)">[F7] 藍衝</button>
         <button id="sandbox-btn-faceoff" class="sandbox-btn" type="button" title="紅藍中路對位 (F8)">[F8] 對位</button>
         <button id="sandbox-btn-hit" class="sandbox-btn warn" type="button" title="模擬對紅忍造成 15 傷，測鋼鐵無敵/減傷50%/破氣 (F9)">[F9] 測受擊</button>
-        <button id="sandbox-btn-inf-sp" class="sandbox-btn" type="button" title="授予紅忍 5 秒神水（移動免費無上限，開技照常扣 SP） (F10)">[F10] 神水</button>
+        <button id="sandbox-btn-inf-sp" class="sandbox-btn" type="button" title="授予紅忍 6 秒神水（移動 0 SP，最遠格數依當前 SP 決定且保底 3 格；開技照扣 SP） (F10)">[F10] 神水</button>
+        <button id="sandbox-btn-refill-items" class="sandbox-btn" type="button" title="補滿紅藍雙方經典道具配額（丸子5 / 飯糰4 / 神水3 = 12顆·19點）並清除共用冷卻">補滿道具</button>
         <button id="sandbox-btn-coin-mode" class="sandbox-btn" type="button" title="切換錢鏢金幣消耗開關（扣幣制 ⇄ 免費尬鏢）">幣制:扣10幣</button>
         <button id="sandbox-btn-add-coins" class="sandbox-btn" type="button" title="為紅藍雙方各補 +60 金幣方便測試錢鏢">+60幣</button>
       </div>
@@ -1081,23 +1172,41 @@
           </div>
 
           <div class="hotbar-rows">
-            <!-- Top row: 5 stacked item slots (1-5, total carry cap 12, S1.5 / S2.1) -->
-            <div class="item-row" title="堆疊道具槽 [1–5]（總背包上限 12 顆，S1.5 開放丸子／飯糰／神水）">
-              <div class="hotbar-slot item-slot" title="[1] 飯糰（大回復，S1.5 啟用）">
+            <!-- Top row: 5 stacked item slots (1-5, total carry cap 12 / 19 loadout pts; S1.5-U1 active 1-3) -->
+            <div class="item-row" title="堆疊道具槽 [1–5]（總背包上限 12 顆 / 19 點配裝；15T 共用冷卻，支援忍術＋道具＋走與雙道具忍走）">
+              <button
+                id="hud-item-slot-0"
+                class="hotbar-slot item-slot item-active"
+                type="button"
+                title="按 [1] 或點擊使用「丸子」（+20 HP · 6T 短無敵 · 15T 共用 CD · 1 點）"
+              >
+                <div id="hud-item-cd-fill-0" class="slot-cd-fill"></div>
                 <span class="slot-key">1</span>
-                <span class="slot-name">飯糰</span>
-                <span class="item-qty">×0</span>
-              </div>
-              <div class="hotbar-slot item-slot" title="[2] 丸子（小回復，S1.5 啟用）">
+                <span id="hud-item-name-0" class="slot-name">丸子</span>
+                <span id="hud-item-qty-0" class="item-qty">×5</span>
+              </button>
+              <button
+                id="hud-item-slot-1"
+                class="hotbar-slot item-slot item-active"
+                type="button"
+                title="按 [2] 或點擊使用「飯糰」（+60 HP · 6T 短無敵 · 15T 共用 CD · 2 點）"
+              >
+                <div id="hud-item-cd-fill-1" class="slot-cd-fill"></div>
                 <span class="slot-key">2</span>
-                <span class="slot-name">丸子</span>
-                <span class="item-qty">×0</span>
-              </div>
-              <div class="hotbar-slot item-slot" title="[3] 神水（無限技，S1.5 啟用）">
+                <span id="hud-item-name-1" class="slot-name">飯糰</span>
+                <span id="hud-item-qty-1" class="item-qty">×4</span>
+              </button>
+              <button
+                id="hud-item-slot-2"
+                class="hotbar-slot item-slot item-active sacred-water"
+                type="button"
+                title="按 [3] 或點擊使用「神水」（6.0s 移動 0 SP，最遠格數依當前 SP 決定且保底 3 格 · 6T 短無敵 · 2 點）"
+              >
+                <div id="hud-item-cd-fill-2" class="slot-cd-fill"></div>
                 <span class="slot-key">3</span>
-                <span class="slot-name">神水</span>
-                <span class="item-qty">×0</span>
-              </div>
+                <span id="hud-item-name-2" class="slot-name">神水</span>
+                <span id="hud-item-qty-2" class="item-qty">×3</span>
+              </button>
               <div class="hotbar-slot item-slot" title="[4] 神酒（S2.1 啟用）">
                 <span class="slot-key">4</span>
                 <span class="slot-name">神酒</span>

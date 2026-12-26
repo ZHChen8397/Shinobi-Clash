@@ -161,7 +161,7 @@ describe('[S0.2-U4] web-client — F3 Debug 判定框與即時遙測', () => {
     expect(dragSnap.input.dragArmed).toBe(true);
 
     const lines = formatDebugTelemetryLines(dragSnap);
-    expect(lines).toHaveLength(10);
+    expect(lines).toHaveLength(11);
     expect(lines[0]).toContain('[F3 DEBUG]');
     expect(lines[0]).toContain('Alpha: 0.50');
     expect(lines[1]).toContain('player_1(red)');
@@ -178,6 +178,7 @@ describe('[S0.2-U4] web-client — F3 Debug 判定框與即時遙測', () => {
     expect(lines[7]).toContain('[STEPCANCEL] Phase: IDLE');
     expect(lines[8]).toContain('[PROJ] Active: 0');
     expect(lines[9]).toContain('[ECONOMY]');
+    expect(lines[10]).toContain('[ITEM]');
   });
 
   it('衝刺中邏輯座標與插值座標遙測：應正確計算插值位置與鎖定衝刺進度', () => {
@@ -809,5 +810,69 @@ describe('[S0.2-U4] web-client — F3 Debug 判定框與即時遙測', () => {
     expect(afterLines[9]).toContain('[ECONOMY] Cost: FREE | Coins: 90 | MapBags: 2/3');
     expect(afterLines[9]).toContain(`center_main:CD ${config.balance.economy.centerPickupRespawnTicks}T`);
     expect(afterLines[9]).toContain(`Drops: 1 (drop_1:+${config.balance.economy.killDropCoins}[R]`);
+  });
+
+  it('經典道具（丸子／飯糰／神水）與 Stage 5 道具無敵折角衝撞 [ITEM] 遙測：應於 HUD 與 F3 面板準確回報庫存、共用冷卻與剩餘折角次數', () => {
+    const config = loadDefaultGameConfig();
+    const world = new SimulationWorld(config);
+    world.spawnFighter({ id: 'player_1', team: 'red', tile: { x: 6, y: 7 }, facing: 'E', hp: 50, sp: 100 });
+
+    const makeSnap = () =>
+      buildDebugOverlaySnapshot({
+        config,
+        fighter: world.getFighter('player_1'),
+        otherFighters: [],
+        projectiles: [],
+        coinPickups: world.getCoinPickups(),
+        coinCostEnabled: world.isCoinCostEnabled(),
+        teamKills: world.getTeamKills(),
+        alpha: 0,
+        simHz: 30,
+        renderFps: 60,
+        tick: world.getTick(),
+        ticksExecuted: 1,
+        droppedMs: 0,
+        stateHash: world.getStateHash(),
+        pointer: null,
+        dragArmed: false,
+        dragStartRadiusTiles: config.balance.fighter.dragStartRadiusTiles,
+        dragDeadzoneTiles: config.balance.fighter.dragDeadzoneTiles,
+        dragPreview: null,
+      });
+
+    // Initial bag: 12 items (dango 5, onigiri 4, sacredWater 3)
+    const initLines = formatDebugTelemetryLines(makeSnap());
+    expect(initLines[10]).toContain('[ITEM] Cast: IDLE | Shared: READY | Bag: 12');
+    expect(initLines[10]).toContain('[1]dango:5/5');
+    expect(initLines[10]).toContain('[2]onigiri:4/4');
+    expect(initLines[10]).toContain('[3]sacredWater:3/3');
+
+    // Use slot 0 (dango) and queue slot 2 (sacredWater) for dual-item step-cancel
+    world.step({ player_1: { moveCommand: null, holdInDeadzone: false, facingOverride: null, itemSlotCommand: 0 } });
+    const castSnap = makeSnap();
+    expect(formatCompactHudLine(castSnap, false)).toContain('[道具無敵 1/6T]');
+    expect(formatDebugTelemetryLines(castSnap)[10]).toContain('Cast: DANGO 1/6T [INVULN]');
+
+    world.step({ player_1: { moveCommand: null, holdInDeadzone: false, facingOverride: null, itemSlotCommand: 2 } });
+    const queuedLines = formatDebugTelemetryLines(makeSnap());
+    expect(queuedLines[7]).toContain('2nd: item:sacredWater(I2)');
+    expect(queuedLines[10]).toContain('Bag: 10');
+
+    // Finish dango startup (ticks 2..6) -> link_gap -> slide -> landing_gap -> Stage 5 sacredWater L-dash
+    for (let i = 0; i < 6; i += 1) {
+      world.step({});
+    }
+    world.step({ player_1: { moveCommand: { x: 9, y: 7 }, holdInDeadzone: false, facingOverride: 'E' } });
+    for (let i = 0; i < 8; i += 1) {
+      world.step({});
+    }
+    const stage5Snap = makeSnap();
+    expect(stage5Snap.actor?.stepCancelPostActionKind).toBe('item');
+    expect(stage5Snap.actor?.stepCancelPostItemId).toBe('sacredWater');
+    expect(stage5Snap.actor?.stepCancelPostMovesLeft).toBe(2);
+    expect(formatCompactHudLine(stage5Snap, false)).toContain('[道具無敵衝');
+    expect(formatCompactHudLine(stage5Snap, false)).toContain('餘2折]');
+    expect(formatDebugTelemetryLines(stage5Snap)[7]).toContain('PostInvuln: ITEM(sacredWater)');
+    expect(formatDebugTelemetryLines(stage5Snap)[10]).toContain('SacredWater:');
   });
 });

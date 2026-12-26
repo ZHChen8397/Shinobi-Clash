@@ -13,6 +13,9 @@ import {
   type FighterState,
   type GameConfigBundle,
   type GridMapView,
+  type ItemCastPhase,
+  type ItemId,
+  type ItemSlotState,
   type MoveKind,
   type PointerPosition,
   type ProjectileState,
@@ -24,6 +27,7 @@ import {
   type StaggerReason,
   type StepCancelComboKind,
   type StepCancelPhase,
+  type StepCancelPostActionKind,
   type TeamId,
   type TileCoord,
   type WeaponAttackPhase,
@@ -169,6 +173,14 @@ export interface DebugActorTelemetry {
   skillCastId: SkillId | null;
   skillCastTick: number;
   skillCastTotalTicks: number;
+  itemSlots: ItemSlotState[];
+  itemCastPhase: ItemCastPhase;
+  itemCastSlotIndex: number | null;
+  itemCastId: ItemId | null;
+  itemCastTick: number;
+  itemCastTotalTicks: number;
+  itemSharedCooldownTicks: number;
+  itemSharedCooldownTotalTicks: number;
   steelBuffTicks: number;
   steelBuffTotalTicks: number;
   stepCancelPhase: StepCancelPhase;
@@ -180,7 +192,10 @@ export interface DebugActorTelemetry {
   stepCancelReturnToOrigin: boolean;
   queuedSecondAction: QueuedSecondAction | null;
   stepCancelPostInvulnTicks: number;
+  stepCancelPostActionKind: StepCancelPostActionKind;
+  stepCancelPostItemId: ItemId | null;
   stepCancelPostMovesLeft: number;
+  stepCancelPostMovesMax: number;
   isMoving: boolean;
   moveKind: MoveKind;
   moveDir: Direction4 | null;
@@ -547,13 +562,17 @@ export function buildDebugOverlaySnapshot(
             ? `失手自爆(${fighter.staggerTicks}/${misfireStaggerTicks}T)`
             : `破氣硬直(${fighter.staggerTicks}/${breakStaggerTicks}T)`
         : fighter.stepCancelPostInvulnTicks > 0
-          ? `忍走第2段鋼鐵無敵(${fighter.stepCancelPostInvulnTicks}T/餘${fighter.stepCancelPostMovesLeft}衝)`
+          ? fighter.stepCancelPostActionKind === 'item' && fighter.stepCancelPostItemId !== null
+            ? `忍走第2段${config.items.catalog[fighter.stepCancelPostItemId]?.name ?? '道具'}無敵(${fighter.stepCancelPostInvulnTicks}T/餘${fighter.stepCancelPostMovesLeft}衝)`
+            : `忍走第2段鋼鐵無敵(${fighter.stepCancelPostInvulnTicks}T/餘${fighter.stepCancelPostMovesLeft}衝)`
           : fighter.stepCancelPhase === 'transit'
           ? `${formatStepCancelComboLabel(fighter.stepCancelKind, fighter.stepCancelReturnToOrigin) || '忍走'}免疫中(${fighter.moveDir ?? fighter.facing})`
           : fighter.stepCancelPhase === 'link_gap'
             ? `忍走銜接空檔(${fighter.stepCancelTimerTicks}T/窗${fighter.stepCancelWindowTicks}T)`
             : fighter.stepCancelPhase === 'landing_gap'
               ? `忍走落地破綻(${fighter.stepCancelTimerTicks}T)`
+              : fighter.itemCastPhase === 'startup' && fighter.itemCastId !== null
+                ? `${config.items.catalog[fighter.itemCastId]?.name ?? fighter.itemCastId}短無敵(${fighter.itemCastTick}/${fighter.itemCastTotalTicks}T)`
               : fighter.skillCastPhase === 'startup' && fighter.skillCastId === 'steel'
                 ? `鋼鐵變身無敵(${fighter.skillCastTick}/${fighter.skillCastTotalTicks}T)`
                 : fighter.skillCastPhase === 'startup' && fighter.skillCastId === 'coinShuriken'
@@ -655,6 +674,14 @@ export function buildDebugOverlaySnapshot(
       skillCastId: fighter.skillCastId,
       skillCastTick: fighter.skillCastTick,
       skillCastTotalTicks: fighter.skillCastTotalTicks,
+      itemSlots: fighter.itemSlots.map((s) => ({ ...s })),
+      itemCastPhase: fighter.itemCastPhase,
+      itemCastSlotIndex: fighter.itemCastSlotIndex,
+      itemCastId: fighter.itemCastId,
+      itemCastTick: fighter.itemCastTick,
+      itemCastTotalTicks: fighter.itemCastTotalTicks,
+      itemSharedCooldownTicks: fighter.itemSharedCooldownTicks,
+      itemSharedCooldownTotalTicks: fighter.itemSharedCooldownTotalTicks,
       steelBuffTicks: fighter.steelBuffTicks,
       steelBuffTotalTicks: fighter.steelBuffTotalTicks,
       stepCancelPhase: fighter.stepCancelPhase,
@@ -666,7 +693,10 @@ export function buildDebugOverlaySnapshot(
       stepCancelReturnToOrigin: fighter.stepCancelReturnToOrigin,
       queuedSecondAction: fighter.queuedSecondAction ? { ...fighter.queuedSecondAction } : null,
       stepCancelPostInvulnTicks: fighter.stepCancelPostInvulnTicks,
+      stepCancelPostActionKind: fighter.stepCancelPostActionKind,
+      stepCancelPostItemId: fighter.stepCancelPostItemId,
       stepCancelPostMovesLeft: fighter.stepCancelPostMovesLeft,
+      stepCancelPostMovesMax: fighter.stepCancelPostMovesMax,
       isMoving: fighter.isMoving,
       moveKind: fighter.moveKind,
       moveDir: fighter.moveDir,
@@ -741,13 +771,15 @@ export function formatCompactHudLine(
       : actor && actor.staggerTicks > 0
         ? ` [${actor.staggerReason === 'intercept' ? '攔截' : actor.staggerReason === 'misfire' ? '自爆' : '破氣'}:${actor.staggerTicks}T]`
         : actor && actor.stepCancelPostInvulnTicks > 0
-          ? ` [鋼鐵無敵衝 ${actor.stepCancelPostInvulnTicks}T]`
+          ? ` [${actor.stepCancelPostActionKind === 'item' ? '道具無敵衝' : '鋼鐵無敵衝'} ${actor.stepCancelPostInvulnTicks}T 餘${actor.stepCancelPostMovesLeft}折]`
           : actor && actor.stepCancelPhase === 'transit'
           ? ` [忍走免疫:${formatStepCancelComboLabel(actor.stepCancelKind, actor.stepCancelReturnToOrigin) || 'SC'}]`
           : actor && actor.stepCancelPhase === 'link_gap'
             ? ` [銜接空檔:${actor.stepCancelTimerTicks}T]`
             : actor && actor.stepCancelPhase === 'landing_gap'
               ? ` [落地破綻:${actor.stepCancelTimerTicks}T]`
+              : actor && actor.itemCastPhase === 'startup' && actor.itemCastId !== null
+                ? ` [道具無敵 ${actor.itemCastTick}/${actor.itemCastTotalTicks}T${actor.queuedSecondAction ? '|預約' : ''}]`
               : actor && actor.skillCastPhase === 'startup' && actor.skillCastId === 'steel'
                 ? ` [鋼鐵無敵 ${actor.skillCastTick}/${actor.skillCastTotalTicks}T${actor.queuedSecondAction ? '|預約' : ''}]`
                 : actor && actor.skillCastPhase === 'startup' && actor.skillCastId === 'coinShuriken'
@@ -896,7 +928,9 @@ export function formatDebugTelemetryLines(snapshot: DebugOverlaySnapshot): strin
       ? 'NONE'
       : actor.queuedSecondAction.kind === 'skill'
         ? `skill:${actor.queuedSecondAction.skillId}(S${actor.queuedSecondAction.slotIndex})`
-        : `weapon:${actor.weaponId}`;
+        : actor.queuedSecondAction.kind === 'item'
+          ? `item:${actor.queuedSecondAction.itemId}(I${actor.queuedSecondAction.slotIndex})`
+          : `weapon:${actor.weaponId}`;
   const scTargetStr = actor.stepCancelTarget
     ? `(${actor.stepCancelTarget.x},${actor.stepCancelTarget.y})`
     : '-';
@@ -910,7 +944,7 @@ export function formatDebugTelemetryLines(snapshot: DebugOverlaySnapshot): strin
           : 'IDLE';
   const postStr =
     actor.stepCancelPostInvulnTicks > 0
-      ? ` | PostInvuln: ${actor.stepCancelPostInvulnTicks}T(M:${actor.stepCancelPostMovesLeft})`
+      ? ` | PostInvuln: ${actor.stepCancelPostActionKind === 'item' ? `ITEM(${actor.stepCancelPostItemId})` : 'STEEL'} ${actor.stepCancelPostInvulnTicks}T(M:${actor.stepCancelPostMovesLeft}/${actor.stepCancelPostMovesMax})`
       : '';
   const returnStr = actor.stepCancelReturnToOrigin
     ? ` | ReturnOrigin: ${actor.stepCancelOriginTile ? `(${actor.stepCancelOriginTile.x},${actor.stepCancelOriginTile.y})` : 'ARMED'}`
@@ -950,6 +984,20 @@ export function formatDebugTelemetryLines(snapshot: DebugOverlaySnapshot): strin
       : '';
   const lineEconomy = `[ECONOMY] Cost: ${snapshot.coinCostEnabled ? 'ON' : 'FREE'} | Coins: ${actor.coins} | MapBags: ${activeMapBags}/${mapBags.length} (${mapBagSummary}) | Drops: ${killDrops.length}${dropSummary}`;
 
+  const itemSlotsSummary = actor.itemSlots
+    .map((s) => `[${s.slotIndex + 1}]${s.itemId}:${s.count}/${s.maxCount}`)
+    .join(' ');
+  const itemTotalCount = actor.itemSlots.reduce((sum, s) => sum + s.count, 0);
+  const itemCastStr =
+    actor.itemCastPhase === 'startup' && actor.itemCastId !== null
+      ? `${actor.itemCastId.toUpperCase()} ${actor.itemCastTick}/${actor.itemCastTotalTicks}T [INVULN]`
+      : 'IDLE';
+  const itemCdStr =
+    actor.itemSharedCooldownTicks > 0
+      ? `CD ${actor.itemSharedCooldownTicks}/${actor.itemSharedCooldownTotalTicks}T`
+      : 'READY';
+  const lineItem = `[ITEM] Cast: ${itemCastStr} | Shared: ${itemCdStr} | Bag: ${itemTotalCount} (${itemSlotsSummary || 'EMPTY'}) | SacredWater: ${actor.infiniteSpTicks}T(≤${spCapLabel}格)`;
+
   return [
     lineSim,
     lineActor,
@@ -961,5 +1009,6 @@ export function formatDebugTelemetryLines(snapshot: DebugOverlaySnapshot): strin
     lineStepCancel,
     lineProj,
     lineEconomy,
+    lineItem,
   ];
 }

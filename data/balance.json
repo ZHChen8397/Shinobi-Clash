@@ -9,7 +9,8 @@
     "dragStartRadiusTiles": 1.0,
     "dragDeadzoneTiles": 0.5,
     "dashDurationTicks": 4,
-    "moveSpCostPerTile": 8,
+    "moveSpCostPerTile": 7,
+    "sacredWaterMinTiles": 3,
     "zeroSpMoveFactor": 0,
     "lowSpWarningRatio": 0.2,
     "soulGainPerDamage": 0.35

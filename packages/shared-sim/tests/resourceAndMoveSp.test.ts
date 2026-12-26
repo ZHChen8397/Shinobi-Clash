@@ -40,15 +40,15 @@ describe('[S1.1-U1] shared-sim — 原版體技魂資源與移動即耗技', () 
     expect(afterFirstDash.sp).toBe(maxSp - 5 * moveSpCostPerTile); // 60 SP
     expect(afterFirstDash.lowSpWarning).toBe(false);
 
-    // Second dash 5 tiles East: (7, 3) -> (12, 3), costs another 40 SP -> 20 SP (<= 20% warning!)
-    world.step({ p1: { moveCommand: { x: 12, y: 3 }, holdInDeadzone: false, facingOverride: null } });
+    // Second dash 7 tiles East: (7, 3) -> (14, 3), remaining SP = 100 - 12 * 7 = 16 SP (<= 20% warning!)
+    world.step({ p1: { moveCommand: { x: 14, y: 3 }, holdInDeadzone: false, facingOverride: null } });
     for (let i = 1; i < dashDurationTicks; i += 1) {
       world.step({ p1: { moveCommand: null, holdInDeadzone: false, facingOverride: null } });
     }
 
     const afterSecondDash = world.getFighter('p1')!;
-    expect(afterSecondDash.x).toBe(12.5);
-    expect(afterSecondDash.sp).toBe(20);
+    expect(afterSecondDash.x).toBe(14.5);
+    expect(afterSecondDash.sp).toBe(maxSp - 12 * moveSpCostPerTile);
     expect(afterSecondDash.lowSpWarning).toBe(true);
   });
 
@@ -95,7 +95,7 @@ describe('[S1.1-U1] shared-sim — 原版體技魂資源與移動即耗技', () 
 
     const exhausted = world.getFighter('p1')!;
     expect(exhausted.x).toBe(5.5);
-    expect(exhausted.sp).toBe(1); // 25 - 24 = 1 SP (< 8 SP/tile)
+    expect(exhausted.sp).toBe(25 - 3 * moveSpCostPerTile); // < 1 tile cost
     expect(exhausted.lowSpWarning).toBe(true);
 
     // At 1 SP (< 8 SP/tile) with zeroSpMoveFactor = 0: budget.canMove is false
@@ -135,7 +135,7 @@ describe('[S1.1-U1] shared-sim — 原版體技魂資源與移動即耗技', () 
     const stillStopped = world.getFighter('p1')!;
     expect(stillStopped.isMoving).toBe(false);
     expect(stillStopped.x).toBe(5.5);
-    expect(stillStopped.sp).toBe(1);
+    expect(stillStopped.sp).toBe(25 - 3 * moveSpCostPerTile);
   });
 
   it('將 zeroSpMoveFactor 調整為正數（0.5）：SP 不足 1 格時應允許緩慢跛行 1 格並加長衝刺耗時', () => {
@@ -216,39 +216,50 @@ describe('[S1.1-U1] shared-sim — 原版體技魂資源與移動即耗技', () 
     expect(spWins.estimatedSpCost).toBe(8);
   });
 
-  it('啟用無限技狀態（infiniteSpTicks，預留神水／神酒）：應突破 12 格上限且零耗技，時效結束後恢復耗技', () => {
+  it('啟用神水狀態（infiniteSpTicks）：應零耗技移動且單次格數依當前 SP 決定（保底 sacredWaterMinTiles 格），時效結束後恢復耗技', () => {
     const config = loadDefaultGameConfig();
-    const { dashDurationTicks, moveSpCostPerTile } = config.balance.fighter;
+    const { dashDurationTicks, moveSpCostPerTile, sacredWaterMinTiles } = config.balance.fighter;
     const world = new SimulationWorld(config);
-    // Open corridor row y = 3: (1, 3) to (19, 3) is 18 tiles (> normal full-SP 12-tile cap!)
-    world.spawnFighter({ id: 'p1', team: 'red', tile: { x: 1, y: 3 }, facing: 'E', sp: 16 });
-    world.grantInfiniteSp('p1', 10);
+    // Open corridor row y = 3: start with 50 SP -> under Sacred Water, maxTiles = floor(50 / 7) = 7 tiles at 0 SP!
+    world.spawnFighter({ id: 'p1', team: 'red', tile: { x: 1, y: 3 }, facing: 'E', sp: 50 });
+    world.grantInfiniteSp('p1', 12);
 
-    // Dash full 18 tiles across arena with only 16 SP
+    const expectedReach50 = Math.max(sacredWaterMinTiles, Math.floor(50 / moveSpCostPerTile));
     world.step({ p1: { moveCommand: { x: 19, y: 3 }, holdInDeadzone: false, facingOverride: null } });
     for (let i = 1; i < dashDurationTicks; i += 1) {
       world.step({ p1: { moveCommand: null, holdInDeadzone: false, facingOverride: null } });
     }
 
     const across = world.getFighter('p1')!;
-    expect(across.x).toBe(19.5);
-    expect(across.sp).toBe(16); // Zero SP spent while infiniteSpTicks active
-    expect(across.infiniteSpTicks).toBe(10 - dashDurationTicks);
+    expect(across.x).toBe(1 + expectedReach50 + 0.5);
+    expect(across.sp).toBe(50); // Zero SP spent while infiniteSpTicks active
+    expect(across.infiniteSpTicks).toBe(12 - dashDurationTicks);
 
-    // Wait for infiniteSpTicks to expire
-    for (let i = 0; i < 10 - dashDurationTicks; i += 1) {
+    // At 0 SP under Sacred Water, guaranteed floor of sacredWaterMinTiles (3 tiles) still moves at 0 SP!
+    const worldZero = new SimulationWorld(config);
+    worldZero.spawnFighter({ id: 'p0', team: 'red', tile: { x: 1, y: 3 }, facing: 'E', sp: 0, infiniteSpTicks: 10 });
+    worldZero.step({ p0: { moveCommand: { x: 15, y: 3 }, holdInDeadzone: false, facingOverride: null } });
+    for (let i = 1; i < dashDurationTicks; i += 1) {
+      worldZero.step({ p0: { moveCommand: null, holdInDeadzone: false, facingOverride: null } });
+    }
+    expect(worldZero.getFighter('p0')!.x).toBe(1 + sacredWaterMinTiles + 0.5);
+    expect(worldZero.getFighter('p0')!.sp).toBe(0);
+
+    // Wait for infiniteSpTicks on p1 to expire
+    for (let i = 0; i < 12 - dashDurationTicks; i += 1) {
       world.step({ p1: { moveCommand: null, holdInDeadzone: false, facingOverride: null } });
     }
     expect(world.getFighter('p1')!.infiniteSpTicks).toBe(0);
 
-    // Now SP=16 allows only 2 tiles -> requesting 10 tiles West truncates at (17, 3) and drains to 0 SP
-    world.step({ p1: { moveCommand: { x: 9, y: 3 }, holdInDeadzone: false, facingOverride: null } });
+    // Now SP=50 spends real SP again: 2 tiles West -> 50 - 2 * moveSpCostPerTile
+    const beforeBackX = Math.floor(world.getFighter('p1')!.x);
+    world.step({ p1: { moveCommand: { x: beforeBackX - 2, y: 3 }, holdInDeadzone: false, facingOverride: null } });
     for (let i = 1; i < dashDurationTicks; i += 1) {
       world.step({ p1: { moveCommand: null, holdInDeadzone: false, facingOverride: null } });
     }
     const back = world.getFighter('p1')!;
-    expect(back.x).toBe(17.5);
-    expect(back.sp).toBe(16 - 2 * moveSpCostPerTile); // 0 SP
+    expect(back.x).toBe(beforeBackX - 2 + 0.5);
+    expect(back.sp).toBe(50 - 2 * moveSpCostPerTile);
   });
 
   it('資源重置與 1000 Tick 雙世界含耗技重播：應逐位元狀態雜湊完全一致', () => {

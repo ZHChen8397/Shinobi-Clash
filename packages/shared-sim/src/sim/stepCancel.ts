@@ -1,14 +1,22 @@
-import type { Direction4, SkillId, SkillsConfigMap, WeaponsConfigMap } from '../types/config.js';
+import type {
+  Direction4,
+  ItemId,
+  ItemsConfig,
+  SkillId,
+  SkillsConfigMap,
+  WeaponsConfigMap,
+} from '../types/config.js';
 import type { FighterState, QueuedSecondAction, StepCancelComboKind } from '../types/sim.js';
 import { canAffordSkillCoins, computeSkillCoinCost } from './coinShuriken.js';
+import { canAffordItemUse } from './items.js';
 import { canAffordSkillCast } from './steelSkill.js';
 import { canAffordWeaponAttack } from './weaponAttack.js';
 
-export type StepCancelFirstActionKind = 'skill' | 'weapon';
+export type StepCancelFirstActionKind = 'skill' | 'weapon' | 'item';
 
 /**
  * Classifies the step-cancel combo category from Action 1 and optional Action 2.
- * Structured to cleanly accommodate S1.4 (shuriken) and S1.5 (items) extensions.
+ * Covers all 5 classic 《忍豆風雲2》 忍走 categories (including item combos in S1.5-U1).
  */
 export function classifyStepCancelCombo(
   firstKind: StepCancelFirstActionKind,
@@ -18,9 +26,19 @@ export function classifyStepCancelCombo(
     return firstKind === 'weapon' ? 'weapon_step' : 'none';
   }
   if (firstKind === 'skill') {
-    return secondAction.kind === 'skill' ? 'skill_skill' : 'skill_weapon';
+    if (secondAction.kind === 'skill') return 'skill_skill';
+    if (secondAction.kind === 'item') return 'skill_item';
+    return 'skill_weapon';
   }
-  return secondAction.kind === 'skill' ? 'weapon_skill' : 'weapon_step';
+  if (firstKind === 'item') {
+    if (secondAction.kind === 'skill') return 'item_skill';
+    if (secondAction.kind === 'item') return 'item_item';
+    return 'item_weapon';
+  }
+  // firstKind === 'weapon'
+  if (secondAction.kind === 'skill') return 'weapon_skill';
+  if (secondAction.kind === 'item') return 'weapon_item';
+  return 'weapon_step';
 }
 
 /**
@@ -41,8 +59,11 @@ export interface QueueSecondActionValidation {
     | 'on_cooldown'
     | 'insufficient_sp'
     | 'insufficient_coins'
-    | 'weapon_cooldown';
+    | 'weapon_cooldown'
+    | 'out_of_stock'
+    | 'item_relay_blocked';
   skillId?: SkillId;
+  itemId?: ItemId;
   requiredSp?: number;
   requiredCoins?: number;
   remainingCooldownTicks?: number;
@@ -50,8 +71,8 @@ export interface QueueSecondActionValidation {
 
 /**
  * Validates whether a fighter can queue a ninjutsu skill slot as Action 2 of a dual-action step-cancel.
- * Supports both Steel (`Q + Q + 走`, `揮刀 + 鋼鐵 + 走`) and Coin Shuriken
- * (`鋼鐵 + 錢鏢 + 走`, `揮刀 + 錢鏢 + 走`). Both have `cooldownTicks === 0` (vulnerable gaps are
+ * Supports both Steel (`Q + Q + 走`, `揮刀 + 鋼鐵 + 走`, `道具 + 鋼鐵 + 走`) and Coin Shuriken
+ * (`鋼鐵 + 錢鏢 + 走`, `揮刀 + 錢鏢 + 走`, `道具 + 錢鏢 + 走`). Both have `cooldownTicks === 0` (vulnerable gaps are
  * enforced by Stage 2 `link_gap` + Stage 3 `transit` + Stage 4 `landing_gap`), while Coin Shuriken
  * also validates coin cost under `coinCostEnabled` without touching its same-key anti-macro counter.
  */
@@ -99,8 +120,64 @@ export function validateQueueSecondSkill(
 }
 
 /**
+ * Validates whether a fighter can queue a consumable item slot as Action 2 of a dual-action step-cancel
+ * (`鋼鐵+道具+走`, `揮刀+道具+走`, `道具+道具+走`).
+ * - Allows `道具+道具+走` when Action 1 is a normal first-wave item startup (burning 2 finite items for 1 combo).
+ * - Strictly blocks item -> item relay during Stage 5 post-step-cancel item window (`fromStage5ItemRelay = true`)
+ *   so players can never infinitely chain 0-SP item combos without paying Steel SP or waiting out the 15T shared CD.
+ */
+export function validateQueueSecondItem(
+  fighter: FighterState,
+  slotIndex: number,
+  itemsConfig: ItemsConfig,
+  fromStage5ItemRelay = false,
+): QueueSecondActionValidation {
+  const slot = fighter.itemSlots[slotIndex];
+  if (!slot) {
+    return { ok: false, reason: 'invalid_slot' };
+  }
+  const itemCfg = itemsConfig.catalog[slot.itemId];
+  if (!itemCfg || !itemCfg.stepCancelable) {
+    return { ok: false, reason: 'not_step_cancelable', itemId: slot.itemId };
+  }
+  if (fromStage5ItemRelay) {
+    return {
+      ok: false,
+      reason: 'item_relay_blocked',
+      itemId: slot.itemId,
+      remainingCooldownTicks: Math.max(
+        fighter.itemSharedCooldownTicks,
+        itemsConfig.sharedCooldownTicks,
+      ),
+    };
+  }
+  // If fighter is NOT currently casting Action 1 item (e.g., Action 1 is Steel/Weapon),
+  // enforce active shared item cooldown so items cannot bypass sharedCooldownTicks via quick Steel/Weapon taps.
+  if (fighter.itemCastPhase === 'none' && fighter.itemSharedCooldownTicks > 0) {
+    return {
+      ok: false,
+      reason: 'on_cooldown',
+      itemId: slot.itemId,
+      remainingCooldownTicks: fighter.itemSharedCooldownTicks,
+    };
+  }
+  if (slot.count <= 0) {
+    return { ok: false, reason: 'out_of_stock', itemId: slot.itemId };
+  }
+  if (!canAffordItemUse(fighter.sp, itemCfg)) {
+    return {
+      ok: false,
+      reason: 'insufficient_sp',
+      itemId: slot.itemId,
+      requiredSp: itemCfg.spCost,
+    };
+  }
+  return { ok: true, itemId: slot.itemId };
+}
+
+/**
  * Validates whether a fighter can queue their equipped weapon slash as Action 2
- * (e.g., `鋼鐵 + 揮刀 + 走`). Disallowed if Action 1 is already a weapon slash or weapon is on CD.
+ * (e.g., `鋼鐵 + 揮刀 + 走`, `道具 + 揮刀 + 走`). Disallowed if Action 1 is already a weapon slash or weapon is on CD.
  */
 export function validateQueueSecondWeapon(
   fighter: FighterState,
@@ -145,6 +222,16 @@ export function formatStepCancelComboLabel(
       return '鋼鐵揮刀走';
     case 'weapon_skill':
       return returnToOrigin ? '揮刀錢鏢走' : '揮刀鋼鐵走';
+    case 'skill_item':
+      return '忍術道具走';
+    case 'item_skill':
+      return returnToOrigin ? '道具錢鏢走' : '道具忍術走';
+    case 'weapon_item':
+      return '揮刀道具走';
+    case 'item_weapon':
+      return '道具揮刀走';
+    case 'item_item':
+      return '雙道具走';
     case 'none':
       return '';
   }
@@ -158,9 +245,13 @@ export function formatQueuedActionLabel(
   skills: SkillsConfigMap,
   weapons: WeaponsConfigMap,
   equippedWeaponId: FighterState['weaponId'],
+  items?: ItemsConfig,
 ): string {
   if (action.kind === 'skill') {
     return skills[action.skillId]?.name ?? action.skillId;
+  }
+  if (action.kind === 'item') {
+    return items?.catalog[action.itemId]?.name ?? action.itemId;
   }
   return weapons[equippedWeaponId]?.name ?? '揮刀';
 }

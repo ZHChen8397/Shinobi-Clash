@@ -3,7 +3,7 @@ import type { BalanceConfig } from '../types/config.js';
 export const RESOURCE_EPSILON = 1e-9;
 
 export interface MoveSpBudget {
-  /** Maximum tiles this fighter can dash right now (Infinity while infiniteSpTicks > 0). */
+  /** Maximum tiles this fighter can dash right now (under 神水: max(sacredWaterMinTiles, floor(sp / moveSpCostPerTile)) at 0 SP cost). */
   maxTiles: number;
   /** True when SP is below 1 tile cost and zeroSpMoveFactor > 0 enables slow 1-tile limp movement. */
   isZeroSpLimp: boolean;
@@ -44,7 +44,8 @@ export function isLowSpWarning(
 
 /**
  * Computes how many tiles a fighter can currently dash based on SP,
- * `infiniteSpTicks` (e.g. 神水 / 神酒), and `zeroSpMoveFactor`.
+ * `infiniteSpTicks` (神水: 0 SP movement cost, reach scales with current SP with a guaranteed floor `sacredWaterMinTiles`),
+ * and `zeroSpMoveFactor`.
  */
 export function computeMoveSpBudget(
   sp: number,
@@ -52,23 +53,24 @@ export function computeMoveSpBudget(
   fighterConfig: Pick<
     BalanceConfig['fighter'],
     'dashDurationTicks' | 'moveSpCostPerTile' | 'zeroSpMoveFactor'
-  >,
+  > &
+    Partial<Pick<BalanceConfig['fighter'], 'sacredWaterMinTiles'>>,
 ): MoveSpBudget {
   const baseDuration = fighterConfig.dashDurationTicks;
   const costPerTile = fighterConfig.moveSpCostPerTile;
+  const safeSp = Math.max(0, Number.isFinite(sp) ? sp : 0);
+  const affordableTiles = Math.floor((safeSp + RESOURCE_EPSILON) / costPerTile);
 
   if (infiniteSpTicks > 0) {
+    const minTiles = Math.max(1, Math.trunc(fighterConfig.sacredWaterMinTiles ?? 3));
     return {
-      maxTiles: Number.POSITIVE_INFINITY,
+      maxTiles: Math.max(minTiles, affordableTiles),
       isZeroSpLimp: false,
       dashDurationTicks: baseDuration,
       spCostPerTile: 0,
       canMove: true,
     };
   }
-
-  const safeSp = Math.max(0, Number.isFinite(sp) ? sp : 0);
-  const affordableTiles = Math.floor((safeSp + RESOURCE_EPSILON) / costPerTile);
 
   if (affordableTiles >= 1) {
     return {

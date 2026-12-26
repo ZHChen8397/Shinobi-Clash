@@ -6,7 +6,13 @@ export interface BootSummaryItem {
 }
 
 export function buildBootSummary(config: GameConfigBundle): BootSummaryItem[] {
-  const { balance, weapons, skills, map } = config;
+  const { balance, weapons, skills, items, map } = config;
+  const itemDesc = items.defaultLoadout
+    .map((entry) => {
+      const cfg = items.catalog[entry.itemId];
+      return `${cfg.name}×${entry.count}(${cfg.loadoutPoints}點)`;
+    })
+    .join('、');
   return [
     {
       label: '模擬步長 / 版本',
@@ -23,6 +29,10 @@ export function buildBootSummary(config: GameConfigBundle): BootSummaryItem[] {
     {
       label: '已載入忍術與規則',
       value: `${skills.steel.name}（${skills.steel.spCost} SP / ${skills.steel.startupTicks}T 無敵 / ${skills.steel.recoveryGapTicks}T 空隙 / ${(skills.steel.durationTicks / balance.tickRate).toFixed(1)}s 減傷 ${Math.round(skills.steel.damageReduction * 100)}% / ${skills.steel.cooldownTicks === 0 ? '無 CD' : `CD ${(skills.steel.cooldownTicks / balance.tickRate).toFixed(0)}s`}）、${skills.coinShuriken.name}（${skills.coinShuriken.damage} 傷 / ${skills.coinShuriken.coinCost} 幣 / ${skills.coinShuriken.startupTicks}T 無敵擋鏢銷毀 / ${skills.coinShuriken.recoveryGapTicks}T 破綻 / ${skills.coinShuriken.speedTilesPerSec} 格/s 全直線・擊退 ${skills.coinShuriken.knockbackTiles}）`,
+    },
+    {
+      label: '經典道具配裝（S1.5-U1）',
+      value: `${itemDesc}（上限 ${items.maxSlots} 槽 / ${items.maxBagCount} 顆 / ${items.maxLoadoutPoints} 點・${items.sharedCooldownTicks}T 共用冷卻・移動 ${balance.fighter.moveSpCostPerTile} SP/格・神水保底 ${balance.fighter.sacredWaterMinTiles} 格）`,
     },
   ];
 }

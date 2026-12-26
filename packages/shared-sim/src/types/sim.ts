@@ -1,4 +1,4 @@
-import type { Direction4, SkillId, TeamId, TileCoord, WeaponId } from './config.js';
+import type { Direction4, ItemId, ItemLoadoutEntry, SkillId, TeamId, TileCoord, WeaponId } from './config.js';
 
 export type ChargePhase = 'none' | 'startup' | 'charging';
 export type MoveKind = 'none' | 'dash' | 'bounce' | 'step_cancel';
@@ -6,26 +6,41 @@ export type RespawnReason = 'none' | 'scatter' | 'kill';
 export type StaggerReason = 'none' | 'charge_break' | 'intercept' | 'misfire';
 export type WeaponAttackPhase = 'none' | 'startup' | 'active' | 'recovery';
 export type SkillCastPhase = 'none' | 'startup' | 'holding';
+export type ItemCastPhase = 'none' | 'startup';
 export type ProjectileKind = 'coin_shuriken';
 export type CoinPickupKind = 'center' | 'wing' | 'kill_drop';
 export type StepCancelPhase = 'none' | 'link_gap' | 'transit' | 'landing_gap';
+export type StepCancelPostActionKind = 'none' | 'skill' | 'item';
 export type StepCancelComboKind =
   | 'none'
   | 'weapon_step'
   | 'shuriken_step'
   | 'skill_skill'
   | 'skill_weapon'
-  | 'weapon_skill';
+  | 'weapon_skill'
+  | 'skill_item'
+  | 'item_skill'
+  | 'weapon_item'
+  | 'item_weapon'
+  | 'item_item';
 
 export type QueuedSecondAction =
   | { kind: 'skill'; slotIndex: number; skillId: SkillId; spPaid: number; coinPaid: number }
-  | { kind: 'weapon'; facing: Direction4 | null; spPaid: number };
+  | { kind: 'weapon'; facing: Direction4 | null; spPaid: number }
+  | { kind: 'item'; slotIndex: number; itemId: ItemId; spPaid: number };
 
 export interface SkillSlotState {
   slotIndex: number;
   skillId: SkillId;
   cooldownTicks: number;
   cooldownTotalTicks: number;
+}
+
+export interface ItemSlotState {
+  slotIndex: number;
+  itemId: ItemId;
+  count: number;
+  maxCount: number;
 }
 
 export interface ProjectileState {
@@ -86,6 +101,8 @@ export interface FighterInput {
   weaponSwitch?: WeaponId | null;
   /** Optional one-shot skill cast request by slot index (0 = Q, 1 = W, ...). */
   skillSlotCommand?: number | null;
+  /** Optional one-shot consumable item use request by slot index (0 = Digit1, 1 = Digit2, ...). */
+  itemSlotCommand?: number | null;
   /** Optional one-shot directional throw command for a held Coin Shuriken (left-click direction). */
   shurikenThrowDir?: Direction4 | null;
 }
@@ -136,6 +153,28 @@ export interface FighterState {
   skillCastTotalTicks: number;
   /** SP paid on the current skill cast. */
   skillCastSpPaid: number;
+  /** Equipped stacked consumable item slots (keys 1-5; total bag cap 12, loadout points cap 19). */
+  itemSlots: ItemSlotState[];
+  /** Current consumable item use FSM phase ('startup' = 6T short invulnerable consumption animation). */
+  itemCastPhase: ItemCastPhase;
+  /** Item slot index currently being consumed, or null when idle. */
+  itemCastSlotIndex: number | null;
+  /** Item ID currently being consumed, or null when idle. */
+  itemCastId: ItemId | null;
+  /** 1-indexed elapsed tick inside the active item consumption animation. */
+  itemCastTick: number;
+  /** Total startup ticks of the active item consumption animation. */
+  itemCastTotalTicks: number;
+  /** True when the item's heal/buff effect was already applied on Stage 5 entry (prevents double-apply on relay). */
+  itemCastEffectApplied: boolean;
+  /** Cached HP healed when effect was applied on Stage 5 entry (emitted on item_use_complete). */
+  itemCastAppliedHeal: number;
+  /** Cached infiniteSpTicks granted when effect was applied on Stage 5 entry (emitted on item_use_complete). */
+  itemCastAppliedInfSp: number;
+  /** Shared cooldown in ticks across all item slots after finishing an item cast (prevents 0-SP spam & infinite item relay). */
+  itemSharedCooldownTicks: number;
+  /** Initial shared cooldown ticks of the last finished item cast (for HUD progress ratio). */
+  itemSharedCooldownTotalTicks: number;
   /** Remaining ticks of active Steel 50% damage reduction buff (0 = inactive). */
   steelBuffTicks: number;
   /** Initial duration ticks of the active Steel buff (for HUD/ring progress display). */
@@ -160,14 +199,20 @@ export interface FighterState {
   stepCancelReturnToOrigin: boolean;
   /** Armed second action for dual-action 忍走; preserved across scatter/kill respawn for classic legacy trigger. */
   queuedSecondAction: QueuedSecondAction | null;
-  /** Remaining ticks of Stage 5 post-忍走 free-move Steel invulnerability (8T; allows L/Z invincible dash). */
+  /** Remaining ticks of Stage 5 post-忍走 free-move invulnerability (Steel 8T or Item 6T; allows L/Z invincible dash). */
   stepCancelPostInvulnTicks: number;
-  /** Total ticks of the active Stage 5 free-move Steel invulnerability (for VFX progress). */
+  /** Total ticks of the active Stage 5 free-move invulnerability (for VFX progress). */
   stepCancelPostInvulnTotalTicks: number;
-  /** Slot index that launched the Stage 5 free-move Steel invulnerability (for post-invuln recovery gap). */
+  /** Whether the active Stage 5 free-move invulnerability came from 'skill' (Steel) or 'item' (dango/onigiri/sacredWater). */
+  stepCancelPostActionKind: StepCancelPostActionKind;
+  /** Item ID if Stage 5 free-move invulnerability came from an item, or null otherwise. */
+  stepCancelPostItemId: ItemId | null;
+  /** Slot index that launched the Stage 5 free-move invulnerability (for post-invuln cooldown/gap). */
   stepCancelPostSlotIndex: number | null;
-  /** Remaining invincible dash starts allowed during Stage 5 free-move Steel invulnerability (max 2). */
+  /** Remaining invincible dash starts allowed during Stage 5 free-move invulnerability (max 2). */
   stepCancelPostMovesLeft: number;
+  /** Initial max moves of the active Stage 5 free-move invulnerability (for visual pips ●●). */
+  stepCancelPostMovesMax: number;
   isMoving: boolean;
   moveKind: MoveKind;
   moveStartTick: number;
@@ -369,6 +414,37 @@ export interface SkillCastDeniedEvent {
   remainingCooldownTicks: number;
 }
 
+export interface ItemUseStartEvent {
+  type: 'item_use_start';
+  tick: number;
+  fighterId: string;
+  slotIndex: number;
+  itemId: ItemId;
+  remainingCount: number;
+  startupTicks: number;
+}
+
+export interface ItemUseCompleteEvent {
+  type: 'item_use_complete';
+  tick: number;
+  fighterId: string;
+  slotIndex: number;
+  itemId: ItemId;
+  hpHealed: number;
+  infiniteSpTicksGranted: number;
+  sharedCooldownTicks: number;
+}
+
+export interface ItemUseDeniedEvent {
+  type: 'item_use_denied';
+  tick: number;
+  fighterId: string;
+  slotIndex: number;
+  itemId: ItemId | null;
+  reason: 'empty_slot' | 'out_of_stock' | 'on_cooldown' | 'insufficient_sp' | 'item_relay_blocked';
+  remainingCooldownTicks: number;
+}
+
 export interface ProjectileSpawnEvent {
   type: 'projectile_spawn';
   tick: number;
@@ -567,6 +643,9 @@ export type WorldEvent =
   | SkillCastStartEvent
   | SkillCastCompleteEvent
   | SkillCastDeniedEvent
+  | ItemUseStartEvent
+  | ItemUseCompleteEvent
+  | ItemUseDeniedEvent
   | ProjectileSpawnEvent
   | ProjectileHitEvent
   | ProjectileDestroyEvent
@@ -592,6 +671,8 @@ export interface SpawnFighterParams {
   facing?: Direction4;
   weaponId?: WeaponId;
   skillSlots?: SkillId[];
+  /** Custom pre-match item loadout (validated against items.maxSlots / maxBagCount / maxLoadoutPoints; defaults to items.defaultLoadout). */
+  itemLoadout?: readonly ItemLoadoutEntry[];
   hp?: number;
   sp?: number;
   soul?: number;
@@ -628,5 +709,6 @@ export const IDLE_FIGHTER_INPUT: Readonly<FighterInput> = Object.freeze({
   attackCommand: false,
   weaponSwitch: null,
   skillSlotCommand: null,
+  itemSlotCommand: null,
   shurikenThrowDir: null,
 });

@@ -32,6 +32,7 @@ describe('[S0.2-U2] shared-sim — 純 4 方位格線拖曳放開與 InputMapper
       attackCommand: false,
       weaponSwitch: null,
       skillSlotCommand: null,
+      itemSlotCommand: null,
       shurikenThrowDir: null,
     });
 
