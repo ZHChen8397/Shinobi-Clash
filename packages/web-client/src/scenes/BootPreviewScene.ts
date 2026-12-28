@@ -8,7 +8,11 @@ import {
   MOUSE_BUTTON_RIGHT,
   RateMonitor,
   SimulationWorld,
+  TDM_LOCAL_PLAYER_ID,
+  buildMatchSettlementSummary,
   computeMoveSpBudget,
+  createDefaultTdm3v3Setup,
+  createTdm3v3Roster,
   directionToStep,
   formatBotStateLabelZh,
   formatQueuedActionLabel,
@@ -26,11 +30,16 @@ import {
   type FighterInput,
   type FighterState,
   type GameConfigBundle,
+  type ItemLoadoutEntry,
+  type MatchMode,
+  type MatchRosterMeta,
   type MovePreviewBudget,
   type ProjectileState,
+  type Tdm3v3SetupConfig,
   type TileCoord,
   type WeaponId,
   type WorldEvent,
+  type WorldSnapshot,
 } from '@shinobi-clash/shared-sim';
 import {
   DebugOverlayController,
@@ -40,9 +49,10 @@ import {
 } from '../debug/debugOverlayModel.js';
 import { DebugOverlayRenderer } from '../debug/DebugOverlayRenderer.js';
 import { DEFAULT_COMBAT_KEYBINDS, DEFAULT_SANDBOX_KEYBINDS } from '../input/keybindings.js';
+import { MatchUiController } from '../ui/MatchUiController.js';
 import { ResourceHud } from '../ui/ResourceHud.js';
 
-const LOCAL_PLAYER_ID = 'player_1';
+const SANDBOX_LOCAL_PLAYER_ID = 'player_1';
 const DUMMY_BLUE_ID = 'dummy_blue';
 const DUMMY_INITIAL_TILE: TileCoord = { x: 2, y: 3 };
 const CENTER_LANE_RED_TILE: TileCoord = { x: 7, y: 7 };
@@ -254,17 +264,26 @@ export class BootPreviewScene extends Phaser.Scene {
   private debugController!: DebugOverlayController;
   private debugOverlay!: DebugOverlayRenderer;
   private resourceHud!: ResourceHud;
+  private matchUi!: MatchUiController;
   private lastTimeMs = 0;
+
+  private matchMode: MatchMode = 'tdm_3v3';
+  private localPlayerId = TDM_LOCAL_PLAYER_ID;
+  private activeTdmSetup: Tdm3v3SetupConfig;
+  private rosterMeta: Record<string, MatchRosterMeta> = {};
+  private matchSeedCounter = 1;
+  private matchPointAnnounced: Record<'red' | 'blue', boolean> = { red: false, blue: false };
 
   private coinPickupGraphics!: Phaser.GameObjects.Graphics;
   private coinPickupLabels = new Map<string, Phaser.GameObjects.Text>();
+  private fighterTagLabels = new Map<string, Phaser.GameObjects.Text>();
+  private localSelfTagLabel!: Phaser.GameObjects.Text;
   private previewGraphics!: Phaser.GameObjects.Graphics;
   private actorGraphics!: Phaser.GameObjects.Graphics;
   private fxGraphics!: Phaser.GameObjects.Graphics;
   private telemetryText!: Phaser.GameObjects.Text;
   private deadzoneLabel!: Phaser.GameObjects.Text;
   private targetDistanceLabel!: Phaser.GameObjects.Text;
-  private dummyTagLabel!: Phaser.GameObjects.Text;
   private respawnBannerText!: Phaser.GameObjects.Text;
   private controlsHintText!: Phaser.GameObjects.Text;
   private hitFlashUntilById = new Map<string, number>();
@@ -300,25 +319,10 @@ export class BootPreviewScene extends Phaser.Scene {
   constructor(gameConfig: GameConfigBundle) {
     super({ key: 'BootPreviewScene' });
     this.gameConfig = gameConfig;
+    this.activeTdmSetup = createDefaultTdm3v3Setup(gameConfig);
   }
 
   create(): void {
-    this.world = new SimulationWorld(this.gameConfig);
-    const redSpawn = this.gameConfig.map.spawns.red[1] ?? { x: 2, y: 7 };
-    this.world.spawnFighter({
-      id: LOCAL_PLAYER_ID,
-      team: 'red',
-      tile: redSpawn,
-      facing: 'E',
-    });
-    this.world.spawnFighter({
-      id: DUMMY_BLUE_ID,
-      team: 'blue',
-      tile: DUMMY_INITIAL_TILE,
-      facing: 'S',
-    });
-    this.botManager = new BotManager(this.gameConfig, this.world.getRngState());
-
     this.fixedLoop = new FixedStepLoop({
       tickRate: this.gameConfig.balance.tickRate,
       maxFrameDeltaMs: 250,
@@ -366,16 +370,16 @@ export class BootPreviewScene extends Phaser.Scene {
       .setDepth(26)
       .setVisible(false);
 
-    this.dummyTagLabel = this.add
-      .text(0, 0, '', {
-        fontSize: '11px',
+    this.localSelfTagLabel = this.add
+      .text(0, 0, '你', {
+        fontSize: '10px',
         fontStyle: 'bold',
-        color: '#bfdbfe',
-        backgroundColor: '#1e3a8ae6',
-        padding: { x: 5, y: 2 },
+        color: '#fef08a',
+        backgroundColor: '#713f12ee',
+        padding: { x: 4, y: 1 },
       })
       .setOrigin(0.5, 1)
-      .setDepth(26)
+      .setDepth(27)
       .setVisible(false);
 
     this.respawnBannerText = this.add
@@ -418,16 +422,160 @@ export class BootPreviewScene extends Phaser.Scene {
         },
       )
       .setDepth(35);
-    this.refreshControlsHint();
+
+    this.matchUi = new MatchUiController(this.gameConfig, {
+      onStartTdm3v3: (setup) => {
+        this.startTdm3v3Match(setup);
+      },
+      onStartSandbox: (weaponId, itemLoadout) => {
+        this.startSandboxMode(weaponId, itemLoadout);
+      },
+      onRematchTdm3v3: () => {
+        this.startTdm3v3Match(this.activeTdmSetup);
+      },
+    });
+
+    this.startTdm3v3Match(this.activeTdmSetup);
+    this.matchUi.openPreMatch('tdm_3v3');
 
     this.bindInputEvents();
     this.renderFrame(0, 0, 0);
+  }
+
+  private clearTransientFx(): void {
+    this.inputMapper.resetInput();
+    this.pendingCounterDash = null;
+    this.blueTelegraph = null;
+    this.nextBlueAutoAttackTick = 0;
+    this.hitFlashUntilById.clear();
+    this.hitShakeById.clear();
+    this.hitStopUntilMs = 0;
+    this.hitStopSlashGhost = null;
+    this.ringEffects = [];
+    this.wallSparks = [];
+    this.shurikenBursts = [];
+    for (const banner of this.floatingBanners) {
+      banner.textObj.destroy();
+    }
+    this.floatingBanners = [];
+    for (const mark of this.impactMarks) {
+      mark.textObj.destroy();
+    }
+    this.impactMarks = [];
+    for (const label of this.fighterTagLabels.values()) {
+      label.destroy();
+    }
+    this.fighterTagLabels.clear();
+    for (const label of this.coinPickupLabels.values()) {
+      label.destroy();
+    }
+    this.coinPickupLabels.clear();
+    this.matchUi?.clearKillFeed();
+    this.fixedLoop?.reset();
+  }
+
+  private startTdm3v3Match(setup: Tdm3v3SetupConfig): void {
+    this.activeTdmSetup = {
+      ...setup,
+      playerItemLoadout: setup.playerItemLoadout.map((e) => ({ ...e })),
+    };
+    this.matchMode = 'tdm_3v3';
+    this.localPlayerId = TDM_LOCAL_PLAYER_ID;
+    this.matchPointAnnounced = { red: false, blue: false };
+    this.clearTransientFx();
+
+    const seed = (0x51503000 + this.matchSeedCounter) >>> 0;
+    this.matchSeedCounter += 1;
+    this.world = new SimulationWorld(this.gameConfig, {
+      rngSeed: seed,
+      matchMode: 'tdm_3v3',
+    });
+    this.world.setCoinCostEnabled(this.activeTdmSetup.coinCostEnabled);
+    this.botManager = new BotManager(this.gameConfig, seed);
+
+    const roster = createTdm3v3Roster(this.gameConfig, this.activeTdmSetup);
+    this.rosterMeta = {};
+    for (const slot of roster) {
+      this.world.spawnFighter({
+        id: slot.id,
+        team: slot.team,
+        tile: slot.spawnTile,
+        facing: slot.facing,
+        weaponId: slot.weaponId,
+        itemLoadout: slot.itemLoadout,
+      });
+      this.rosterMeta[slot.id] = {
+        displayName: slot.displayName,
+        shortTag: slot.shortTag,
+        isHuman: slot.isHuman,
+        botDifficulty: slot.botDifficulty,
+      };
+      if (!slot.isHuman && slot.botDifficulty !== null) {
+        this.botManager.registerBot(slot.id, slot.botDifficulty);
+      }
+    }
+
+    this.matchUi?.setActiveModeDirect('tdm_3v3', this.activeTdmSetup);
+    this.refreshControlsHint();
+  }
+
+  private startSandboxMode(
+    weaponId: WeaponId = this.activeTdmSetup.playerWeaponId,
+    itemLoadout: ItemLoadoutEntry[] = this.activeTdmSetup.playerItemLoadout,
+  ): void {
+    this.matchMode = 'sandbox';
+    this.localPlayerId = SANDBOX_LOCAL_PLAYER_ID;
+    this.dummyFacingLock = null;
+    this.clearTransientFx();
+
+    this.world = new SimulationWorld(this.gameConfig, { matchMode: 'sandbox' });
+    const redSpawn = this.gameConfig.map.spawns.red[1] ?? { x: 2, y: 7 };
+    this.world.spawnFighter({
+      id: SANDBOX_LOCAL_PLAYER_ID,
+      team: 'red',
+      tile: redSpawn,
+      facing: 'E',
+      weaponId,
+      itemLoadout,
+    });
+    this.world.spawnFighter({
+      id: DUMMY_BLUE_ID,
+      team: 'blue',
+      tile: DUMMY_INITIAL_TILE,
+      facing: 'S',
+    });
+    this.rosterMeta = {
+      [SANDBOX_LOCAL_PLAYER_ID]: {
+        displayName: '紅忍（你）',
+        shortTag: '你',
+        isHuman: true,
+        botDifficulty: null,
+      },
+      [DUMMY_BLUE_ID]: {
+        displayName: '藍忍（沙盒）',
+        shortTag: '藍忍',
+        isHuman: false,
+        botDifficulty: botDifficultyFromMode(this.sparringMode),
+      },
+    };
+    this.botManager = new BotManager(this.gameConfig, this.world.getRngState());
+    this.syncBotRegistration();
+    this.matchUi?.setActiveModeDirect('sandbox');
+    this.refreshControlsHint();
   }
 
   private refreshControlsHint(): void {
     const shurikenCfg = this.gameConfig.skills.coinShuriken;
     const econ = this.gameConfig.balance.economy;
     const costHint = this.world?.isCoinCostEnabled() ? `${shurikenCfg.coinCost}幣` : '免費';
+    if (this.matchMode === 'tdm_3v3') {
+      const m = this.gameConfig.balance.match;
+      this.controlsHintText.setText(
+        `3v3 死鬥：左鍵拖曳衝撞 / [RMB] 揮刀彈反 / [Q] 鋼鐵 / [W] 錢鏢(${costHint}) / [1–3] 道具 | 先達 ${m.targetKills} 殺或 4:00 勝出（同分 60s 驟死）| 金圈標記為你`,
+      );
+      this.syncSandboxToolbarLabels();
+      return;
+    }
     const botDiff = botDifficultyFromMode(this.sparringMode);
     const botHint = botDiff
       ? `AI 對戰中：${this.gameConfig.botAi.difficulties[botDiff].label}（標準輸入零作弊 · F3 可看 [AI] 效用與繞牆尋路）`
@@ -442,7 +590,7 @@ export class BootPreviewScene extends Phaser.Scene {
     if (typeof document === 'undefined') return;
     const weaponBtn = document.getElementById('sandbox-btn-weapon');
     if (weaponBtn) {
-      const player = this.world?.getFighter(LOCAL_PLAYER_ID);
+      const player = this.world?.getFighter(this.localPlayerId);
       const weaponName = player ? this.gameConfig.weapons[player.weaponId].name : '苦無';
       weaponBtn.textContent = `[F2] 武器:${weaponName}`;
       weaponBtn.classList.toggle('active', player?.weaponId === 'katana');
@@ -474,19 +622,25 @@ export class BootPreviewScene extends Phaser.Scene {
         : '幣制:免費尬鏢';
       coinModeBtn.classList.toggle('active', !enabled);
     }
+    const on = this.debugController.isEnabled();
     const debugBtn = document.getElementById('sandbox-btn-debug');
     if (debugBtn) {
-      const on = this.debugController.isEnabled();
       debugBtn.textContent = on ? '[F3] Debug:ON' : '[F3] Debug';
       debugBtn.classList.toggle('active', on);
+    }
+    const tdmDebugBtn = document.getElementById('tdm-btn-debug');
+    if (tdmDebugBtn) {
+      tdmDebugBtn.textContent = on ? '[F3] Debug:ON' : '[F3] Debug';
+      tdmDebugBtn.classList.toggle('active', on);
     }
   }
 
   private toggleCoinCostMode(): void {
+    if (this.matchMode !== 'sandbox') return;
     const next = !this.world.isCoinCostEnabled();
     this.world.setCoinCostEnabled(next);
     this.refreshControlsHint();
-    const player = this.world.getFighter(LOCAL_PLAYER_ID);
+    const player = this.world.getFighter(this.localPlayerId);
     if (player && player.respawnTicks === 0) {
       this.spawnFloatingBanner(
         player.x,
@@ -502,9 +656,10 @@ export class BootPreviewScene extends Phaser.Scene {
   }
 
   private addSandboxCoins(): void {
-    this.world.addFighterCoins(LOCAL_PLAYER_ID, 60);
+    if (this.matchMode !== 'sandbox') return;
+    this.world.addFighterCoins(this.localPlayerId, 60);
     this.world.addFighterCoins(DUMMY_BLUE_ID, 60);
-    const player = this.world.getFighter(LOCAL_PLAYER_ID);
+    const player = this.world.getFighter(this.localPlayerId);
     if (player && player.respawnTicks === 0) {
       this.spawnFloatingBanner(
         player.x,
@@ -518,13 +673,18 @@ export class BootPreviewScene extends Phaser.Scene {
   }
 
   private resetSandbox(): void {
+    if (this.matchMode === 'tdm_3v3') {
+      this.matchUi.hideSettlement();
+      this.startTdm3v3Match(this.activeTdmSetup);
+      return;
+    }
     const redSpawn = this.gameConfig.map.spawns.red[1] ?? { x: 2, y: 7 };
     this.inputMapper.resetInput();
     this.pendingCounterDash = null;
     this.blueTelegraph = null;
     this.dummyFacingLock = null;
     this.nextBlueAutoAttackTick = 0;
-    this.world.resetFighterPosition(LOCAL_PLAYER_ID, redSpawn.x, redSpawn.y, 'E', true);
+    this.world.resetFighterPosition(this.localPlayerId, redSpawn.x, redSpawn.y, 'E', true);
     this.world.resetFighterPosition(
       DUMMY_BLUE_ID,
       DUMMY_INITIAL_TILE.x,
@@ -539,11 +699,13 @@ export class BootPreviewScene extends Phaser.Scene {
     this.hitShakeById.clear();
     this.hitStopUntilMs = 0;
     this.hitStopSlashGhost = null;
+    this.matchUi.clearKillFeed();
     this.refreshControlsHint();
   }
 
   private toggleDummyFacingLock(): void {
-    const player = this.world.getFighter(LOCAL_PLAYER_ID);
+    if (this.matchMode !== 'sandbox') return;
+    const player = this.world.getFighter(this.localPlayerId);
     const dummy = this.world.getFighter(DUMMY_BLUE_ID);
     if (this.dummyFacingLock === null && player && dummy) {
       const dx = dummy.x - player.x;
@@ -646,7 +808,8 @@ export class BootPreviewScene extends Phaser.Scene {
   }
 
   private triggerBlueDashNow(): void {
-    const player = this.world.getFighter(LOCAL_PLAYER_ID);
+    if (this.matchMode !== 'sandbox') return;
+    const player = this.world.getFighter(this.localPlayerId);
     const dummy = this.world.getFighter(DUMMY_BLUE_ID);
     if (player && dummy && player.respawnTicks === 0 && dummy.respawnTicks === 0) {
       this.world.restoreFighterSp(DUMMY_BLUE_ID);
@@ -667,11 +830,12 @@ export class BootPreviewScene extends Phaser.Scene {
   }
 
   private setupCenterLaneFaceoff(): void {
+    if (this.matchMode !== 'sandbox') return;
     this.inputMapper.resetInput();
     this.pendingCounterDash = null;
     this.blueTelegraph = null;
     this.world.resetFighterPosition(
-      LOCAL_PLAYER_ID,
+      this.localPlayerId,
       CENTER_LANE_RED_TILE.x,
       CENTER_LANE_RED_TILE.y,
       'E',
@@ -684,14 +848,15 @@ export class BootPreviewScene extends Phaser.Scene {
       'W',
       false,
     );
-    this.world.restoreFighterSp(LOCAL_PLAYER_ID);
+    this.world.restoreFighterSp(this.localPlayerId);
     this.world.restoreFighterSp(DUMMY_BLUE_ID);
     this.spawnFloatingBanner(9.5, 6.6, '中路對位完成！', '#fef08a', '#1e293bf0', 750);
   }
 
   private grantPlayerInfiniteSp(): void {
-    this.world.grantInfiniteSp(LOCAL_PLAYER_ID, this.gameConfig.balance.tickRate * 5);
-    const player = this.world.getFighter(LOCAL_PLAYER_ID);
+    if (this.matchMode !== 'sandbox') return;
+    this.world.grantInfiniteSp(this.localPlayerId, this.gameConfig.balance.tickRate * 5);
+    const player = this.world.getFighter(this.localPlayerId);
     if (player && player.respawnTicks === 0) {
       this.spawnFloatingBanner(
         player.x,
@@ -705,12 +870,13 @@ export class BootPreviewScene extends Phaser.Scene {
   }
 
   private simulateIncomingHitOnPlayer(): void {
+    if (this.matchMode !== 'sandbox') return;
     const tile = this.gameConfig.map.tileSizePx;
-    const before = this.world.getFighter(LOCAL_PLAYER_ID);
+    const before = this.world.getFighter(this.localPlayerId);
     if (!before || before.respawnTicks > 0) return;
     const wasStartup = before.chargePhase === 'startup';
     const hit = this.world.applyHit({
-      targetId: LOCAL_PLAYER_ID,
+      targetId: this.localPlayerId,
       damage: 15,
       sourceId: DUMMY_BLUE_ID,
     });
@@ -767,7 +933,7 @@ export class BootPreviewScene extends Phaser.Scene {
           kind: 'steel_block',
         });
       }
-      this.hitFlashUntilById.set(LOCAL_PLAYER_ID, this.lastTimeMs + (hit.chargeBroken ? 260 : 140));
+      this.hitFlashUntilById.set(this.localPlayerId, this.lastTimeMs + (hit.chargeBroken ? 260 : 140));
       const steelTag = hit.steelMitigated ? ' 【鋼鐵防 -50%】' : '';
       const label = hit.killed
         ? `陣亡！-${Math.round(hit.damageDealt)} HP${steelTag}`
@@ -788,7 +954,8 @@ export class BootPreviewScene extends Phaser.Scene {
   }
 
   private triggerLocalSkillSlot(slotIndex: number): void {
-    const player = this.world.getFighter(LOCAL_PLAYER_ID);
+    if (this.matchUi?.isBlockingInput() || this.world.getMatchState().phase === 'ended') return;
+    const player = this.world.getFighter(this.localPlayerId);
     if (!player) return;
     const slot = player.skillSlots[slotIndex];
     if (!slot) return;
@@ -830,7 +997,8 @@ export class BootPreviewScene extends Phaser.Scene {
   }
 
   private triggerLocalItemSlot(slotIndex: number): void {
-    const player = this.world.getFighter(LOCAL_PLAYER_ID);
+    if (this.matchUi?.isBlockingInput() || this.world.getMatchState().phase === 'ended') return;
+    const player = this.world.getFighter(this.localPlayerId);
     if (!player) return;
     const slot = player.itemSlots[slotIndex];
     if (!slot) return;
@@ -866,9 +1034,10 @@ export class BootPreviewScene extends Phaser.Scene {
   }
 
   private refillSandboxItems(): void {
-    this.world.refillFighterItems(LOCAL_PLAYER_ID);
+    if (this.matchMode !== 'sandbox') return;
+    this.world.refillFighterItems(this.localPlayerId);
     this.world.refillFighterItems(DUMMY_BLUE_ID);
-    const player = this.world.getFighter(LOCAL_PLAYER_ID);
+    const player = this.world.getFighter(this.localPlayerId);
     if (player) {
       this.spawnFloatingBanner(
         player.x,
@@ -882,7 +1051,8 @@ export class BootPreviewScene extends Phaser.Scene {
   }
 
   private toggleLocalWeapon(): void {
-    const player = this.world.getFighter(LOCAL_PLAYER_ID);
+    if (this.matchMode !== 'sandbox') return;
+    const player = this.world.getFighter(this.localPlayerId);
     if (
       !player ||
       player.respawnTicks > 0 ||
@@ -1235,7 +1405,34 @@ export class BootPreviewScene extends Phaser.Scene {
   }
 
   private fighterSideLabel(fighterId: string): string {
-    return fighterId === LOCAL_PLAYER_ID ? '紅忍' : '藍忍';
+    const meta = this.rosterMeta[fighterId];
+    if (meta) return meta.shortTag;
+    if (fighterId === this.localPlayerId) return '你';
+    const f = this.world?.getFighter(fighterId);
+    return f?.team === 'red' ? '紅忍' : '藍忍';
+  }
+
+  private resolveKillMethodLabel(
+    victimId: string,
+    killerId: string | null,
+    events: readonly WorldEvent[],
+  ): string {
+    for (const ev of events) {
+      if (ev.type === 'weapon_hit' && ev.targetId === victimId && ev.killed) {
+        const wName = this.gameConfig.weapons[ev.weaponId].name;
+        return ev.isBackstab ? `${wName}·背刺` : wName;
+      }
+      if (ev.type === 'projectile_hit' && ev.targetId === victimId && ev.killed) {
+        return '錢鏢';
+      }
+      if (ev.type === 'dash_hit' && ev.targetId === victimId && ev.killed) {
+        return '衝撞';
+      }
+      if (ev.type === 'shuriken_misfire' && ev.fighterId === victimId && ev.killed) {
+        return '錢鏢自爆';
+      }
+    }
+    return killerId === null ? '失手自爆' : '擊殺';
   }
 
   private spawnFloatingBanner(
@@ -1380,7 +1577,8 @@ export class BootPreviewScene extends Phaser.Scene {
     }
   }
 
-  private handleWorldEvents(events: readonly WorldEvent[]): void {
+  private handleWorldEvents(snapshot: WorldSnapshot): void {
+    const events = snapshot.events;
     const tile = this.gameConfig.map.tileSizePx;
     const now = this.lastTimeMs;
 
@@ -1497,7 +1695,7 @@ export class BootPreviewScene extends Phaser.Scene {
         this.spawnFloatingBanner(ev.x, ev.y, label, textColor, bgColor, isHeavy ? 960 : 780);
       } else if (ev.type === 'weapon_wall_hit') {
         this.spawnWallSparks(ev.dir, ev.blockedTiles);
-        if (ev.fighterId === LOCAL_PLAYER_ID) {
+        if (ev.fighterId === this.localPlayerId) {
           const firstBlocked = ev.blockedTiles[0];
           if (firstBlocked) {
             this.spawnFloatingBanner(
@@ -1715,7 +1913,7 @@ export class BootPreviewScene extends Phaser.Scene {
         }
       } else if (ev.type === 'item_use_denied') {
         const fighter = this.world.getFighter(ev.fighterId);
-        if (fighter && ev.fighterId === LOCAL_PLAYER_ID) {
+        if (fighter && ev.fighterId === this.localPlayerId) {
           const itemName = ev.itemId ? this.gameConfig.items.catalog[ev.itemId].name : '道具';
           const text =
             ev.reason === 'out_of_stock'
@@ -1986,7 +2184,7 @@ export class BootPreviewScene extends Phaser.Scene {
         this.spawnFloatingBanner(ev.x, ev.y, label, '#fef08a', '#991b1bf5', 1050);
       } else if (ev.type === 'step_cancel_queued') {
         const fighter = this.world.getFighter(ev.fighterId);
-        if (fighter && ev.fighterId === LOCAL_PLAYER_ID) {
+        if (fighter && ev.fighterId === this.localPlayerId) {
           const actLabel = formatQueuedActionLabel(
             ev.action,
             this.gameConfig.skills,
@@ -2232,6 +2430,55 @@ export class BootPreviewScene extends Phaser.Scene {
           lineWidth: 2,
           kind: 'coin_drop',
         });
+      } else if (ev.type === 'fighter_kill') {
+        const methodLabel = this.resolveKillMethodLabel(ev.victimId, ev.killerId, events);
+        const killerName = ev.killerId ? this.fighterSideLabel(ev.killerId) : null;
+        const victimName = this.fighterSideLabel(ev.victimId);
+        const involvesLocalPlayer =
+          ev.killerId === this.localPlayerId || ev.victimId === this.localPlayerId;
+        this.matchUi?.pushKillFeed({
+          killerName,
+          killerTeam: ev.killerTeam,
+          victimName,
+          victimTeam: ev.victimTeam,
+          methodLabel,
+          involvesLocalPlayer,
+          isSelfKill: ev.killerId === null,
+        });
+
+        // Match point callout at targetKills - 1 in 3v3 TDM
+        if (this.matchMode === 'tdm_3v3' && snapshot.match.phase === 'playing') {
+          const mp = Math.max(1, snapshot.match.targetKills - 1);
+          if (ev.teamKills.red === mp && !this.matchPointAnnounced.red) {
+            this.matchPointAnnounced.red = true;
+            this.matchUi?.showAnnouncement(
+              '紅隊賽末點！',
+              `紅隊已達 ${mp} 殺，再拿 1 殺即刻獲勝！`,
+              'matchpoint',
+              2400,
+            );
+          } else if (ev.teamKills.blue === mp && !this.matchPointAnnounced.blue) {
+            this.matchPointAnnounced.blue = true;
+            this.matchUi?.showAnnouncement(
+              '藍隊賽末點！',
+              `藍隊已達 ${mp} 殺，全力阻止對手拿下致勝分！`,
+              'matchpoint',
+              2400,
+            );
+          }
+        }
+      } else if (ev.type === 'match_overtime_start') {
+        const otSec = Math.round(ev.overtimeTicks / this.gameConfig.balance.tickRate);
+        this.matchUi?.showAnnouncement(
+          `⚡ 進入 ${otSec} 秒驟死延長賽！`,
+          `雙方 ${ev.teamKills.red} : ${ev.teamKills.blue} 平手！接下來率先拿下 1 殺的隊伍即刻獲勝`,
+          'overtime',
+          3600,
+        );
+      } else if (ev.type === 'match_end') {
+        this.inputMapper.resetInput();
+        const summary = buildMatchSettlementSummary(snapshot, this.rosterMeta);
+        this.matchUi?.showSettlement(summary);
       }
     }
   }
@@ -2248,10 +2495,20 @@ export class BootPreviewScene extends Phaser.Scene {
   update(time: number, delta: number): void {
     this.lastTimeMs = time;
 
+    const matchEnded = this.world.getMatchState().phase === 'ended';
+    if (this.matchUi?.isBlockingInput() || matchEnded) {
+      this.fixedLoop.reset();
+      this.lastTicksExecuted = 0;
+      this.lastDroppedMs = 0;
+      const stats = this.rateMonitor.recordFrame(time, 0);
+      this.renderFrame(stats.simHz, stats.renderFps, this.lastAlpha);
+      return;
+    }
+
     const stepResult = this.fixedLoop.advance(delta, () => {
-      const player = this.world.getFighter(LOCAL_PLAYER_ID);
+      const player = this.world.getFighter(this.localPlayerId);
       if (!player) return;
-      const dummy = this.world.getFighter(DUMMY_BLUE_ID);
+      if (this.world.getMatchState().phase === 'ended') return;
 
       const isHardLocked =
         player.isMoving ||
@@ -2292,8 +2549,6 @@ export class BootPreviewScene extends Phaser.Scene {
         player.stepCancelPhase === 'landing_gap' ||
         (player.attackPhase !== 'none' && player.queuedSecondAction !== null)
       ) {
-        // Strictly forbid dragging during skill startup/holding, item startup, dual-action Action 1, or landing_gap
-        // (Single-action 錢鏢走 is prohibited; Coin Shuriken can only step-cancel as Action 2 of dual-action combos.)
         if (this.inputMapper.isDragArmed() || this.inputMapper.getQueuedMoveCommand() !== null) {
           this.inputMapper.cancelDrag();
         }
@@ -2332,14 +2587,30 @@ export class BootPreviewScene extends Phaser.Scene {
           allowMoveWithAction: false,
         },
       );
-      const dummyInput = this.computeDummyInput(player, playerInput, dummy);
 
-      const snapshot = this.world.step({
-        [LOCAL_PLAYER_ID]: playerInput,
-        [DUMMY_BLUE_ID]: dummyInput,
-      });
+      let stepInputs: Record<string, FighterInput>;
+      if (this.matchMode === 'tdm_3v3') {
+        const obs: BotWorldObservation = {
+          tick: this.world.getTick(),
+          coinCostEnabled: this.world.isCoinCostEnabled(),
+          fighters: this.world.getFighters(),
+          projectiles: this.world.getProjectiles(),
+          coinPickups: this.world.getCoinPickups(),
+        };
+        stepInputs = this.botManager.decideAll(obs);
+        stepInputs[this.localPlayerId] = playerInput;
+      } else {
+        const dummy = this.world.getFighter(DUMMY_BLUE_ID);
+        const dummyInput = this.computeDummyInput(player, playerInput, dummy);
+        stepInputs = {
+          [this.localPlayerId]: playerInput,
+          [DUMMY_BLUE_ID]: dummyInput,
+        };
+      }
+
+      const snapshot = this.world.step(stepInputs);
       if (snapshot.events.length > 0) {
-        this.handleWorldEvents(snapshot.events);
+        this.handleWorldEvents(snapshot);
       }
     });
 
@@ -2384,8 +2655,9 @@ export class BootPreviewScene extends Phaser.Scene {
     });
 
     this.input.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
+      if (this.matchUi?.isBlockingInput() || this.world.getMatchState().phase === 'ended') return;
       this.inputMapper.setPointerWorldPosition(pointer.x / tile, pointer.y / tile);
-      const player = this.world.getFighter(LOCAL_PLAYER_ID);
+      const player = this.world.getFighter(this.localPlayerId);
       if (!player) return;
       const canAttackIdle =
         !player.isMoving &&
@@ -2452,7 +2724,7 @@ export class BootPreviewScene extends Phaser.Scene {
 
     this.input.on('pointerup', (pointer: Phaser.Input.Pointer) => {
       this.inputMapper.setPointerWorldPosition(pointer.x / tile, pointer.y / tile);
-      const player = this.world.getFighter(LOCAL_PLAYER_ID);
+      const player = this.world.getFighter(this.localPlayerId);
       if (!player) return;
       this.inputMapper.handlePointerUp(
         pointer.button,
@@ -2473,7 +2745,7 @@ export class BootPreviewScene extends Phaser.Scene {
     this.onWindowPointerUp = (event: PointerEvent) => {
       if (event.button === MOUSE_BUTTON_LEFT && this.inputMapper.isDragArmed()) {
         this.updatePointerFromClientCoords(event.clientX, event.clientY);
-        const player = this.world.getFighter(LOCAL_PLAYER_ID);
+        const player = this.world.getFighter(this.localPlayerId);
         if (player) {
           this.inputMapper.handlePointerUp(
             MOUSE_BUTTON_LEFT,
@@ -2495,9 +2767,13 @@ export class BootPreviewScene extends Phaser.Scene {
         this.syncSandboxToolbarLabels();
         return;
       }
+      if (this.matchUi?.isBlockingInput()) {
+        return;
+      }
       if (!event.repeat && event.code === DEFAULT_COMBAT_KEYBINDS.attackAlt) {
+        if (this.world.getMatchState().phase === 'ended') return;
         event.preventDefault();
-        const player = this.world.getFighter(LOCAL_PLAYER_ID);
+        const player = this.world.getFighter(this.localPlayerId);
         if (!player) return;
         const canActIdle =
           !player.isMoving &&
@@ -2598,6 +2874,7 @@ export class BootPreviewScene extends Phaser.Scene {
     });
 
     const sandboxBindings: Array<[string, () => void]> = [
+      ['sandbox-btn-to-tdm', () => this.matchUi.openPreMatch('tdm_3v3')],
       ['sandbox-btn-weapon', () => this.toggleLocalWeapon()],
       ['sandbox-btn-bot', () => this.cycleBotDifficultyQuick()],
       ['sandbox-btn-mode', () => this.cycleDummySparringMode()],
@@ -2617,6 +2894,23 @@ export class BootPreviewScene extends Phaser.Scene {
         },
       ],
       ['sandbox-btn-reset', () => this.resetSandbox()],
+      [
+        'tdm-btn-debug',
+        () => {
+          this.debugController.toggle();
+          this.syncSandboxToolbarLabels();
+        },
+      ],
+      ['tdm-btn-rematch', () => this.resetSandbox()],
+      ['tdm-btn-setup', () => this.matchUi.openPreMatch('tdm_3v3')],
+      [
+        'tdm-btn-sandbox',
+        () =>
+          this.startSandboxMode(
+            this.activeTdmSetup.playerWeaponId,
+            this.activeTdmSetup.playerItemLoadout,
+          ),
+      ],
     ];
     const sandboxCleanup: Array<() => void> = [];
     if (typeof document !== 'undefined') {
@@ -2643,6 +2937,7 @@ export class BootPreviewScene extends Phaser.Scene {
       this.unbindSkillSlots?.();
       this.unbindItemSlots?.();
       this.unbindSandboxButtons?.();
+      this.matchUi?.destroy();
       for (const banner of this.floatingBanners) {
         banner.textObj.destroy();
       }
@@ -2651,6 +2946,10 @@ export class BootPreviewScene extends Phaser.Scene {
         mark.textObj.destroy();
       }
       this.impactMarks = [];
+      for (const label of this.fighterTagLabels.values()) {
+        label.destroy();
+      }
+      this.fighterTagLabels.clear();
       for (const label of this.coinPickupLabels.values()) {
         label.destroy();
       }
@@ -3179,7 +3478,7 @@ export class BootPreviewScene extends Phaser.Scene {
       this.fxGraphics.fillRect(coinX - 2.5, coinY - 2.5, 5, 5);
 
       // Directional aim sightline for the local player (makes choosing 4-way throw direction crystal clear)
-      if (fighter.id === LOCAL_PLAYER_ID) {
+      if (fighter.id === this.localPlayerId) {
         const perpX = -dir.y;
         const perpY = dir.x;
         for (let seg = 0; seg < 4; seg += 1) {
@@ -3611,24 +3910,46 @@ export class BootPreviewScene extends Phaser.Scene {
     this.previewGraphics.lineBetween(interpX, interpY, txPx, tyPx);
   }
 
-  private renderDummyFighter(dummy: FighterState, alpha: number): void {
+  private getOrCreateFighterTagLabel(fighter: FighterState): Phaser.GameObjects.Text {
+    let label = this.fighterTagLabels.get(fighter.id);
+    if (!label) {
+      const isRed = fighter.team === 'red';
+      label = this.add
+        .text(0, 0, '', {
+          fontSize: '11px',
+          fontStyle: 'bold',
+          color: isRed ? '#fecdd3' : '#bfdbfe',
+          backgroundColor: isRed ? '#881337e6' : '#1e3a8ae6',
+          padding: { x: 5, y: 2 },
+        })
+        .setOrigin(0.5, 1)
+        .setDepth(26)
+        .setVisible(false);
+      this.fighterTagLabels.set(fighter.id, label);
+    }
+    return label;
+  }
+
+  private renderOtherFighter(other: FighterState, alpha: number): void {
     const tile = this.gameConfig.map.tileSizePx;
-    if (dummy.respawnTicks > 0) {
-      this.dummyTagLabel.setVisible(false);
+    const tagLabel = this.getOrCreateFighterTagLabel(other);
+    if (other.respawnTicks > 0) {
+      tagLabel.setVisible(false);
       return;
     }
 
-    const rawInterpX = (dummy.prevX + (dummy.x - dummy.prevX) * alpha) * tile;
-    const rawInterpY = (dummy.prevY + (dummy.y - dummy.prevY) * alpha) * tile;
-    const shake = this.getHitShakeOffset(dummy.id);
+    const rawInterpX = (other.prevX + (other.x - other.prevX) * alpha) * tile;
+    const rawInterpY = (other.prevY + (other.y - other.prevY) * alpha) * tile;
+    const shake = this.getHitShakeOffset(other.id);
     const interpX = rawInterpX + shake.dx;
     const interpY = rawInterpY + shake.dy;
-    const radiusPx = dummy.radius * tile;
+    const radiusPx = other.radius * tile;
+    const isRedTeam = other.team === 'red';
 
-    this.renderFighterTrail(dummy, interpX, interpY, alpha);
+    this.renderFighterTrail(other, interpX, interpY, alpha);
 
-    // Draw clear red-amber telegraph lane & countdown arc when Blue is about to launch an active dash
-    if (this.blueTelegraph) {
+    // Draw clear red-amber telegraph lane & countdown arc when sandbox Blue dummy is about to dash
+    if (this.matchMode === 'sandbox' && other.id === DUMMY_BLUE_ID && this.blueTelegraph) {
       const totalTicks = Math.max(1, this.blueTelegraph.fireTick - this.blueTelegraph.startTick);
       const elapsedTicks = Math.max(0, this.world.getTick() - this.blueTelegraph.startTick);
       const progress = Math.min(1, elapsedTicks / totalTicks);
@@ -3653,26 +3974,29 @@ export class BootPreviewScene extends Phaser.Scene {
       this.actorGraphics.strokePath();
     }
 
-    // Charging aura or invulnerability shimmer on dummy
-    if (dummy.invulnerableTicks > 0) {
+    // Status rings: step-cancel transit, invulnerability, charging, stagger
+    if (other.stepCancelPhase === 'transit') {
+      this.actorGraphics.lineStyle(3, 0x818cf8, 0.95);
+      this.actorGraphics.strokeCircle(interpX, interpY, radiusPx + 5);
+    } else if (other.invulnerableTicks > 0) {
       const blink = 0.45 + 0.55 * Math.sin(this.lastTimeMs * 0.03);
       this.actorGraphics.lineStyle(3, 0x67e8f9, blink);
       this.actorGraphics.strokeCircle(interpX, interpY, radiusPx + 5);
-    } else if (dummy.chargePhase === 'charging') {
+    } else if (other.chargePhase === 'charging') {
       const pulse = 0.55 + 0.45 * Math.sin(this.lastTimeMs * 0.018);
       this.actorGraphics.fillStyle(0xf59e0b, 0.16 * pulse);
       this.actorGraphics.fillCircle(interpX, interpY, radiusPx + 8);
       this.actorGraphics.lineStyle(2.5, 0xfbbf24, 0.9);
       this.actorGraphics.strokeCircle(interpX, interpY, radiusPx + 5);
-    } else if (dummy.staggerTicks > 0) {
-      const isIntercept = dummy.staggerReason === 'intercept';
-      const isMisfire = dummy.staggerReason === 'misfire';
+    } else if (other.staggerTicks > 0) {
+      const isIntercept = other.staggerReason === 'intercept';
+      const isMisfire = other.staggerReason === 'misfire';
       const maxStagger = isIntercept
         ? this.gameConfig.balance.weaponCombat.interceptStaggerTicks
         : isMisfire
           ? this.gameConfig.skills.coinShuriken.misfireStaggerTicks
           : this.gameConfig.balance.charge.breakStaggerTicks;
-      const staggerRatio = Math.max(0, Math.min(1, dummy.staggerTicks / Math.max(1, maxStagger)));
+      const staggerRatio = Math.max(0, Math.min(1, other.staggerTicks / Math.max(1, maxStagger)));
       const ringColor = isIntercept ? 0x22d3ee : isMisfire ? 0xf97316 : 0xf87171;
       this.actorGraphics.lineStyle(3, ringColor, 0.95);
       this.actorGraphics.strokeCircle(interpX, interpY, radiusPx + 5);
@@ -3685,28 +4009,38 @@ export class BootPreviewScene extends Phaser.Scene {
       this.actorGraphics.fillRect(sBarX, sBarY, Math.round(sBarW * staggerRatio), 4);
     }
 
-    const isFlashingHit = this.lastTimeMs < (this.hitFlashUntilById.get(dummy.id) ?? 0);
+    const isFlashingHit = this.lastTimeMs < (this.hitFlashUntilById.get(other.id) ?? 0);
+    const isGhostTransit = other.stepCancelPhase === 'transit';
     const bodyColor = isFlashingHit
       ? 0xfef08a
-      : dummy.moveKind === 'bounce'
-        ? 0x93c5fd
-        : dummy.isMoving
-          ? 0x0ea5e9
-          : 0x3b82f6;
-    this.actorGraphics.fillStyle(bodyColor, 0.95);
+      : isGhostTransit
+        ? 0x6366f1
+        : isRedTeam
+          ? other.moveKind === 'bounce'
+            ? 0xfda4af
+            : other.isMoving
+              ? 0xfb7185
+              : 0xe11d48
+          : other.moveKind === 'bounce'
+            ? 0x93c5fd
+            : other.isMoving
+              ? 0x0ea5e9
+              : 0x3b82f6;
+    const rimColor = isRedTeam ? 0xfecdd3 : 0xeff6ff;
+    this.actorGraphics.fillStyle(bodyColor, isGhostTransit ? 0.65 : 0.95);
     this.actorGraphics.fillCircle(interpX, interpY, radiusPx);
-    this.actorGraphics.lineStyle(2, 0xeff6ff, 1);
+    this.actorGraphics.lineStyle(2, rimColor, 1);
     this.actorGraphics.strokeCircle(interpX, interpY, radiusPx);
 
     // Facing chevron
-    const dir = directionToUnitVector(dummy.facing);
+    const dir = directionToUnitVector(other.facing);
     const perpX = -dir.y;
     const perpY = dir.x;
     const tipX = interpX + dir.x * (radiusPx + 8);
     const tipY = interpY + dir.y * (radiusPx + 8);
     const baseX = interpX + dir.x * (radiusPx * 0.55);
     const baseY = interpY + dir.y * (radiusPx * 0.55);
-    this.actorGraphics.fillStyle(0xe0f2fe, 1);
+    this.actorGraphics.fillStyle(isRedTeam ? 0xffe4e6 : 0xe0f2fe, 1);
     this.actorGraphics.fillTriangle(
       tipX,
       tipY,
@@ -3716,13 +4050,13 @@ export class BootPreviewScene extends Phaser.Scene {
       baseY - perpY * 6,
     );
 
-    // Compact dual HP + SP bars directly under dummy
+    // Compact dual HP + SP bars directly under fighter
     const barW = 38;
     const barX = interpX - barW / 2;
     const hpBarY = interpY + radiusPx + 5;
     const spBarY = hpBarY + 6;
-    const hpRatio = Math.max(0, Math.min(1, dummy.hp / this.gameConfig.balance.fighter.maxHp));
-    const spRatio = Math.max(0, Math.min(1, dummy.sp / this.gameConfig.balance.fighter.maxSp));
+    const hpRatio = Math.max(0, Math.min(1, other.hp / this.gameConfig.balance.fighter.maxHp));
+    const spRatio = Math.max(0, Math.min(1, other.sp / this.gameConfig.balance.fighter.maxSp));
 
     this.actorGraphics.fillStyle(0x020617, 0.9);
     this.actorGraphics.fillRect(barX - 1, hpBarY - 1, barW + 2, 11);
@@ -3736,50 +4070,48 @@ export class BootPreviewScene extends Phaser.Scene {
       this.actorGraphics.fillRect(barX, spBarY, Math.round(barW * spRatio), 3);
     }
 
-    const invulnTag = dummy.invulnerableTicks > 0 ? ' 無敵' : '';
+    const invulnTag = other.invulnerableTicks > 0 ? ' 無敵' : '';
     const staggerTag =
-      dummy.staggerTicks > 0
-        ? dummy.staggerReason === 'intercept'
-          ? ` 攔截${dummy.staggerTicks}T`
-          : dummy.staggerReason === 'misfire'
-            ? ` 自爆${dummy.staggerTicks}T`
-            : ` 破氣${dummy.staggerTicks}T`
+      other.staggerTicks > 0
+        ? other.staggerReason === 'intercept'
+          ? ` 攔${other.staggerTicks}T`
+          : other.staggerReason === 'misfire'
+            ? ` 爆${other.staggerTicks}T`
+            : ` 破${other.staggerTicks}T`
         : '';
-    const chargeTag = dummy.chargePhase === 'charging' ? ' 集氣' : '';
+    const chargeTag = other.chargePhase === 'charging' ? ' 集氣' : '';
     const shurikenTag =
-      dummy.skillCastId === 'coinShuriken'
-        ? dummy.skillCastPhase === 'startup'
-          ? ' 拿鏢無敵'
-          : dummy.skillCastPhase === 'holding'
+      other.skillCastId === 'coinShuriken'
+        ? other.skillCastPhase === 'startup'
+          ? ' 拿鏢'
+          : other.skillCastPhase === 'holding'
             ? ' 持鏢!'
             : ''
         : '';
-    const lockTag = this.dummyFacingLock ? ' 背對' : '';
-    const botTelemetry = this.botManager.getTelemetry(DUMMY_BLUE_ID);
-    const botStateTag =
-      botDifficultyFromMode(this.sparringMode) !== null && botTelemetry
-        ? `|${formatBotStateLabelZh(botTelemetry.state)}`
-        : '';
-    this.dummyTagLabel
-      .setText(`藍忍[${sparringModeLabel(this.sparringMode)}${botStateTag}] ${Math.round(dummy.hp)}HP${staggerTag}${chargeTag}${shurikenTag}${invulnTag}${lockTag}`)
-      .setPosition(interpX, interpY - radiusPx - (dummy.staggerTicks > 0 ? 18 : 6))
-      .setVisible(true);
 
-    // Render dummy weapon, steel, item, Stage 5 pips, and shuriken cast visuals so Bot actions are 100% readable!
-    if (dummy.attackPhase !== 'none' || dummy.attackCooldownTicks > 0) {
-      this.renderWeaponFsmPreview(dummy, interpX, interpY, alpha);
+    const botTelemetry = this.botManager.getTelemetry(other.id);
+    if (this.matchMode === 'tdm_3v3') {
+      const shortName = this.fighterSideLabel(other.id);
+      const wShort = other.weaponId === 'katana' ? '太' : '苦';
+      const aiNote =
+        this.debugController.isEnabled() && botTelemetry
+          ? `|${formatBotStateLabelZh(botTelemetry.state)}`
+          : '';
+      tagLabel
+        .setText(`${shortName}·${wShort}${aiNote} ${Math.round(other.hp)}${staggerTag}${chargeTag}${shurikenTag}${invulnTag}`)
+        .setPosition(interpX, interpY - radiusPx - (other.staggerTicks > 0 ? 18 : 6))
+        .setVisible(true);
+    } else {
+      const lockTag = this.dummyFacingLock ? ' 背對' : '';
+      const botStateTag =
+        botDifficultyFromMode(this.sparringMode) !== null && botTelemetry
+          ? `|${formatBotStateLabelZh(botTelemetry.state)}`
+          : '';
+      tagLabel
+        .setText(`藍忍[${sparringModeLabel(this.sparringMode)}${botStateTag}] ${Math.round(other.hp)}HP${staggerTag}${chargeTag}${shurikenTag}${invulnTag}${lockTag}`)
+        .setPosition(interpX, interpY - radiusPx - (other.staggerTicks > 0 ? 18 : 6))
+        .setVisible(true);
     }
-    if (
-      dummy.skillCastPhase !== 'none' ||
-      dummy.steelBuffTicks > 0 ||
-      dummy.stepCancelPostInvulnTicks > 0
-    ) {
-      this.renderSteelVisuals(dummy, interpX, interpY, alpha);
-    }
-    if (dummy.itemCastPhase !== 'none' || dummy.stepCancelPostInvulnTicks > 0) {
-      this.renderItemAndStage5Pips(dummy, interpX, interpY, alpha);
-    }
-    this.renderShurikenCastVisuals(dummy, interpX, interpY, alpha);
   }
 
   private renderEffects(): void {
@@ -3917,9 +4249,11 @@ export class BootPreviewScene extends Phaser.Scene {
 
   private renderFrame(simHz: number, renderFps: number, alpha: number): void {
     const tile = this.gameConfig.map.tileSizePx;
-    const player = this.world.getFighter(LOCAL_PLAYER_ID);
-    const dummy = this.world.getFighter(DUMMY_BLUE_ID);
+    const allFighters = this.world.getFighters();
+    const player = allFighters.find((f) => f.id === this.localPlayerId);
+    const otherFighters = allFighters.filter((f) => f.id !== this.localPlayerId);
     const teamKills = this.world.getTeamKills();
+    const matchState = this.world.getMatchState();
     const pointer = this.inputMapper.getPointerWorldPosition();
     const startRadiusTiles = this.inputMapper.getDragStartRadiusTiles();
     const deadzoneTiles = this.inputMapper.getDragDeadzoneTiles();
@@ -3929,15 +4263,22 @@ export class BootPreviewScene extends Phaser.Scene {
     this.actorGraphics.clear();
     this.deadzoneLabel.setVisible(false);
     this.targetDistanceLabel.setVisible(false);
+    this.localSelfTagLabel.setVisible(false);
 
     // Render-only Hit-Stop freezes visual interpolation alpha briefly without pausing 30Hz simulation
     const renderAlpha = this.lastTimeMs < this.hitStopUntilMs ? this.hitStopFrozenAlpha : alpha;
 
-    // Render enemy sparring dummy first
-    if (dummy) {
-      this.renderDummyFighter(dummy, renderAlpha);
-    } else {
-      this.dummyTagLabel.setVisible(false);
+    // Render all non-local fighters (5 Bots in 3v3 TDM, or 1 Blue sparring dummy in 1v1 Sandbox)
+    const seenOtherIds = new Set<string>();
+    for (const other of otherFighters) {
+      seenOtherIds.add(other.id);
+      this.renderOtherFighter(other, renderAlpha);
+    }
+    for (const [id, label] of this.fighterTagLabels.entries()) {
+      if (!seenOtherIds.has(id)) {
+        label.destroy();
+        this.fighterTagLabels.delete(id);
+      }
     }
 
     const dragPreview =
@@ -3961,7 +4302,7 @@ export class BootPreviewScene extends Phaser.Scene {
         : null;
 
     if (player && player.respawnTicks === 0) {
-      const playerShake = this.getHitShakeOffset(LOCAL_PLAYER_ID);
+      const playerShake = this.getHitShakeOffset(this.localPlayerId);
       const interpX = (player.prevX + (player.x - player.prevX) * renderAlpha) * tile + playerShake.dx;
       const interpY = (player.prevY + (player.y - player.prevY) * renderAlpha) * tile + playerShake.dy;
       const radiusPx = player.radius * tile;
@@ -4263,7 +4604,7 @@ export class BootPreviewScene extends Phaser.Scene {
         this.actorGraphics.lineStyle(2.5, 0xe879f9, qPulse);
         this.actorGraphics.strokeCircle(interpX, interpY, radiusPx + 8);
       }
-      const isFlashingHit = this.lastTimeMs < (this.hitFlashUntilById.get(LOCAL_PLAYER_ID) ?? 0);
+      const isFlashingHit = this.lastTimeMs < (this.hitFlashUntilById.get(this.localPlayerId) ?? 0);
       const isGhostTransit = player.stepCancelPhase === 'transit';
       const bodyColor = isFlashingHit
         ? 0xfef08a
@@ -4278,14 +4619,30 @@ export class BootPreviewScene extends Phaser.Scene {
                 : player.isMoving
                   ? 0xf97316
                   : 0xef4444;
+      // Distinct golden outer identity halo in 3v3 TDM so you instantly spot yourself among 6 ninjas
+      if (this.matchMode === 'tdm_3v3') {
+        this.actorGraphics.lineStyle(2.5, 0xfacc15, 0.95);
+        this.actorGraphics.strokeCircle(interpX, interpY, radiusPx + 2.5);
+      }
       this.actorGraphics.fillStyle(bodyColor, isGhostTransit ? 0.65 : 0.95);
       this.actorGraphics.fillCircle(interpX, interpY, radiusPx);
       this.actorGraphics.lineStyle(
         2,
-        isGhostTransit ? 0xa5f3fc : player.staggerTicks > 0 ? 0xfca5a5 : 0xfef2f2,
+        isGhostTransit
+          ? 0xa5f3fc
+          : player.staggerTicks > 0
+            ? 0xfca5a5
+            : this.matchMode === 'tdm_3v3'
+              ? 0xfef08a
+              : 0xfef2f2,
         1,
       );
       this.actorGraphics.strokeCircle(interpX, interpY, radiusPx);
+      if (this.matchMode === 'tdm_3v3' && !this.deadzoneLabel.visible) {
+        this.localSelfTagLabel
+          .setPosition(interpX, interpY - radiusPx - 5)
+          .setVisible(true);
+      }
 
       // 5b. Compact underfoot SP gauge directly below the ninja
       const miniBarW = 34;
@@ -4333,23 +4690,27 @@ export class BootPreviewScene extends Phaser.Scene {
       );
     }
 
-    // 7. Respawn countdown banner when either fighter is currently vanished / dead
+    // 7. Respawn countdown banner when local player (or sandbox dummy) is currently vanished / dead
     const respawnNotices: string[] = [];
     if (player && player.respawnTicks > 0) {
       const sec = (player.respawnTicks / this.gameConfig.balance.tickRate).toFixed(1);
       const legacyNote =
         player.queuedSecondAction !== null
-          ? `【遺留：${formatQueuedActionLabel(player.queuedSecondAction, this.gameConfig.skills, this.gameConfig.weapons, player.weaponId)}】`
+          ? `【遺留：${formatQueuedActionLabel(player.queuedSecondAction, this.gameConfig.skills, this.gameConfig.weapons, player.weaponId, this.gameConfig.items)}】`
           : '';
+      const selfPrefix = this.matchMode === 'tdm_3v3' ? '你' : '紅忍';
       respawnNotices.push(
-        `紅忍 ${player.respawnReason === 'kill' ? '陣亡復活' : '魂飛魄散隨機重生'}：${sec}s (${player.respawnTicks}T)${legacyNote}`,
+        `${selfPrefix} ${player.respawnReason === 'kill' ? '陣亡復活' : '魂飛魄散隨機重生'}：${sec}s (${player.respawnTicks}T)${legacyNote}`,
       );
     }
-    if (dummy && dummy.respawnTicks > 0) {
-      const sec = (dummy.respawnTicks / this.gameConfig.balance.tickRate).toFixed(1);
-      respawnNotices.push(
-        `藍忍 ${dummy.respawnReason === 'kill' ? '陣亡復活' : '魂飛魄散隨機重生'}：${sec}s (${dummy.respawnTicks}T)`,
-      );
+    if (this.matchMode === 'sandbox') {
+      const dummy = otherFighters.find((f) => f.id === DUMMY_BLUE_ID);
+      if (dummy && dummy.respawnTicks > 0) {
+        const sec = (dummy.respawnTicks / this.gameConfig.balance.tickRate).toFixed(1);
+        respawnNotices.push(
+          `藍忍 ${dummy.respawnReason === 'kill' ? '陣亡復活' : '魂飛魄散隨機重生'}：${sec}s (${dummy.respawnTicks}T)`,
+        );
+      }
     }
     if (respawnNotices.length > 0) {
       this.respawnBannerText.setText(respawnNotices.join('  |  ')).setVisible(true);
@@ -4365,27 +4726,30 @@ export class BootPreviewScene extends Phaser.Scene {
     this.renderEffects();
     this.renderProjectiles(activeProjectiles, renderAlpha);
     this.renderShurikenBursts();
-    if (dummy && dummy.respawnTicks === 0) {
-      const dummyShake = this.getHitShakeOffset(DUMMY_BLUE_ID);
-      const dummyX = (dummy.prevX + (dummy.x - dummy.prevX) * renderAlpha) * tile + dummyShake.dx;
-      const dummyY = (dummy.prevY + (dummy.y - dummy.prevY) * renderAlpha) * tile + dummyShake.dy;
-      if (dummy.attackPhase !== 'none' || dummy.attackCooldownTicks > 0) {
-        this.renderWeaponFsmPreview(dummy, dummyX, dummyY, renderAlpha);
+
+    // Render combat VFX (weapon arcs, Steel pillar/rim, item shield, Stage 5 pips, shuriken) for ALL active fighters
+    for (const other of otherFighters) {
+      if (other.respawnTicks > 0) continue;
+      const shake = this.getHitShakeOffset(other.id);
+      const ox = (other.prevX + (other.x - other.prevX) * renderAlpha) * tile + shake.dx;
+      const oy = (other.prevY + (other.y - other.prevY) * renderAlpha) * tile + shake.dy;
+      if (other.attackPhase !== 'none' || other.attackCooldownTicks > 0) {
+        this.renderWeaponFsmPreview(other, ox, oy, renderAlpha);
       }
       if (
-        dummy.skillCastPhase !== 'none' ||
-        dummy.steelBuffTicks > 0 ||
-        dummy.stepCancelPostInvulnTicks > 0
+        other.skillCastPhase !== 'none' ||
+        other.steelBuffTicks > 0 ||
+        other.stepCancelPostInvulnTicks > 0
       ) {
-        this.renderSteelVisuals(dummy, dummyX, dummyY, renderAlpha);
+        this.renderSteelVisuals(other, ox, oy, renderAlpha);
       }
-      if (dummy.itemCastPhase !== 'none' || dummy.stepCancelPostInvulnTicks > 0) {
-        this.renderItemAndStage5Pips(dummy, dummyX, dummyY, renderAlpha);
+      if (other.itemCastPhase !== 'none' || other.stepCancelPostInvulnTicks > 0) {
+        this.renderItemAndStage5Pips(other, ox, oy, renderAlpha);
       }
-      this.renderShurikenCastVisuals(dummy, dummyX, dummyY, renderAlpha);
+      this.renderShurikenCastVisuals(other, ox, oy, renderAlpha);
     }
     if (player && player.respawnTicks === 0) {
-      const playerShake = this.getHitShakeOffset(LOCAL_PLAYER_ID);
+      const playerShake = this.getHitShakeOffset(this.localPlayerId);
       const interpX = (player.prevX + (player.x - player.prevX) * renderAlpha) * tile + playerShake.dx;
       const interpY = (player.prevY + (player.y - player.prevY) * renderAlpha) * tile + playerShake.dy;
       if (player.attackPhase !== 'none' || player.attackCooldownTicks > 0) {
@@ -4407,12 +4771,13 @@ export class BootPreviewScene extends Phaser.Scene {
     const snapshot = buildDebugOverlaySnapshot({
       config: this.gameConfig,
       fighter: player,
-      otherFighters: dummy ? [dummy] : [],
+      otherFighters,
       projectiles: activeProjectiles,
       coinPickups: activeCoinPickups,
       bots: this.botManager.getAllTelemetry(),
       coinCostEnabled,
       teamKills,
+      match: matchState,
       alpha,
       simHz,
       renderFps,
@@ -4434,6 +4799,8 @@ export class BootPreviewScene extends Phaser.Scene {
       this.inputMapper.isDragArmed(),
       teamKills,
       coinCostEnabled,
+      matchState,
+      allFighters,
     );
     this.telemetryText.setText(
       debugEnabled

@@ -5,8 +5,10 @@ import {
   computeMoveSpBudget,
   formatQueuedActionLabel,
   formatStepCancelComboLabel,
+  formatTicksAsClock,
   type FighterState,
   type GameConfigBundle,
+  type MatchState,
   type TeamId,
 } from '@shinobi-clash/shared-sim';
 
@@ -38,6 +40,11 @@ export class ResourceHud {
   private readonly buffBarEl: HTMLElement | null;
   private readonly redScoreEl: HTMLElement | null;
   private readonly blueScoreEl: HTMLElement | null;
+  private readonly redTargetEl: HTMLElement | null;
+  private readonly blueTargetEl: HTMLElement | null;
+  private readonly redAliveEl: HTMLElement | null;
+  private readonly blueAliveEl: HTMLElement | null;
+  private readonly matchTimerEl: HTMLElement | null;
   private readonly weaponBadgeEl: HTMLElement | null;
   private readonly weaponNameEl: HTMLElement | null;
   private readonly weaponCdFillEl: HTMLElement | null;
@@ -68,6 +75,11 @@ export class ResourceHud {
     this.buffBarEl = hasDocument ? document.getElementById('hud-buff-bar') : null;
     this.redScoreEl = hasDocument ? document.getElementById('hud-red-score') : null;
     this.blueScoreEl = hasDocument ? document.getElementById('hud-blue-score') : null;
+    this.redTargetEl = hasDocument ? document.getElementById('hud-red-target') : null;
+    this.blueTargetEl = hasDocument ? document.getElementById('hud-blue-target') : null;
+    this.redAliveEl = hasDocument ? document.getElementById('hud-red-alive') : null;
+    this.blueAliveEl = hasDocument ? document.getElementById('hud-blue-alive') : null;
+    this.matchTimerEl = hasDocument ? document.getElementById('hud-match-timer') : null;
     this.weaponBadgeEl = hasDocument ? document.getElementById('hud-weapon-badge') : null;
     this.weaponNameEl = hasDocument ? document.getElementById('hud-weapon-name') : null;
     this.weaponCdFillEl = hasDocument ? document.getElementById('hud-weapon-cd-fill') : null;
@@ -154,6 +166,8 @@ export class ResourceHud {
     isDragging = false,
     teamKills?: Record<TeamId, number>,
     coinCostEnabled = this.config.balance.economy.coinCostEnabled,
+    matchState?: MatchState,
+    allFighters?: readonly FighterState[],
   ): void {
     this.setDragging(isDragging);
     if (teamKills) {
@@ -163,6 +177,68 @@ export class ResourceHud {
       if (this.blueScoreEl) {
         this.blueScoreEl.textContent = String(teamKills.blue).padStart(2, '0');
       }
+    }
+    if (matchState) {
+      const isTdm = matchState.mode === 'tdm_3v3';
+      const targetText = isTdm ? `/${matchState.targetKills}` : '';
+      if (this.redTargetEl) {
+        this.redTargetEl.textContent = targetText;
+        this.redTargetEl.style.display = isTdm ? 'inline' : 'none';
+      }
+      if (this.blueTargetEl) {
+        this.blueTargetEl.textContent = targetText;
+        this.blueTargetEl.style.display = isTdm ? 'inline' : 'none';
+      }
+      if (this.matchTimerEl) {
+        const isOvertime = matchState.phase === 'overtime';
+        const isUrgent =
+          isTdm &&
+          matchState.phase === 'playing' &&
+          matchState.remainingTicks <= this.config.balance.tickRate * 30;
+        this.matchTimerEl.classList.toggle('overtime', isOvertime);
+        this.matchTimerEl.classList.toggle('urgent', isUrgent);
+        if (!isTdm) {
+          this.matchTimerEl.textContent = '1v1 沙盒';
+        } else if (matchState.phase === 'ended') {
+          this.matchTimerEl.textContent = '終場';
+        } else if (isOvertime) {
+          this.matchTimerEl.textContent = `驟死 ${formatTicksAsClock(matchState.overtimeRemainingTicks, this.config.balance.tickRate)}`;
+        } else {
+          this.matchTimerEl.textContent = formatTicksAsClock(
+            matchState.remainingTicks,
+            this.config.balance.tickRate,
+          );
+        }
+      }
+    }
+    if (allFighters && this.redAliveEl && this.blueAliveEl) {
+      const renderDots = (el: HTMLElement, team: TeamId) => {
+        const members = allFighters
+          .filter((f) => f.team === team)
+          .sort((a, b) => a.id.localeCompare(b.id));
+        if (members.length <= 1) {
+          el.style.display = 'none';
+          return;
+        }
+        el.style.display = 'inline-flex';
+        const html = members
+          .map((m) => {
+            const stateCls =
+              m.respawnTicks > 0
+                ? m.respawnReason === 'kill'
+                  ? 'dead'
+                  : 'scatter'
+                : 'alive';
+            return `<span class="alive-dot ${team} ${stateCls}" title="${m.id}"></span>`;
+          })
+          .join('');
+        if (el.dataset.sig !== html) {
+          el.dataset.sig = html;
+          el.innerHTML = html;
+        }
+      };
+      renderDots(this.redAliveEl, 'red');
+      renderDots(this.blueAliveEl, 'blue');
     }
     if (!fighter || !this.barEl) return;
 

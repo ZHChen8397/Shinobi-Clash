@@ -64,6 +64,15 @@ export function computeWorldStateHash(snapshot: WorldSnapshot): string {
   hasher.writeInt32(snapshot.nextCoinDropSeq);
   hasher.writeInt32(snapshot.teamKills.red);
   hasher.writeInt32(snapshot.teamKills.blue);
+  hasher.writeString(snapshot.match.mode);
+  hasher.writeString(snapshot.match.phase);
+  hasher.writeInt32(snapshot.match.targetKills);
+  hasher.writeInt32(snapshot.match.elapsedTicks);
+  hasher.writeInt32(snapshot.match.remainingTicks);
+  hasher.writeInt32(snapshot.match.overtimeRemainingTicks);
+  hasher.writeString(snapshot.match.winner ?? '');
+  hasher.writeString(snapshot.match.endReason);
+  hasher.writeInt32(snapshot.match.endedAtTick ?? -1);
 
   const sortedFighters = [...snapshot.fighters].sort((a, b) => a.id.localeCompare(b.id));
   hasher.writeInt32(sortedFighters.length);
@@ -191,6 +200,11 @@ export function computeWorldStateHash(snapshot: WorldSnapshot): string {
     hasher.writeString(f.respawnReason);
     hasher.writeInt32(f.kills);
     hasher.writeInt32(f.deaths);
+    hasher.writeFloat64(f.damageDealt);
+    hasher.writeFloat64(f.damageTaken);
+    hasher.writeInt32(f.deflects);
+    hasher.writeInt32(f.itemsUsed);
+    hasher.writeInt32(f.coinsCollected);
   }
 
   const sortedProjectiles = [...snapshot.projectiles].sort((a, b) => a.id.localeCompare(b.id));

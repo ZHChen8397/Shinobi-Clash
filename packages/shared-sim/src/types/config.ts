@@ -86,6 +86,7 @@ export interface BalanceConfig {
   match: {
     targetKills: number;
     timeLimitSeconds: number;
+    overtimeLimitSeconds: number;
     respawnTicks: number;
   };
 }

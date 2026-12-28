@@ -9,6 +9,37 @@ export type SkillCastPhase = 'none' | 'startup' | 'holding';
 export type ItemCastPhase = 'none' | 'startup';
 export type ProjectileKind = 'coin_shuriken';
 export type CoinPickupKind = 'center' | 'wing' | 'kill_drop';
+export type MatchMode = 'sandbox' | 'tdm_3v3';
+export type MatchPhase = 'playing' | 'overtime' | 'ended';
+export type MatchWinner = TeamId | 'draw' | null;
+export type MatchEndReason =
+  | 'none'
+  | 'target_kills'
+  | 'time_limit'
+  | 'overtime_sudden_death'
+  | 'overtime_timeout';
+
+export interface MatchState {
+  mode: MatchMode;
+  phase: MatchPhase;
+  targetKills: number;
+  /** Total simulation ticks elapsed in active play (freezes when phase === 'ended'). */
+  elapsedTicks: number;
+  /** Remaining regulation ticks (e.g. 240s * 30 = 7200T); 0 during overtime or sandbox. */
+  remainingTicks: number;
+  /** Total regulation ticks configured for the match. */
+  regulationTotalTicks: number;
+  /** Remaining sudden-death overtime ticks (e.g. 60s * 30 = 1800T); 0 outside overtime. */
+  overtimeRemainingTicks: number;
+  /** Total sudden-death overtime ticks configured for the match. */
+  overtimeTotalTicks: number;
+  /** Winning team or 'draw' once phase === 'ended'; null while active. */
+  winner: MatchWinner;
+  /** Rule that ended the match. */
+  endReason: MatchEndReason;
+  /** World tick when the match ended, or null while active. */
+  endedAtTick: number | null;
+}
 export type StepCancelPhase = 'none' | 'link_gap' | 'transit' | 'landing_gap';
 export type StepCancelPostActionKind = 'none' | 'skill' | 'item';
 export type StepCancelComboKind =
@@ -235,6 +266,11 @@ export interface FighterState {
   respawnReason: RespawnReason;
   kills: number;
   deaths: number;
+  damageDealt: number;
+  damageTaken: number;
+  deflects: number;
+  itemsUsed: number;
+  coinsCollected: number;
 }
 
 export interface ApplyHitParams {
@@ -631,6 +667,23 @@ export interface CoinDropDespawnEvent {
   y: number;
 }
 
+export interface MatchOvertimeStartEvent {
+  type: 'match_overtime_start';
+  tick: number;
+  overtimeTicks: number;
+  teamKills: Record<TeamId, number>;
+}
+
+export interface MatchEndEvent {
+  type: 'match_end';
+  tick: number;
+  winner: TeamId | 'draw';
+  reason: Exclude<MatchEndReason, 'none'>;
+  teamKills: Record<TeamId, number>;
+  elapsedTicks: number;
+  overtime: boolean;
+}
+
 export type WorldEvent =
   | DashHitEvent
   | DashClashEvent
@@ -660,7 +713,9 @@ export type WorldEvent =
   | CoinPickupCollectedEvent
   | CoinPickupRespawnEvent
   | CoinDropSpawnEvent
-  | CoinDropDespawnEvent;
+  | CoinDropDespawnEvent
+  | MatchOvertimeStartEvent
+  | MatchEndEvent;
 
 export interface SpawnFighterParams {
   id: string;
@@ -682,9 +737,19 @@ export interface SpawnFighterParams {
   steelBuffTicks?: number;
 }
 
+export interface MatchRulesOverride {
+  targetKills?: number;
+  timeLimitSeconds?: number;
+  overtimeLimitSeconds?: number;
+}
+
 export interface SimulationWorldOptions {
   /** Deterministic uint32 seed for random respawn & procedural rolls. */
   rngSeed?: number;
+  /** Match rule mode ('sandbox' = endless freeplay/1v1; 'tdm_3v3' = 15 kills / 240s / 60s sudden-death OT). Default: 'sandbox'. */
+  matchMode?: MatchMode;
+  /** Optional match rule overrides (primarily for testing or custom rulesets). */
+  matchRulesOverride?: MatchRulesOverride;
 }
 
 export interface WorldSnapshot {
@@ -696,6 +761,7 @@ export interface WorldSnapshot {
   nextProjectileSeq: number;
   nextCoinDropSeq: number;
   teamKills: Record<TeamId, number>;
+  match: MatchState;
   fighters: FighterState[];
   projectiles: ProjectileState[];
   coinPickups: CoinPickupState[];

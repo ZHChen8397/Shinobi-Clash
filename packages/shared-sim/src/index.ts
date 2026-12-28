@@ -13,6 +13,7 @@ export * from './sim/coinEconomy.js';
 export * from './sim/items.js';
 export * from './sim/stepCancel.js';
 export * from './sim/resources.js';
+export * from './sim/matchRules.js';
 export * from './sim/hash.js';
 export * from './sim/SimulationWorld.js';
 export * from './sim/FixedStepLoop.js';

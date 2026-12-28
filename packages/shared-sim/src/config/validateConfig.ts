@@ -133,8 +133,13 @@ export function validateBalanceConfig(balance: BalanceConfig): string[] {
   ) {
     errors.push('economy 參數不合法（金幣數值須為非負整數、刷新/消失時間須為正整數 Tick、拾取半徑須介於 (0, 0.5)）');
   }
-  if (!isPositiveInt(balance.match.targetKills) || !isPositiveInt(balance.match.respawnTicks)) {
-    errors.push('match.targetKills 與 respawnTicks 必須為正整數');
+  if (
+    !isPositiveInt(balance.match.targetKills) ||
+    !isPositiveInt(balance.match.timeLimitSeconds) ||
+    !isPositiveInt(balance.match.overtimeLimitSeconds) ||
+    !isPositiveInt(balance.match.respawnTicks)
+  ) {
+    errors.push('match.targetKills / timeLimitSeconds / overtimeLimitSeconds / respawnTicks 必須為正整數');
   }
 
   return errors;

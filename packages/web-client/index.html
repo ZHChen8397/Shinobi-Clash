@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>《忍影亂鬥》Shinobi Clash — S1.5-U2 效用狀態機 Bot AI</title>
+  <title>《忍影亂鬥》Shinobi Clash — S1.5-U3 本機 3v3 團隊死鬥</title>
   <style>
     * { box-sizing: border-box; }
     html, body {
@@ -21,6 +21,7 @@
 
     body.is-dragging #match-bar,
     body.is-dragging #sandbox-bar,
+    body.is-dragging #tdm-bar,
     body.is-dragging #combat-hud {
       pointer-events: none;
     }
@@ -108,6 +109,33 @@
       text-align: center;
     }
 
+    .score-target {
+      font-size: 11px;
+      color: #64748b;
+      font-weight: 600;
+    }
+
+    .alive-dots {
+      display: none;
+      align-items: center;
+      gap: 4px;
+      margin: 0 2px;
+    }
+
+    .alive-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 999px;
+      border: 1.5px solid currentColor;
+      transition: opacity 0.15s ease, background-color 0.15s ease;
+    }
+
+    .alive-dot.red { color: #f87171; }
+    .alive-dot.blue { color: #60a5fa; }
+    .alive-dot.alive { background: currentColor; opacity: 1; }
+    .alive-dot.scatter { background: transparent; opacity: 0.85; border-style: dashed; }
+    .alive-dot.dead { background: transparent; opacity: 0.3; }
+
     .match-timer {
       font-size: 14px;
       font-weight: 700;
@@ -115,6 +143,33 @@
       padding: 0 8px;
       border-left: 1px solid #334155;
       border-right: 1px solid #334155;
+      white-space: nowrap;
+    }
+
+    .match-timer.urgent {
+      color: #fb923c;
+    }
+
+    .match-timer.overtime {
+      color: #f0abfc;
+      text-shadow: 0 0 10px rgba(232, 121, 249, 0.7);
+    }
+
+    .stage-pill.tdm-pill {
+      background: #450a0a;
+      color: #fecaca;
+      border-color: #b91c1c;
+    }
+
+    .info-btn.primary-pill {
+      background: #1d4ed8;
+      border-color: #3b82f6;
+      color: #eff6ff;
+    }
+
+    .info-btn.primary-pill:hover {
+      background: #2563eb;
+      border-color: #60a5fa;
     }
 
     .match-right {
@@ -248,6 +303,608 @@
       border: 1px solid #334155;
       box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
     }
+
+    /* ===== Live 3v3 Kill Feed & Phase Announcements (Zero Pointer Interception) ===== */
+    .kill-feed {
+      position: absolute;
+      top: 10px;
+      right: 14px;
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 5px;
+      pointer-events: none;
+      z-index: 38;
+      max-width: 340px;
+    }
+
+    .kf-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 7px;
+      background: rgba(2, 6, 23, 0.86);
+      border: 1px solid rgba(51, 65, 85, 0.9);
+      font-size: 12px;
+      font-weight: 600;
+      color: #e2e8f0;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
+      transition: opacity 0.28s ease, transform 0.28s ease;
+    }
+
+    .kf-item.kf-local {
+      border-color: #facc15;
+      background: rgba(23, 18, 4, 0.92);
+      box-shadow: 0 0 12px rgba(250, 204, 21, 0.25);
+    }
+
+    .kf-item.kf-fade {
+      opacity: 0;
+      transform: translateX(12px);
+    }
+
+    .kf-red { color: #fca5a5; font-weight: 700; }
+    .kf-blue { color: #93c5fd; font-weight: 700; }
+
+    .kf-method {
+      font-family: Consolas, "Microsoft JhengHei", monospace;
+      font-size: 11px;
+      padding: 1px 6px;
+      border-radius: 4px;
+      background: #1e293b;
+      border: 1px solid #475569;
+      color: #fde68a;
+    }
+
+    .kf-method.kf-misfire {
+      background: #7c2d12;
+      border-color: #f97316;
+      color: #ffedd5;
+    }
+
+    .match-announcement {
+      position: absolute;
+      top: 16%;
+      left: 50%;
+      transform: translateX(-50%) scale(0.95);
+      opacity: 0;
+      pointer-events: none;
+      z-index: 42;
+      text-align: center;
+      padding: 10px 24px;
+      border-radius: 12px;
+      background: rgba(2, 6, 23, 0.92);
+      border: 2px solid #38bdf8;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65);
+      transition: opacity 0.2s ease, transform 0.2s ease;
+    }
+
+    .match-announcement.visible {
+      opacity: 1;
+      transform: translateX(-50%) scale(1);
+    }
+
+    .match-announcement.tone-overtime {
+      border-color: #e879f9;
+      background: rgba(59, 7, 100, 0.94);
+    }
+
+    .match-announcement.tone-matchpoint {
+      border-color: #f59e0b;
+      background: rgba(69, 26, 3, 0.94);
+    }
+
+    .ma-title {
+      font-size: 18px;
+      font-weight: 800;
+      color: #f8fafc;
+      letter-spacing: 0.5px;
+    }
+
+    .ma-sub {
+      font-size: 12px;
+      color: #e2e8f0;
+      margin-top: 2px;
+    }
+
+    /* ===== Shared Modal Overlay (Pre-Match Setup & Post-Match Settlement) ===== */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(2, 6, 23, 0.78);
+      backdrop-filter: blur(4px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      z-index: 80;
+    }
+
+    .modal-backdrop.open {
+      display: flex;
+    }
+
+    .modal-card {
+      width: min(760px, 100%);
+      max-height: calc(100dvh - 32px);
+      overflow-y: auto;
+      background: #0f172a;
+      border: 1.5px solid #334155;
+      border-radius: 14px;
+      padding: 18px 20px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.7);
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .modal-card.wide {
+      width: min(920px, 100%);
+    }
+
+    .modal-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      border-bottom: 1px solid #1e293b;
+      padding-bottom: 10px;
+    }
+
+    .modal-title {
+      font-size: 18px;
+      font-weight: 800;
+      color: #f8fafc;
+    }
+
+    .modal-subtitle {
+      font-size: 12px;
+      color: #94a3b8;
+    }
+
+    .pm-mode-tabs {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+
+    .pm-choice-card {
+      text-align: left;
+      font-family: inherit;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: #131d31;
+      border: 1.5px solid #2b3b55;
+      color: #cbd5e1;
+      cursor: pointer;
+      transition: border-color 0.12s ease, background-color 0.12s ease;
+    }
+
+    .pm-choice-card:hover {
+      background: #1e293b;
+      border-color: #475569;
+    }
+
+    .pm-choice-card.active {
+      background: #172554;
+      border-color: #38bdf8;
+      color: #f8fafc;
+      box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.35);
+    }
+
+    .pm-choice-title {
+      font-size: 14px;
+      font-weight: 700;
+      color: #f8fafc;
+    }
+
+    .pm-choice-desc {
+      font-size: 12px;
+      color: #94a3b8;
+      margin-top: 3px;
+      line-height: 1.35;
+    }
+
+    .pm-section {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: #0b1222;
+      border: 1px solid #1e293b;
+    }
+
+    .pm-section-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .pm-section-title {
+      font-size: 13px;
+      font-weight: 700;
+      color: #e2e8f0;
+    }
+
+    .pm-meters {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-family: Consolas, "Microsoft JhengHei", monospace;
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .pm-meter {
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: #1e293b;
+      border: 1px solid #334155;
+      color: #bae6fd;
+    }
+
+    .pm-meter.at-cap {
+      border-color: #f59e0b;
+      color: #fef08a;
+    }
+
+    .pm-weapon-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+
+    .pm-presets {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .pm-item-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+    }
+
+    .pm-item-card {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: #131d31;
+      border: 1px solid #2b3b55;
+    }
+
+    .pm-item-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 13px;
+      font-weight: 700;
+      color: #f8fafc;
+    }
+
+    .pm-item-pts {
+      font-family: Consolas, monospace;
+      font-size: 11px;
+      color: #fcd34d;
+    }
+
+    .pm-item-desc {
+      font-size: 11px;
+      color: #94a3b8;
+    }
+
+    .pm-stepper {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-top: 2px;
+    }
+
+    .pm-step-btn {
+      width: 28px;
+      height: 26px;
+      border-radius: 6px;
+      border: 1px solid #475569;
+      background: #1e293b;
+      color: #f8fafc;
+      font-size: 15px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .pm-step-btn:hover:not(:disabled) {
+      background: #334155;
+      border-color: #38bdf8;
+    }
+
+    .pm-step-btn:disabled {
+      opacity: 0.35;
+      cursor: not-allowed;
+    }
+
+    .pm-step-val {
+      font-family: Consolas, monospace;
+      font-size: 15px;
+      font-weight: 800;
+      color: #f8fafc;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .pm-tdm-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+    }
+
+    .pm-pill-group {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .pm-pill-btn {
+      flex: 1 1 0;
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 6px 8px;
+      border-radius: 7px;
+      background: #131d31;
+      border: 1px solid #2b3b55;
+      color: #cbd5e1;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .pm-pill-btn:hover {
+      background: #1e293b;
+      border-color: #475569;
+    }
+
+    .pm-pill-btn.active {
+      background: #172554;
+      border-color: #38bdf8;
+      color: #e0f2fe;
+    }
+
+    .modal-footer {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 10px;
+      padding-top: 6px;
+      border-top: 1px solid #1e293b;
+    }
+
+    .btn-primary {
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 700;
+      padding: 8px 18px;
+      border-radius: 8px;
+      border: 1px solid #38bdf8;
+      background: #0284c7;
+      color: #ffffff;
+      cursor: pointer;
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      background: #0369a1;
+    }
+
+    .btn-primary:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    .btn-secondary {
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 600;
+      padding: 8px 14px;
+      border-radius: 8px;
+      border: 1px solid #475569;
+      background: #1e293b;
+      color: #e2e8f0;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+    }
+
+    .btn-secondary:hover {
+      background: #334155;
+    }
+
+    /* ===== Post-Match Settlement Panel ===== */
+    .settle-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      padding: 14px 18px;
+      border-radius: 12px;
+      border: 1.5px solid #334155;
+      background: #131d31;
+    }
+
+    .settle-banner.win-red {
+      background: linear-gradient(135deg, rgba(127, 29, 29, 0.55), rgba(15, 23, 42, 0.95));
+      border-color: #ef4444;
+    }
+
+    .settle-banner.win-blue {
+      background: linear-gradient(135deg, rgba(30, 58, 138, 0.6), rgba(15, 23, 42, 0.95));
+      border-color: #3b82f6;
+    }
+
+    .settle-banner.win-draw {
+      background: linear-gradient(135deg, rgba(120, 53, 15, 0.55), rgba(15, 23, 42, 0.95));
+      border-color: #f59e0b;
+    }
+
+    .settle-title {
+      font-size: 24px;
+      font-weight: 800;
+      color: #f8fafc;
+    }
+
+    .settle-meta {
+      font-size: 12px;
+      color: #cbd5e1;
+      margin-top: 3px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .settle-reason-badge {
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(2, 6, 23, 0.7);
+      border: 1px solid #475569;
+      color: #fef08a;
+      font-weight: 700;
+    }
+
+    .settle-score {
+      font-family: Consolas, monospace;
+      font-variant-numeric: tabular-nums;
+      font-size: 32px;
+      font-weight: 800;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .sc-red { color: #fca5a5; }
+    .sc-blue { color: #93c5fd; }
+    .sc-sep { color: #64748b; font-size: 24px; }
+
+    .settle-mvp {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      padding: 8px 12px;
+      border-radius: 9px;
+      background: rgba(113, 63, 18, 0.25);
+      border: 1px solid #ca8a04;
+      font-size: 13px;
+    }
+
+    .mvp-crown {
+      font-family: Consolas, monospace;
+      font-size: 11px;
+      font-weight: 800;
+      padding: 2px 7px;
+      border-radius: 5px;
+      background: #eab308;
+      color: #020617;
+    }
+
+    .mvp-meta {
+      color: #cbd5e1;
+      font-size: 12px;
+      font-family: Consolas, "Microsoft JhengHei", monospace;
+    }
+
+    .settle-tables {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .settle-team-block {
+      border-radius: 10px;
+      border: 1px solid #263449;
+      background: #0b1222;
+      overflow: hidden;
+    }
+
+    .settle-team-block.team-red { border-color: rgba(239, 68, 68, 0.45); }
+    .settle-team-block.team-blue { border-color: rgba(59, 130, 246, 0.45); }
+
+    .settle-team-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 6px 12px;
+      font-size: 12px;
+      font-weight: 700;
+    }
+
+    .team-red .settle-team-head { background: rgba(127, 29, 29, 0.45); color: #fecaca; }
+    .team-blue .settle-team-head { background: rgba(30, 58, 138, 0.45); color: #bfdbfe; }
+
+    .settle-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+    }
+
+    .settle-table th,
+    .settle-table td {
+      padding: 6px 8px;
+      border-top: 1px solid #1e293b;
+      text-align: center;
+      white-space: nowrap;
+    }
+
+    .settle-table th {
+      color: #94a3b8;
+      font-weight: 600;
+      font-size: 11px;
+      background: #0f172a;
+    }
+
+    .settle-table .col-name {
+      text-align: left;
+      padding-left: 12px;
+    }
+
+    .settle-table .num {
+      font-family: Consolas, monospace;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .settle-table .strong {
+      font-weight: 800;
+      color: #f8fafc;
+    }
+
+    .settle-table tr.row-human {
+      background: rgba(250, 204, 21, 0.08);
+    }
+
+    .settle-table tr.row-total {
+      background: rgba(30, 41, 59, 0.55);
+      color: #cbd5e1;
+      font-weight: 700;
+    }
+
+    .tbl-badge {
+      display: inline-block;
+      font-family: Consolas, monospace;
+      font-size: 10px;
+      font-weight: 800;
+      padding: 1px 5px;
+      border-radius: 4px;
+      margin-left: 4px;
+      vertical-align: middle;
+    }
+
+    .tbl-badge.you { background: #0284c7; color: #f0f9ff; }
+    .tbl-badge.mvp { background: #eab308; color: #020617; }
 
     /* ===== Bottom Dock: Personal Combat HUD (體/技/魂 + 金幣 + 技能/道具槽位) ===== */
     .combat-dock {
@@ -1068,30 +1725,53 @@
         <span id="hud-map-name" class="map-pill">忍影練武場 01</span>
       </div>
 
-      <div class="scoreboard" title="3v3 擊殺計分與倒數時間（S1.5 串接實戰結算）">
+      <div class="scoreboard" title="3v3 團隊死鬥（15 殺 / 4:00 / 同分 60s 驟死延長賽 / 陣亡 90T 復活）">
         <div class="team-score red">
+          <span id="hud-red-alive" class="alive-dots" aria-label="紅隊存活狀態"></span>
           <span>紅</span>
           <span id="hud-red-score" class="score-num">00</span>
+          <span id="hud-red-target" class="score-target">/15</span>
         </div>
         <span id="hud-match-timer" class="match-timer">04:00</span>
         <div class="team-score blue">
+          <span id="hud-blue-target" class="score-target">/15</span>
           <span id="hud-blue-score" class="score-num">00</span>
           <span>藍</span>
+          <span id="hud-blue-alive" class="alive-dots" aria-label="藍隊存活狀態"></span>
         </div>
       </div>
 
       <div class="match-right">
-        <span class="stage-pill">M1 / S1.5-U2 效用狀態機 Bot AI</span>
+        <span id="hud-stage-pill" class="stage-pill tdm-pill">M1 / 3v3 團隊死鬥</span>
+        <button id="match-setup-btn" class="info-btn primary-pill" type="button" title="切換 3v3 團隊死鬥 / 1v1 沙盒與賽前武器、道具、Bot 難度配置">
+          模式 / 配裝
+        </button>
         <button id="summary-toggle" class="info-btn" type="button" aria-expanded="false">
           設定摘要
         </button>
       </div>
     </header>
 
-    <!-- Top Slim Sandbox Controls Bar (Non-Combat Keys: F2/F3/F4/F6-F10/Shift+R) -->
-    <nav id="sandbox-bar" class="sandbox-bar" aria-label="沙盒測試控制列">
+    <!-- Top Slim 3v3 Match Control Bar (Visible in 3v3 TDM Mode) -->
+    <nav id="tdm-bar" class="sandbox-bar" aria-label="3v3 對戰資訊與快捷列">
+      <div class="sandbox-group">
+        <span class="sandbox-label">3v3 規則</span>
+        <span class="map-pill">15 殺勝出 · 4:00 · 同分 60s 驟死延長賽 · 陣亡 90T 復活</span>
+        <span id="tdm-setup-summary" class="map-pill">你:苦無｜紅隊友:中忍｜藍敵方:中忍｜扣10幣</span>
+      </div>
+      <div class="sandbox-group">
+        <button id="tdm-btn-debug" class="sandbox-btn" type="button" title="切換 F3 Debug 判定框、Bot 尋路與遙測 (F3)">[F3] Debug</button>
+        <button id="tdm-btn-rematch" class="sandbox-btn" type="button" title="以目前配裝與難度立即重新開始 3v3 對戰 (Shift+R)">[Shift+R] 重開</button>
+        <button id="tdm-btn-setup" class="sandbox-btn active" type="button" title="開啟賽前配裝與難度配置面板">配裝 / 難度</button>
+        <button id="tdm-btn-sandbox" class="sandbox-btn warn" type="button" title="切換回 1v1 沙盒自由測試模式">切 1v1 沙盒</button>
+      </div>
+    </nav>
+
+    <!-- Top Slim Sandbox Controls Bar (Visible in 1v1 Sandbox Mode) -->
+    <nav id="sandbox-bar" class="sandbox-bar" aria-label="沙盒測試控制列" style="display: none;">
       <div class="sandbox-group">
         <span class="sandbox-label">沙盒</span>
+        <button id="sandbox-btn-to-tdm" class="sandbox-btn active" type="button" title="開啟賽前配置並切換至 3v3 團隊死鬥">切 3v3 對戰</button>
         <button id="sandbox-btn-weapon" class="sandbox-btn" type="button" title="沙盒切換測試武器：苦無 ⇄ 太刀（正式對局為局外配武） (F2)">[F2] 武器:苦無</button>
         <button id="sandbox-btn-bot" class="sandbox-btn" type="button" title="一鍵切換藍忍為確定性效用狀態機 Bot（關閉 → 初忍 → 中忍 → 上忍）">AI:關</button>
         <button id="sandbox-btn-mode" class="sandbox-btn" type="button" title="切換藍忍陪練／AI 模式 (F4)">[F4] 藍忍:待命</button>
@@ -1113,6 +1793,8 @@
     <!-- Center Responsive Playable Arena (Phaser Scale.FIT) -->
     <main class="arena-stage">
       <div id="game-container"></div>
+      <div id="kill-feed" class="kill-feed" aria-live="polite" aria-label="擊殺播報"></div>
+      <div id="match-announcement" class="match-announcement" aria-live="assertive"></div>
     </main>
 
     <!-- Bottom Personal Combat Dock -->
@@ -1273,6 +1955,147 @@
     </div>
     <section id="summary-panel"></section>
   </aside>
+
+  <!-- Pre-Match Mode & Loadout Setup Modal (S1.5-U3) -->
+  <div id="prematch-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="pm-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <div>
+          <div id="pm-title" class="modal-title">賽前模式與配裝配置</div>
+          <div class="modal-subtitle">局外鎖定單一武器與經典道具配額（總上限 12 顆 · 預算 19 點 · 陣亡不重補）</div>
+        </div>
+      </div>
+
+      <div class="pm-mode-tabs">
+        <button id="pm-mode-tdm" class="pm-choice-card active" type="button">
+          <div class="pm-choice-title">3v3 團隊死鬥（本機正式規則）</div>
+          <div class="pm-choice-desc">1 玩家 + 2 紅 Bot vs 3 藍 Bot｜15 殺勝出 · 4:00 · 同分 60s 驟死延長賽 · 陣亡 90T 復活</div>
+        </button>
+        <button id="pm-mode-sandbox" class="pm-choice-card" type="button">
+          <div class="pm-choice-title">1v1 沙盒練習（保留全部測試工具）</div>
+          <div class="pm-choice-desc">自由切換武器、陪練／單挑 AI、破氣、忍走、彈反與經濟測試（[F2/F4/F6–F10]）</div>
+        </button>
+      </div>
+
+      <div class="pm-section">
+        <div class="pm-section-head">
+          <span class="pm-section-title">主武器選擇（整局鎖定）</span>
+        </div>
+        <div class="pm-weapon-grid">
+          <button id="pm-weapon-kunai" class="pm-choice-card active" type="button">
+            <div class="pm-choice-title">苦無 · 貼身快攻</div>
+            <div class="pm-choice-desc">身前 1 格｜14 傷｜3 SP｜2/2/1T + 14T 冷卻｜高頻彈反與近身壓制</div>
+          </button>
+          <button id="pm-weapon-katana" class="pm-choice-card" type="button">
+            <div class="pm-choice-title">太刀 · 廣域橫掃</div>
+            <div class="pm-choice-desc">身前橫排 3 格｜22 傷｜5 SP｜3/3/1T + 25T 冷卻｜90° 側翼彈反與控線</div>
+          </button>
+        </div>
+      </div>
+
+      <div class="pm-section">
+        <div class="pm-section-head">
+          <span class="pm-section-title">經典道具配裝（鍵位固定 [1] 丸子 / [2] 飯糰 / [3] 神水）</span>
+          <div class="pm-meters">
+            <span id="pm-bag-meter" class="pm-meter">攜帶數量：12 / 12 顆</span>
+            <span id="pm-pts-meter" class="pm-meter">配裝點數：19 / 19 點</span>
+          </div>
+        </div>
+        <div class="pm-presets">
+          <button id="pm-preset-balanced" class="sandbox-btn" type="button">預設均衡 (5/4/3)</button>
+          <button id="pm-preset-sustain" class="sandbox-btn" type="button">續戰回復 (1/6/3)</button>
+          <button id="pm-preset-mobility" class="sandbox-btn" type="button">神水機動 (3/3/5)</button>
+        </div>
+        <div class="pm-item-grid">
+          <div class="pm-item-card">
+            <div class="pm-item-head"><span>[1] 丸子</span><span class="pm-item-pts">1 點/顆</span></div>
+            <div class="pm-item-desc">+20 HP · 6T 短無敵 · 適合低成本補血與道具忍走</div>
+            <div class="pm-stepper">
+              <button id="pm-item-dango-dec" class="pm-step-btn" type="button">−</button>
+              <span id="pm-item-dango-count" class="pm-step-val">5</span>
+              <button id="pm-item-dango-inc" class="pm-step-btn" type="button">+</button>
+            </div>
+          </div>
+          <div class="pm-item-card">
+            <div class="pm-item-head"><span>[2] 飯糰</span><span class="pm-item-pts">2 點/顆</span></div>
+            <div class="pm-item-desc">+60 HP · 6T 短無敵 · 高額殘血反打續航</div>
+            <div class="pm-stepper">
+              <button id="pm-item-onigiri-dec" class="pm-step-btn" type="button">−</button>
+              <span id="pm-item-onigiri-count" class="pm-step-val">4</span>
+              <button id="pm-item-onigiri-inc" class="pm-step-btn" type="button">+</button>
+            </div>
+          </div>
+          <div class="pm-item-card">
+            <div class="pm-item-head"><span>[3] 神水</span><span class="pm-item-pts">2 點/顆</span></div>
+            <div class="pm-item-desc">6.0s 移動 0 SP（依當前 SP 縮放距，保底 3 格）</div>
+            <div class="pm-stepper">
+              <button id="pm-item-sacredWater-dec" class="pm-step-btn" type="button">−</button>
+              <span id="pm-item-sacredWater-count" class="pm-step-val">3</span>
+              <button id="pm-item-sacredWater-inc" class="pm-step-btn" type="button">+</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div id="pm-tdm-only-section" class="pm-tdm-grid">
+        <div class="pm-section">
+          <span class="pm-section-title">紅隊友 Bot 難度（2 名）</span>
+          <div class="pm-pill-group">
+            <button id="pm-ally-easy" class="pm-pill-btn" type="button">初忍</button>
+            <button id="pm-ally-normal" class="pm-pill-btn active" type="button">中忍</button>
+            <button id="pm-ally-hard" class="pm-pill-btn" type="button">上忍</button>
+          </div>
+        </div>
+        <div class="pm-section">
+          <span class="pm-section-title">藍敵方 Bot 難度（3 名）</span>
+          <div class="pm-pill-group">
+            <button id="pm-enemy-easy" class="pm-pill-btn" type="button">初忍</button>
+            <button id="pm-enemy-normal" class="pm-pill-btn active" type="button">中忍</button>
+            <button id="pm-enemy-hard" class="pm-pill-btn" type="button">上忍</button>
+          </div>
+        </div>
+        <div class="pm-section">
+          <span class="pm-section-title">錢鏢金幣規則</span>
+          <div class="pm-pill-group">
+            <button id="pm-coin-on" class="pm-pill-btn active" type="button">標準 10 幣</button>
+            <button id="pm-coin-off" class="pm-pill-btn" type="button">免費尬鏢</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button id="pm-cancel-btn" class="btn-secondary" type="button" style="display: none;">返回目前對局</button>
+        <button id="pm-start-btn" class="btn-primary" type="button">開始 3v3 團隊死鬥</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Post-Match Settlement Panel (S1.5-U3) -->
+  <div id="settlement-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="settle-title">
+    <div class="modal-card wide">
+      <div id="settle-banner" class="settle-banner win-red">
+        <div>
+          <div id="settle-title" class="settle-title">紅隊勝利！</div>
+          <div class="settle-meta">
+            <span id="settle-reason" class="settle-reason-badge">率先達成目標擊殺</span>
+            <span id="settle-duration">對局時長 02:45</span>
+          </div>
+        </div>
+        <div id="settle-score" class="settle-score">
+          <span class="sc-red">15</span><span class="sc-sep">:</span><span class="sc-blue">11</span>
+        </div>
+      </div>
+
+      <div id="settle-mvp" class="settle-mvp"></div>
+      <div id="settle-tables" class="settle-tables"></div>
+
+      <div class="modal-footer">
+        <button id="settle-sandbox-btn" class="btn-secondary" type="button">切換 1v1 沙盒</button>
+        <button id="settle-setup-btn" class="btn-secondary" type="button">調整配裝 / 難度</button>
+        <button id="settle-rematch-btn" class="btn-primary" type="button">再戰一場（原配裝）</button>
+      </div>
+    </div>
+  </div>
 
   <script type="module" src="/src/main.ts"></script>
 </body>

@@ -162,8 +162,9 @@ describe('[S0.2-U4] web-client — F3 Debug 判定框與即時遙測', () => {
     expect(dragSnap.input.dragArmed).toBe(true);
 
     const lines = formatDebugTelemetryLines(dragSnap);
-    expect(lines).toHaveLength(12);
+    expect(lines).toHaveLength(13);
     expect(lines[0]).toContain('[F3 DEBUG]');
+    expect(lines[12]).toContain('[MATCH]');
     expect(lines[0]).toContain('Alpha: 0.50');
     expect(lines[1]).toContain('player_1(red)');
     expect(lines[1]).toContain('HP:100/100');
@@ -943,5 +944,82 @@ describe('[S0.2-U4] web-client — F3 Debug 判定框與即時遙測', () => {
     expect(aiLine).toContain('Path:');
     expect(aiLine).toContain('Top:');
     expect(aiLine).toContain('In:');
+  });
+
+  it('本機 3v3 團隊死鬥 [MATCH] 遙測：應準確回報 TDM_3V3 模式、6 人／5 Bot 編制、比分與驟死延長賽倒數', () => {
+    const config = loadDefaultGameConfig();
+    const world = new SimulationWorld(config, {
+      rngSeed: 0x33339999,
+      matchMode: 'tdm_3v3',
+      matchRulesOverride: { targetKills: 15, timeLimitSeconds: 1, overtimeLimitSeconds: 60 },
+    });
+    const redSpawns = config.map.spawns.red;
+    const blueSpawns = config.map.spawns.blue;
+    world.spawnFighter({ id: 'red_1', team: 'red', tile: redSpawns[1]!, facing: 'E' });
+    world.spawnFighter({ id: 'red_2', team: 'red', tile: redSpawns[0]!, facing: 'E' });
+    world.spawnFighter({ id: 'red_3', team: 'red', tile: redSpawns[2]!, facing: 'E' });
+    world.spawnFighter({ id: 'blue_1', team: 'blue', tile: blueSpawns[1]!, facing: 'W' });
+    world.spawnFighter({ id: 'blue_2', team: 'blue', tile: blueSpawns[0]!, facing: 'W' });
+    world.spawnFighter({ id: 'blue_3', team: 'blue', tile: blueSpawns[2]!, facing: 'W' });
+
+    const bots = new BotManager(config, 0x33339999);
+    for (const botId of ['red_2', 'red_3', 'blue_1', 'blue_2', 'blue_3']) {
+      bots.registerBot(botId, 'normal');
+    }
+
+    const playingSnap = buildDebugOverlaySnapshot({
+      config,
+      fighter: world.getFighter('red_1'),
+      otherFighters: world.getFighters().filter((f) => f.id !== 'red_1'),
+      bots: bots.getAllTelemetry(),
+      teamKills: world.getTeamKills(),
+      match: world.getMatchState(),
+      alpha: 0,
+      simHz: 30,
+      renderFps: 60,
+      tick: world.getTick(),
+      ticksExecuted: 1,
+      droppedMs: 0,
+      stateHash: world.getStateHash(),
+      pointer: null,
+      dragArmed: false,
+      dragStartRadiusTiles: config.balance.fighter.dragStartRadiusTiles,
+      dragDeadzoneTiles: config.balance.fighter.dragDeadzoneTiles,
+      dragPreview: null,
+    });
+    const playingLines = formatDebugTelemetryLines(playingSnap);
+    const playingMatchLine = playingLines[playingLines.length - 1] ?? '';
+    expect(playingMatchLine).toContain('[MATCH] Mode: TDM_3V3 | Phase: PLAYING');
+    expect(playingMatchLine).toContain('Target:15');
+    expect(playingMatchLine).toContain('Fighters: 6 (Bots:5)');
+
+    // Advance 30 ticks with tied 0-0 score -> enters 60s sudden-death overtime
+    for (let t = 0; t < 30; t += 1) {
+      world.step();
+    }
+    const otSnap = buildDebugOverlaySnapshot({
+      config,
+      fighter: world.getFighter('red_1'),
+      otherFighters: world.getFighters().filter((f) => f.id !== 'red_1'),
+      bots: bots.getAllTelemetry(),
+      teamKills: world.getTeamKills(),
+      match: world.getMatchState(),
+      alpha: 0,
+      simHz: 30,
+      renderFps: 60,
+      tick: world.getTick(),
+      ticksExecuted: 1,
+      droppedMs: 0,
+      stateHash: world.getStateHash(),
+      pointer: null,
+      dragArmed: false,
+      dragStartRadiusTiles: config.balance.fighter.dragStartRadiusTiles,
+      dragDeadzoneTiles: config.balance.fighter.dragDeadzoneTiles,
+      dragPreview: null,
+    });
+    const otLines = formatDebugTelemetryLines(otSnap);
+    const otMatchLine = otLines[otLines.length - 1] ?? '';
+    expect(otMatchLine).toContain('Phase: OVERTIME');
+    expect(otMatchLine).toContain('Clock: OT 01:00');
   });
 });

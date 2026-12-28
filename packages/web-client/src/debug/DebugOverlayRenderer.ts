@@ -215,7 +215,9 @@ export class DebugOverlayRenderer {
             ? 0x67e8f9
             : other.steelBuffTicks > 0
               ? 0x22d3ee
-              : 0x60a5fa;
+              : other.team === 'red'
+                ? 0xfb7185
+                : 0x60a5fa;
       this.underGraphics.lineStyle(1.5, boxColor, 0.7);
       this.underGraphics.strokeRect(
         other.occupiedTile.x * tile + 1,

@@ -44,5 +44,9 @@ export function buildBootSummary(config: GameConfigBundle): BootSummaryItem[] {
       label: '效用狀態機 Bot AI（S1.5-U2）',
       value: `${botDesc}`,
     },
+    {
+      label: '本機 3v3 團隊死鬥規則（S1.5-U3）',
+      value: `目標 ${balance.match.targetKills} 殺 / 正規 ${balance.match.timeLimitSeconds}s / 同分 ${balance.match.overtimeLimitSeconds}s 驟死延長賽 / 陣亡 ${balance.match.respawnTicks}T 復活（保留 1v1 沙盒切換）`,
+    },
   ];
 }

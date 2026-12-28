@@ -1,6 +1,8 @@
 import {
   computeMoveSpBudget,
+  createInitialMatchState,
   formatStepCancelComboLabel,
+  formatTicksAsClock,
   isTileWalkable,
   resolveQuadrantFacing,
   resolveWeaponAttackFrame,
@@ -17,6 +19,7 @@ import {
   type ItemCastPhase,
   type ItemId,
   type ItemSlotState,
+  type MatchState,
   type MoveKind,
   type PointerPosition,
   type ProjectileState,
@@ -291,6 +294,7 @@ export interface DebugOverlaySnapshot {
   bots: BotTelemetry[];
   coinCostEnabled: boolean;
   teamKills: Record<TeamId, number>;
+  match: MatchState;
   input: DebugInputTelemetry;
 }
 
@@ -303,6 +307,7 @@ export interface BuildDebugOverlaySnapshotParams {
   bots?: readonly BotTelemetry[];
   coinCostEnabled?: boolean;
   teamKills?: Record<TeamId, number>;
+  match?: MatchState;
   alpha: number;
   simHz: number;
   renderFps: number;
@@ -458,6 +463,9 @@ export function buildDebugOverlaySnapshot(
   const teamKills: Record<TeamId, number> = params.teamKills
     ? { red: params.teamKills.red, blue: params.teamKills.blue }
     : { red: 0, blue: 0 };
+  const match: MatchState = params.match
+    ? { ...params.match }
+    : createInitialMatchState(config.balance, 'sandbox');
   const projectiles: DebugProjectileBox[] = (params.projectiles ?? []).map((proj) => ({
     id: proj.id,
     ownerId: proj.ownerId,
@@ -505,6 +513,7 @@ export function buildDebugOverlaySnapshot(
       bots,
       coinCostEnabled,
       teamKills,
+      match,
       input: {
         pointerWorld: pointer ? { ...pointer } : null,
         pointerTile: pointer
@@ -746,6 +755,7 @@ export function buildDebugOverlaySnapshot(
     bots,
     coinCostEnabled,
     teamKills,
+    match,
     input: {
       pointerWorld: pointer ? { ...pointer } : null,
       pointerTile: pointer
@@ -1027,6 +1037,17 @@ export function formatDebugTelemetryLines(snapshot: DebugOverlaySnapshot): strin
           return `[AI] ${bot.fighterId}[${bot.difficulty.toUpperCase()}] ${bot.state} | Target:${targetPart} | Plan:${bot.stepCancelPlan} | Path:${bot.plannedPath.length} | Top:${topPart} | In:${bot.lastInputSummary}${threatPart}`;
         });
 
+  const matchClock =
+    snapshot.match.mode === 'tdm_3v3'
+      ? snapshot.match.phase === 'overtime'
+        ? `OT ${formatTicksAsClock(snapshot.match.overtimeRemainingTicks, sim.tickRate)}`
+        : snapshot.match.phase === 'ended'
+          ? `ENDED(${snapshot.match.winner ?? '-'})`
+          : formatTicksAsClock(snapshot.match.remainingTicks, sim.tickRate)
+      : 'ENDLESS';
+  const totalFighters = (actor ? 1 : 0) + snapshot.otherFighters.length;
+  const lineMatch = `[MATCH] Mode: ${snapshot.match.mode.toUpperCase()} | Phase: ${snapshot.match.phase.toUpperCase()} | Score: R ${snapshot.teamKills.red} - B ${snapshot.teamKills.blue} (Target:${snapshot.match.targetKills}) | Clock: ${matchClock} | Fighters: ${totalFighters} (Bots:${snapshot.bots.length})`;
+
   return [
     lineSim,
     lineActor,
@@ -1040,5 +1061,6 @@ export function formatDebugTelemetryLines(snapshot: DebugOverlaySnapshot): strin
     lineEconomy,
     lineItem,
     ...aiLines,
+    lineMatch,
   ];
 }

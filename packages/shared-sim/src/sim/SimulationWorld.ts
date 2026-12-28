@@ -14,6 +14,9 @@ import {
   type CoinPickupState,
   type FighterInput,
   type FighterState,
+  type MatchMode,
+  type MatchRulesOverride,
+  type MatchState,
   type MoveKind,
   type ProjectileState,
   type QueuedSecondAction,
@@ -44,6 +47,7 @@ import {
 } from './dashCollision.js';
 import { directionToStep, isTileWalkable, traceCardinalGridPath } from './gridCollision.js';
 import { computeWorldStateHash } from './hash.js';
+import { createInitialMatchState, evaluateMatchTick } from './matchRules.js';
 import { DEFAULT_WORLD_RNG_SEED, normalizePrngSeed } from './prng.js';
 import {
   clampResource,
@@ -236,6 +240,16 @@ function cloneEvent(event: WorldEvent): WorldEvent {
         ...event,
         tile: { ...event.tile },
       };
+    case 'match_overtime_start':
+      return {
+        ...event,
+        teamKills: { ...event.teamKills },
+      };
+    case 'match_end':
+      return {
+        ...event,
+        teamKills: { ...event.teamKills },
+      };
   }
 }
 
@@ -306,6 +320,9 @@ export class SimulationWorld {
   private readonly tickSpawnedDropIds = new Set<string>();
   private coinCostEnabled: boolean;
   private readonly teamKills: Record<TeamId, number> = { red: 0, blue: 0 };
+  private readonly matchMode: MatchMode;
+  private readonly matchRulesOverride?: MatchRulesOverride;
+  private matchState: MatchState;
   private tickEvents: WorldEvent[] = [];
 
   constructor(config: GameConfigBundle, options?: SimulationWorldOptions) {
@@ -315,6 +332,13 @@ export class SimulationWorld {
     this.initialRngSeed = normalizePrngSeed(options?.rngSeed ?? DEFAULT_WORLD_RNG_SEED);
     this.rngState = this.initialRngSeed;
     this.coinCostEnabled = config.balance.economy.coinCostEnabled;
+    this.matchMode = options?.matchMode ?? 'sandbox';
+    this.matchRulesOverride = options?.matchRulesOverride;
+    this.matchState = createInitialMatchState(
+      config.balance,
+      this.matchMode,
+      this.matchRulesOverride,
+    );
     this.walkableTiles = collectWalkableTiles(config.map);
     this.coinPickups = createInitialMapCoinPickups(config.map, config.balance.economy);
   }
@@ -370,6 +394,10 @@ export class SimulationWorld {
     return { red: this.teamKills.red, blue: this.teamKills.blue };
   }
 
+  getMatchState(): MatchState {
+    return { ...this.matchState };
+  }
+
   getLastEvents(): WorldEvent[] {
     return this.tickEvents.map(cloneEvent);
   }
@@ -377,11 +405,21 @@ export class SimulationWorld {
   resetMatchScores(resetRng = false): void {
     this.teamKills.red = 0;
     this.teamKills.blue = 0;
+    this.matchState = createInitialMatchState(
+      this.config.balance,
+      this.matchMode,
+      this.matchRulesOverride,
+    );
     this.projectiles = [];
     this.resetCoinPickups(resetRng);
     for (const fighter of this.fighters.values()) {
       fighter.kills = 0;
       fighter.deaths = 0;
+      fighter.damageDealt = 0;
+      fighter.damageTaken = 0;
+      fighter.deflects = 0;
+      fighter.itemsUsed = 0;
+      fighter.coinsCollected = 0;
     }
     if (resetRng) {
       this.rngState = this.initialRngSeed;
@@ -1094,6 +1132,7 @@ export class SimulationWorld {
         // Apply item effect immediately on Stage 5 entry (so 鋼鐵+神水+走 enables upgraded Sacred Water
         // for the Stage 5 L-dash right away, and healing applies immediately upon landing).
         const effect = applyItemEffect(fighter, itemCfg, this.config.balance.fighter);
+        fighter.itemsUsed += 1;
         fighter.stepCancelPostInvulnTicks = itemCfg.startupTicks;
         fighter.stepCancelPostInvulnTotalTicks = itemCfg.startupTicks;
         fighter.stepCancelPostActionKind = 'item';
@@ -1636,6 +1675,11 @@ export class SimulationWorld {
       respawnReason: 'none',
       kills: 0,
       deaths: 0,
+      damageDealt: 0,
+      damageTaken: 0,
+      deflects: 0,
+      itemsUsed: 0,
+      coinsCollected: 0,
     };
 
     this.fighters.set(fighter.id, fighter);
@@ -1811,12 +1855,20 @@ export class SimulationWorld {
     const steelMitigated = steelRes.mitigated && damageDealt > 0;
     const mitigatedDamage = steelMitigated ? steelRes.mitigatedAmount : 0;
 
+    if (damageDealt > 0) {
+      fighter.damageTaken = normalizeZero(fighter.damageTaken + damageDealt);
+    }
+
     // Soul is collected strictly by dealing actual damage to an enemy (weapon / dash collision / attack skill)
     let soulGainedByAttacker = 0;
     const grantSoul = params.grantSoulToAttacker ?? true;
     const attacker = params.sourceId !== undefined ? this.fighters.get(params.sourceId) : undefined;
     const isEnemyAttacker =
       attacker !== undefined && attacker.id !== fighter.id && attacker.team !== fighter.team;
+
+    if (damageDealt > 0 && isEnemyAttacker && attacker) {
+      attacker.damageDealt = normalizeZero(attacker.damageDealt + damageDealt);
+    }
 
     if (grantSoul && damageDealt > 0 && isEnemyAttacker && attacker) {
       const prevSoul = attacker.soul;
@@ -2312,6 +2364,9 @@ export class SimulationWorld {
 
   step(inputsByFighter: Readonly<Record<string, FighterInput>> = {}): WorldSnapshot {
     this.tickEvents = [];
+    if (this.matchState.phase === 'ended') {
+      return this.getSnapshot();
+    }
     this.tickSpawnedDropIds.clear();
     this.isStepping = true;
     try {
@@ -2860,6 +2915,9 @@ export class SimulationWorld {
           const effect = alreadyApplied
             ? { hpHealed: cachedHeal, infiniteSpTicksGranted: cachedInfSp }
             : applyItemEffect(fighter, castItemCfg, this.config.balance.fighter);
+          if (!alreadyApplied) {
+            fighter.itemsUsed += 1;
+          }
           const effectiveCd = computeItemEffectiveCooldownTicks(this.config.items, castItemCfg);
           fighter.itemSharedCooldownTicks = effectiveCd;
           fighter.itemSharedCooldownTotalTicks = effectiveCd;
@@ -4290,6 +4348,7 @@ export class SimulationWorld {
           proj.vy = normalizeZero(newStep.dy * newSpeed);
           proj.traveledTiles = 0;
           proj.deflectedCount += 1;
+          deflector.deflects += 1;
 
           // Full weapon SP refund on successful projectile deflect (once per swing)
           let spRefunded = 0;
@@ -4496,6 +4555,7 @@ export class SimulationWorld {
 
           claimedPickupIds.add(pickup.id);
           fighter.coins = Math.max(0, Math.trunc(fighter.coins + pickup.coins));
+          fighter.coinsCollected += pickup.coins;
           pickup.active = false;
 
           let nextRespawnTicks = 0;
@@ -4636,6 +4696,15 @@ export class SimulationWorld {
       }
     }
 
+    // Phase D: Evaluate 3v3 Team Deathmatch rules (15 kills / 240s regulation / 60s sudden-death overtime)
+    const matchEval = evaluateMatchTick(this.matchState, this.teamKills, currentTick);
+    if (matchEval.overtimeStarted !== null) {
+      this.tickEvents.push(matchEval.overtimeStarted);
+    }
+    if (matchEval.matchEnded !== null) {
+      this.tickEvents.push(matchEval.matchEnded);
+    }
+
     this.tick += 1;
     return this.getSnapshot();
   }
@@ -4650,6 +4719,7 @@ export class SimulationWorld {
       nextProjectileSeq: this.nextProjectileSeq,
       nextCoinDropSeq: this.nextCoinDropSeq,
       teamKills: { red: this.teamKills.red, blue: this.teamKills.blue },
+      match: { ...this.matchState },
       fighters: this.getFighters(),
       projectiles: this.getProjectiles(),
       coinPickups: this.getCoinPickups(),

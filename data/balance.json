@@ -60,6 +60,7 @@
   "match": {
     "targetKills": 15,
     "timeLimitSeconds": 240,
+    "overtimeLimitSeconds": 60,
     "respawnTicks": 90
   }
 }
