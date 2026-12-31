@@ -23,7 +23,7 @@
       "chargeStopSp": 60,
       "sacredWaterSpThreshold": 15,
       "steelEngageSpMin": 70,
-      "coinSeekThreshold": 15,
+      "coinSeekThreshold": 25,
       "preferredDashMaxTiles": 3,
       "hysteresisBonus": 6,
       "utilityWeights": {
@@ -60,7 +60,7 @@
       "chargeStopSp": 66,
       "sacredWaterSpThreshold": 18,
       "steelEngageSpMin": 62,
-      "coinSeekThreshold": 22,
+      "coinSeekThreshold": 35,
       "preferredDashMaxTiles": 4,
       "hysteresisBonus": 5,
       "utilityWeights": {
@@ -97,7 +97,7 @@
       "chargeStopSp": 74,
       "sacredWaterSpThreshold": 26,
       "steelEngageSpMin": 48,
-      "coinSeekThreshold": 32,
+      "coinSeekThreshold": 45,
       "preferredDashMaxTiles": 5,
       "hysteresisBonus": 4,
       "utilityWeights": {

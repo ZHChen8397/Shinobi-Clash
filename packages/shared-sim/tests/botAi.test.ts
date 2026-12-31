@@ -5,6 +5,7 @@ import {
   createBotBrain,
   decideBotInput,
   findCardinalPathBFS,
+  findRetreatTile,
   hasClearCardinalLine,
   isTileWalkable,
   loadDefaultGameConfig,
@@ -417,5 +418,114 @@ describe('[S1.5-U2] shared-sim — 確定性效用狀態機 Bot AI 引擎與 4 �
     expect(runA.finalHash).toBe(runB.finalHash);
     expect(runA.teamKills).toEqual(runB.teamKills);
     expect(runA.telemetry).toEqual(runB.telemetry);
+  });
+
+  it('常態金幣順路搶幣與擊殺掉幣拾取（fix S1.5-U2）：非破產狀態面對近距離中路大袋／掉幣與 3v3 實戰時應主動撿取金幣', () => {
+    const config = loadDefaultGameConfig();
+
+    // Case 1: Normal Bot with 40 coins (NOT broke) standing 3 tiles from center_main (+30) while enemy is across map
+    const world = new SimulationWorld(config, { rngSeed: 0x20260001 });
+    world.spawnFighter({ id: 'red_1', team: 'red', tile: { x: 2, y: 7 }, facing: 'E', coins: 60 });
+    world.spawnFighter({ id: 'blue_bot', team: 'blue', tile: { x: 13, y: 7 }, facing: 'W', coins: 40, sp: 100 });
+
+    const bots = new BotManager(config, 0x20260001);
+    bots.registerBot('blue_bot', 'normal');
+
+    let pickedCenter = false;
+    for (let t = 0; t < 80; t += 1) {
+      const inputs = bots.decideAll(makeObs(world));
+      const snap = world.step(inputs);
+      if (snap.events.some((e) => e.type === 'coin_pickup_collected' && e.fighterId === 'blue_bot')) {
+        pickedCenter = true;
+        break;
+      }
+    }
+    expect(pickedCenter).toBe(true);
+    expect(world.getFighter('blue_bot')!.coinsCollected).toBeGreaterThanOrEqual(30);
+
+    // Case 2: 6-Bot 3v3 real match over 900 ticks -> Bots must actively collect multiple map/drop coin bags
+    const world3v3 = new SimulationWorld(config, { rngSeed: 0x20260002, matchMode: 'tdm_3v3' });
+    const bots3v3 = new BotManager(config, 0x20260002);
+    for (let i = 0; i < 3; i += 1) {
+      world3v3.spawnFighter({ id: `red_${i + 1}`, team: 'red', tile: config.map.spawns.red[i]!, facing: 'E' });
+      world3v3.spawnFighter({ id: `blue_${i + 1}`, team: 'blue', tile: config.map.spawns.blue[i]!, facing: 'W' });
+      bots3v3.registerBot(`red_${i + 1}`, 'normal');
+      bots3v3.registerBot(`blue_${i + 1}`, 'normal');
+    }
+    let totalBotCoinPickups = 0;
+    for (let t = 0; t < 900; t += 1) {
+      if (world3v3.getMatchState().phase === 'ended') break;
+      const snap = world3v3.step(bots3v3.decideAll(makeObs(world3v3)));
+      for (const ev of snap.events) {
+        if (ev.type === 'coin_pickup_collected') {
+          totalBotCoinPickups += 1;
+        }
+      }
+    }
+    expect(totalBotCoinPickups).toBeGreaterThanOrEqual(3);
+  });
+
+  it('角落防卡死與防來回震盪（fix S1.5-U2）：findRetreatTile 不應誘使退入地圖死角，且 Bot 進入角落後應迅速脫困不來回空轉', () => {
+    const config = loadDefaultGameConfig();
+
+    // 1. Already safe out of enemy sightlines at (3, 1) -> findRetreatTile must return null (no corner pacing)
+    const safeRetreat = findRetreatTile(config.map, { x: 3, y: 1 }, [{ x: 10, y: 7 }], 4, 4);
+    expect(safeRetreat).toBeNull();
+
+    // 2. Retreating near top-left border must NOT prefer dead-end corner (1, 1) when open safer lane exists
+    const nearCorner = findRetreatTile(config.map, { x: 2, y: 2 }, [{ x: 5, y: 2 }], 3, 3);
+    if (nearCorner !== null) {
+      expect(nearCorner.tile).not.toEqual({ x: 1, y: 1 });
+    }
+
+    // 3. Corner-trapped critical-HP Bot with zero healing items must break out of the (1..2, 1..2) corner pocket
+    const world = new SimulationWorld(config, { rngSeed: 0x20260003 });
+    world.spawnFighter({
+      id: 'red_corner',
+      team: 'red',
+      tile: { x: 1, y: 1 },
+      facing: 'E',
+      hp: 15,
+      sp: 100,
+      itemLoadout: [
+        { itemId: 'dango', count: 0 },
+        { itemId: 'onigiri', count: 0 },
+        { itemId: 'sacredWater', count: 0 },
+      ],
+    });
+    world.spawnFighter({ id: 'blue_guard', team: 'blue', tile: { x: 6, y: 3 }, facing: 'W', hp: 100, sp: 100 });
+
+    const bots = new BotManager(config, 0x20260003);
+    bots.registerBot('red_corner', 'normal');
+
+    let escapedCorner = false;
+    let maxConsecutiveReversals = 0;
+    let consecutiveReversals = 0;
+    const visited: Array<{ x: number; y: number }> = [{ x: 1, y: 1 }];
+
+    for (let t = 0; t < 240; t += 1) {
+      const inputs = bots.decideAll(makeObs(world));
+      world.step(inputs);
+      const f = world.getFighter('red_corner')!;
+      if (f.respawnTicks > 0 || f.isMoving) continue;
+      const tile = { x: Math.floor(f.x), y: Math.floor(f.y) };
+      if (tile.x >= 4 || tile.y >= 4) {
+        escapedCorner = true;
+      }
+      const last = visited[visited.length - 1]!;
+      if (tile.x !== last.x || tile.y !== last.y) {
+        const prev = visited.length >= 2 ? visited[visited.length - 2] : undefined;
+        if (prev && prev.x === tile.x && prev.y === tile.y) {
+          consecutiveReversals += 1;
+          maxConsecutiveReversals = Math.max(maxConsecutiveReversals, consecutiveReversals);
+        } else {
+          consecutiveReversals = 0;
+        }
+        visited.push(tile);
+      }
+    }
+
+    expect(escapedCorner).toBe(true);
+    expect(maxConsecutiveReversals).toBeLessThanOrEqual(2);
   });
 });

@@ -24,6 +24,7 @@ import { canAffordWeaponAttack, resolveWeaponHitTiles } from '../sim/weaponAttac
 import {
   CARDINAL_DIRECTIONS,
   cardinalDirectionBetween,
+  countTileWallAdjacency,
   findBestEvasionTile,
   findCardinalLineupTile,
   findCardinalPathBFS,
@@ -434,6 +435,8 @@ export function createBotBrain(
     lastDashRoll: null,
     activeStepCancelPlan: null,
     preferredAimDir: null,
+    recentTiles: [],
+    oscillationCount: 0,
     lastTelemetry: {
       fighterId,
       difficulty,
@@ -485,6 +488,38 @@ export function decideBotInput(
     brain.decisionCooldownTicks -= 1;
   }
 
+  // Track recent stationary tile transitions to detect A<->B corner/pocket oscillation deterministically
+  if (self.respawnTicks === 0 && !self.isMoving) {
+    const recent = brain.recentTiles;
+    const last = recent[recent.length - 1];
+    if (!last || last.x !== selfTile.x || last.y !== selfTile.y) {
+      const prev = recent.length >= 2 ? recent[recent.length - 2] : undefined;
+      const isDirectReversal = prev !== undefined && prev.x === selfTile.x && prev.y === selfTile.y;
+      if (isDirectReversal) {
+        brain.oscillationCount += 1;
+      } else {
+        // Also detect small-pocket cycling (last 4 distinct transitions trapped inside a <= 2 Manhattan box)
+        let maxSpan = 0;
+        if (recent.length >= 3) {
+          for (const t of recent.slice(-3)) {
+            maxSpan = Math.max(maxSpan, manhattanDistance(selfTile, t));
+          }
+        }
+        if (recent.length >= 3 && maxSpan <= 2) {
+          brain.oscillationCount += 1;
+        } else if (recent.length >= 2 && manhattanDistance(selfTile, recent[0]!) >= 4) {
+          brain.oscillationCount = 0;
+        } else {
+          brain.oscillationCount = Math.max(0, brain.oscillationCount - 1);
+        }
+      }
+      recent.push({ x: selfTile.x, y: selfTile.y });
+      if (recent.length > 6) {
+        recent.shift();
+      }
+    }
+  }
+
   // Clear expired or interrupted step-cancel plans cleanly
   if (
     brain.activeStepCancelPlan !== null &&
@@ -500,6 +535,8 @@ export function decideBotInput(
   // -------------------------------------------------------------------------
   if (self.respawnTicks > 0) {
     brain.activeStepCancelPlan = null;
+    brain.recentTiles = [];
+    brain.oscillationCount = 0;
     return finalizeDecision(brain, config, {
       state: 'IDLE',
       reason: self.respawnReason === 'kill' ? `陣亡復活中(${self.respawnTicks}T)` : `魂飛魄散(${self.respawnTicks}T)`,
@@ -1420,7 +1457,11 @@ export function decideBotInput(
     });
   }
 
-  // --- Candidate 9: SEEK_COIN (地圖搶幣 / 敵方擊殺掉幣) ---
+  // --- Candidate 9: SEEK_COIN (地圖搶幣 / 敵方擊殺掉幣，含順路近距離與限時掉幣高優先加權) ---
+  const prevTile =
+    brain.recentTiles.length >= 2 ? brain.recentTiles[brain.recentTiles.length - 2]! : null;
+  const avoidTiles: TileCoord[] = prevTile ? [prevTile] : [];
+
   if (obs.coinCostEnabled && spBudget.canMove && spBudget.maxTiles > 0) {
     const collectiblePickups = [...obs.coinPickups]
       .filter((p) => p.active && canFighterCollectCoinPickup(self, p))
@@ -1431,7 +1472,14 @@ export function decideBotInput(
       const bfs = findCardinalPathBFS(config.map, selfTile, pickup.tile);
       if (!bfs.reachable || bfs.distance === 0 || bfs.firstSegmentDir === null) continue;
 
-      const stepCap = Math.min(spBudget.maxTiles, profile.preferredDashMaxTiles);
+      const straightLine = hasClearCardinalLine(config.map, selfTile, pickup.tile);
+      const isOneDashGrab =
+        straightLine.aligned &&
+        straightLine.clear &&
+        straightLine.distance <= Math.min(spBudget.maxTiles, profile.preferredDashMaxTiles + 2);
+      const stepCap = isOneDashGrab
+        ? Math.min(spBudget.maxTiles, Math.max(profile.preferredDashMaxTiles, straightLine.distance))
+        : Math.min(spBudget.maxTiles, profile.preferredDashMaxTiles);
       const targetTile = resolveClampedCardinalDashTile(
         config.map,
         selfTile,
@@ -1442,9 +1490,27 @@ export function decideBotInput(
       if (!targetTile) continue;
 
       const shurikenCost = computeSkillCoinCost(obs.coinCostEnabled, shurikenCfg);
-      const brokeBonus = self.coins < shurikenCost ? 30 : self.coins < profile.coinSeekThreshold ? 16 : 0;
-      const valueBonus = pickup.coins >= 30 ? 18 : pickup.coins >= 25 ? 15 : 8;
-      const baseCoinScore = 54 + brokeBonus + valueBonus - bfs.distance * 2.8;
+      const needBonus =
+        self.coins < shurikenCost
+          ? 32
+          : self.coins < profile.coinSeekThreshold
+            ? 18
+            : self.coins < 60
+              ? 10
+              : 0;
+      const isKillDrop = pickup.kind === 'kill_drop';
+      const dropExpiryBonus =
+        isKillDrop && pickup.despawnTicks > 0 && pickup.despawnTicks <= 180 ? 12 : 0;
+      const valueBonus =
+        isKillDrop ? 22 + dropExpiryBonus : pickup.coins >= 30 ? 20 : 12;
+      const proximityBonus =
+        bfs.distance <= 3 ? 22 : bfs.distance <= 5 ? 14 : bfs.distance <= 8 ? 6 : 0;
+      const oneDashBonus = isOneDashGrab ? 10 : 0;
+      const backtrackPenalty =
+        prevTile !== null && targetTile.x === prevTile.x && targetTile.y === prevTile.y ? 20 : 0;
+
+      const baseCoinScore =
+        56 + needBonus + valueBonus + proximityBonus + oneDashBonus - bfs.distance * 1.9 - backtrackPenalty;
       const finalScore = Math.max(8, baseCoinScore) * weights.seekCoin + hysteresis('SEEK_COIN');
 
       if (bestCoinAction === null || finalScore > bestCoinAction.score) {
@@ -1467,11 +1533,65 @@ export function decideBotInput(
     }
   }
 
-  // --- Candidate 10: SURVIVE_RETREAT (殘血無補或低技拉開至掩體後) ---
+  // --- Anti-Oscillation / Corner Breakout Guard ---
+  // If the bot has bounced back-and-forth in a corner or tight pocket, decisively dash out toward an open lane/center!
+  const selfWallAdj = countTileWallAdjacency(config.map, selfTile);
+  const isCornerOscillating =
+    brain.oscillationCount >= 2 || (selfWallAdj.borderWalls >= 2 && brain.oscillationCount >= 1);
+  if (isCornerOscillating && spBudget.canMove && spBudget.maxTiles > 0) {
+    const centerTile: TileCoord = {
+      x: Math.floor(config.map.width / 2),
+      y: Math.floor(config.map.height / 2),
+    };
+    // Prefer escaping toward a reachable active coin outside the stuck pocket, else arena center
+    let escapeGoal: TileCoord = centerTile;
+    if (obs.coinCostEnabled) {
+      let bestDist = Infinity;
+      for (const pickup of obs.coinPickups) {
+        if (!pickup.active || !canFighterCollectCoinPickup(self, pickup)) continue;
+        const d = manhattanDistance(selfTile, pickup.tile);
+        if (d >= 3 && d < bestDist) {
+          bestDist = d;
+          escapeGoal = pickup.tile;
+        }
+      }
+    }
+    const escapeBfs = findCardinalPathBFS(config.map, selfTile, escapeGoal);
+    if (escapeBfs.reachable && escapeBfs.firstSegmentDir !== null && escapeBfs.firstSegmentSteps > 0) {
+      const escapeCap = Math.min(spBudget.maxTiles, Math.max(profile.preferredDashMaxTiles, 4));
+      const escapeTile = resolveClampedCardinalDashTile(
+        config.map,
+        selfTile,
+        escapeBfs.firstSegmentDir,
+        escapeBfs.firstSegmentSteps,
+        escapeCap,
+      );
+      if (escapeTile && (escapeTile.x !== selfTile.x || escapeTile.y !== selfTile.y)) {
+        brain.oscillationCount = 0;
+        brain.decisionCooldownTicks = Math.max(2, profile.decisionIntervalTicks - 1);
+        return finalizeDecision(brain, config, {
+          state: 'NAVIGATE_CHASE',
+          reason: `脫離角落防卡死(${escapeBfs.firstSegmentDir}→${escapeTile.x},${escapeTile.y})`,
+          targetFighterId: primaryEnemy?.id ?? null,
+          targetTile: escapeGoal,
+          plannedPath: escapeBfs.pathTiles,
+          topUtilities: [{ state: 'NAVIGATE_CHASE', score: 96, reason: '脫離角落卡點' }],
+          reactionThreat: null,
+          input: makeBaseInput({
+            moveCommand: escapeTile,
+            facingOverride: escapeBfs.firstSegmentDir,
+          }),
+        });
+      }
+    }
+  }
+
+  // --- Candidate 10: SURVIVE_RETREAT (殘血無補或低技拉開至掩體後，嚴禁退入死角空轉) ---
   const noHealReady =
     self.itemSharedCooldownTicks > 0 ||
     (findItemSlotIndex(self, 'dango') < 0 && findItemSlotIndex(self, 'onigiri') < 0);
   if (
+    !isCornerOscillating &&
     spBudget.canMove &&
     spBudget.maxTiles > 0 &&
     enemies.length > 0 &&
@@ -1484,6 +1604,7 @@ export function decideBotInput(
       enemyTiles,
       spBudget.maxTiles,
       profile.preferredDashMaxTiles,
+      avoidTiles,
     );
     if (retreat) {
       const baseRetreat =
@@ -1508,8 +1629,12 @@ export function decideBotInput(
     const enemyTile = tileFromWorldPos(primaryEnemy.x, primaryEnemy.y);
     const stepCap = Math.min(spBudget.maxTiles, profile.preferredDashMaxTiles);
 
-    // Try 1-dash cardinal lineup first if it sets up a clean attack line without wasting SP
-    const lineup = findCardinalLineupTile(config.map, selfTile, enemyTile, stepCap, false);
+    const alreadyAligned = hasClearCardinalLine(config.map, selfTile, enemyTile);
+    // Only use 1-dash cardinal lineup when NOT already aligned (prevents backing up into corners!)
+    const lineup =
+      alreadyAligned.aligned && alreadyAligned.clear
+        ? null
+        : findCardinalLineupTile(config.map, selfTile, enemyTile, stepCap, false, avoidTiles);
     const bfs = findCardinalPathBFS(config.map, selfTile, enemyTile);
 
     let chosenMove: TileCoord | null = null;
@@ -1517,7 +1642,12 @@ export function decideBotInput(
     let chosenPath: TileCoord[] = [];
     let moveReason = `繞牆尋路追擊 ${primaryEnemy.id}`;
 
-    if (lineup !== null && lineup.lineDistance <= 6 && (!bfs.reachable || lineup.steps <= bfs.firstSegmentSteps + 1)) {
+    if (
+      lineup !== null &&
+      lineup.lineDistance <= 6 &&
+      (!bfs.reachable || lineup.steps <= bfs.firstSegmentSteps + 1) &&
+      !(prevTile !== null && lineup.tile.x === prevTile.x && lineup.tile.y === prevTile.y)
+    ) {
       chosenMove = lineup.tile;
       chosenDir = lineup.dir;
       chosenPath = traceCardinalGridPath(config.map, selfTile, lineup.dir, lineup.steps).pathTiles;
@@ -1536,7 +1666,10 @@ export function decideBotInput(
     }
 
     if (chosenMove !== null && chosenDir !== null) {
-      const chaseScore = 60 + hysteresis('NAVIGATE_CHASE');
+      const backtrackPenalty =
+        prevTile !== null && chosenMove.x === prevTile.x && chosenMove.y === prevTile.y ? 22 : 0;
+      const distDecay = bfs.reachable ? Math.min(12, bfs.distance * 0.5) : 0;
+      const chaseScore = Math.max(30, 58 - distDecay - backtrackPenalty) + hysteresis('NAVIGATE_CHASE');
       candidates.push({
         state: 'NAVIGATE_CHASE',
         score: chaseScore,

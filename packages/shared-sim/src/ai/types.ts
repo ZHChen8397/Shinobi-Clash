@@ -94,6 +94,10 @@ export interface BotBrainState {
   activeStepCancelPlan: BotStepCancelPlan | null;
   /** Target direction cached when throwing held Coin Shuriken. */
   preferredAimDir: Direction4 | null;
+  /** Short deterministic history of recent distinct tiles visited (used for anti-oscillation / corner escape). */
+  recentTiles: TileCoord[];
+  /** Consecutive A->B->A reversal count detected in recent movement decisions. */
+  oscillationCount: number;
   /** Latest F3 [AI] telemetry snapshot for this bot. */
   lastTelemetry: BotTelemetry;
 }

@@ -206,6 +206,43 @@ export function resolveClampedCardinalDashTile(
   return ray.targetTile ? { ...ray.targetTile } : null;
 }
 
+function isMapBorderCoord(map: GridMapView, x: number, y: number): boolean {
+  return x === 0 || y === 0 || x === map.width - 1 || y === map.height - 1;
+}
+
+/**
+ * Counts how many outer map border walls (`borderWalls`, 0..2) vs interior cover blocks (`interiorCover`)
+ * sit orthogonally adjacent to `tile`. Tiles with `borderWalls >= 2` are literal map corners (dead-ends).
+ */
+export function countTileWallAdjacency(
+  map: GridMapView,
+  tile: TileCoord,
+): { borderWalls: number; interiorCover: number } {
+  let borderWalls = 0;
+  let interiorCover = 0;
+  for (const dir of CARDINAL_DIRECTIONS) {
+    const { dx, dy } = directionToStep(dir);
+    const nx = tile.x + dx;
+    const ny = tile.y + dy;
+    if (!isTileWalkable(map, nx, ny)) {
+      if (isMapBorderCoord(map, nx, ny)) {
+        borderWalls += 1;
+      } else {
+        interiorCover += 1;
+      }
+    }
+  }
+  return { borderWalls, interiorCover };
+}
+
+function isTileInList(tile: TileCoord, list?: readonly TileCoord[]): boolean {
+  if (!list || list.length === 0) return false;
+  for (const t of list) {
+    if (t.x === tile.x && t.y === tile.y) return true;
+  }
+  return false;
+}
+
 /**
  * Finds the best single-dash cardinal tile that lines up cleanly with `targetTile`
  * (same row or same column, unobstructed by '#' cover) within `maxSteps`.
@@ -217,6 +254,7 @@ export function findCardinalLineupTile(
   targetTile: TileCoord,
   maxSteps: number,
   avoidAdjacentMelee = false,
+  avoidTiles?: readonly TileCoord[],
 ): { tile: TileCoord; dir: Direction4; steps: number; lineDistance: number } | null {
   if (maxSteps <= 0) return null;
 
@@ -231,9 +269,12 @@ export function findCardinalLineupTile(
       if (avoidAdjacentMelee && line.distance <= 1) continue;
 
       const steps = i + 1;
-      // Prefer moderate firing distance (2..5 tiles) and lower SP dash cost
+      // Prefer moderate firing distance (2..5 tiles), avoid map dead-end corners & immediate backtrack tiles
       const idealDistPenalty = Math.abs(line.distance - 3.5) * 2.5;
-      const score = 100 - steps * 4 - idealDistPenalty;
+      const wallAdj = countTileWallAdjacency(map, candidate);
+      const cornerPenalty = wallAdj.borderWalls >= 2 ? 20 : wallAdj.borderWalls === 1 ? 4 : 0;
+      const backtrackPenalty = isTileInList(candidate, avoidTiles) ? 26 : 0;
+      const score = 100 - steps * 4 - idealDistPenalty - cornerPenalty - backtrackPenalty;
       if (best === null || score > best.score) {
         best = {
           tile: { ...candidate },
@@ -297,8 +338,10 @@ export function findBestEvasionTile(
 }
 
 /**
- * Finds a tactical retreat tile that breaks enemy cardinal sightlines (ideally behind '#' cover)
- * and increases distance from enemies without wasting excessive SP.
+ * Finds a tactical retreat tile that breaks enemy cardinal sightlines (ideally behind interior '#' cover)
+ * and increases distance from enemies while actively avoiding map corner dead-ends and A<->B oscillation.
+ * Returns `null` if `origin` is already safely out of enemy sightlines at comfortable distance,
+ * or if no candidate genuinely improves safety over staying put.
  */
 export function findRetreatTile(
   map: GridMapView,
@@ -306,9 +349,34 @@ export function findRetreatTile(
   enemyTiles: readonly TileCoord[],
   maxSteps: number,
   preferredMaxSteps: number,
+  avoidTiles?: readonly TileCoord[],
 ): { tile: TileCoord; dir: Direction4; steps: number } | null {
   const cap = Math.min(maxSteps, Math.max(1, preferredMaxSteps));
   if (cap <= 0 || enemyTiles.length === 0) return null;
+
+  // Evaluate origin safety baseline so bots never pace back-and-forth in an already-safe corner
+  let originMinDist = 99;
+  let originExposed = 0;
+  for (const eTile of enemyTiles) {
+    const dist = manhattanDistance(origin, eTile);
+    if (dist < originMinDist) originMinDist = dist;
+    const line = hasClearCardinalLine(map, origin, eTile);
+    if (line.aligned && line.clear) {
+      originExposed += 1;
+    }
+  }
+  const originAdj = countTileWallAdjacency(map, origin);
+  const originCornerPenalty = originAdj.borderWalls >= 2 ? 24 : originAdj.borderWalls === 1 ? 6 : 0;
+  const originScore =
+    originMinDist * 9 -
+    originExposed * 18 +
+    Math.min(2, originAdj.interiorCover) * 5 -
+    originCornerPenalty;
+
+  // Already safely out of enemy sightlines, at safe distance, and not trapped in a corner -> stay & recover!
+  if (originExposed === 0 && originMinDist >= 4 && originAdj.borderWalls < 2) {
+    return null;
+  }
 
   let best: { tile: TileCoord; dir: Direction4; steps: number; score: number } | null = null;
 
@@ -342,22 +410,26 @@ export function findRetreatTile(
 
       if (passedThroughEnemy) continue;
 
-      // Count adjacent cover walls for safer charging/healing shelter
-      let adjacentCoverCount = 0;
-      for (const cDir of CARDINAL_DIRECTIONS) {
-        const { dx, dy } = directionToStep(cDir);
-        if (!isTileWalkable(map, candidate.x + dx, candidate.y + dy)) {
-          adjacentCoverCount += 1;
-        }
-      }
+      // Reward interior '#' cover pillars while heavily penalizing map outer-border corners (dead-end traps)
+      const wallAdj = countTileWallAdjacency(map, candidate);
+      const cornerPenalty = wallAdj.borderWalls >= 2 ? 24 : wallAdj.borderWalls === 1 ? 6 : 0;
+      const backtrackPenalty = isTileInList(candidate, avoidTiles) ? 28 : 0;
 
       const score =
-        minEnemyDist * 9 - exposedCount * 18 + Math.min(2, adjacentCoverCount) * 4 - steps * 2.5;
+        minEnemyDist * 9 -
+        exposedCount * 18 +
+        Math.min(2, wallAdj.interiorCover) * 5 -
+        cornerPenalty -
+        backtrackPenalty -
+        steps * 2.5;
       if (best === null || score > best.score) {
         best = { tile: { ...candidate }, dir, steps, score };
       }
     }
   }
 
-  return best ? { tile: best.tile, dir: best.dir, steps: best.steps } : null;
+  if (best === null || best.score <= originScore + 2) {
+    return null;
+  }
+  return { tile: best.tile, dir: best.dir, steps: best.steps };
 }
