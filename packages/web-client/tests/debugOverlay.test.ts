@@ -1022,4 +1022,37 @@ describe('[S0.2-U4] web-client — F3 Debug 判定框與即時遙測', () => {
     expect(otMatchLine).toContain('Phase: OVERTIME');
     expect(otMatchLine).toContain('Clock: OT 01:00');
   });
+
+  it('[S1.6-U1] F3 [MATCH] 種子遙測：應於 [MATCH] 列以 0xXXXXXXXX 格式顯示每局隨機 32-bit rngSeed', () => {
+    const config = loadDefaultGameConfig();
+    const world = new SimulationWorld(config, {
+      rngSeed: 0x0a1b2c3d,
+      matchMode: 'tdm_3v3',
+    });
+    world.spawnFighter({ id: 'red_1', team: 'red', tile: { x: 2, y: 7 }, facing: 'E' });
+
+    const snap = buildDebugOverlaySnapshot({
+      config,
+      fighter: world.getFighter('red_1'),
+      teamKills: world.getTeamKills(),
+      match: world.getMatchState(),
+      rngSeed: world.getInitialRngSeed(),
+      alpha: 0,
+      simHz: 30,
+      renderFps: 60,
+      tick: world.getTick(),
+      ticksExecuted: 1,
+      droppedMs: 0,
+      stateHash: world.getStateHash(),
+      pointer: null,
+      dragArmed: false,
+      dragStartRadiusTiles: config.balance.fighter.dragStartRadiusTiles,
+      dragDeadzoneTiles: config.balance.fighter.dragDeadzoneTiles,
+      dragPreview: null,
+    });
+
+    const lines = formatDebugTelemetryLines(snap);
+    const matchLine = lines[lines.length - 1] ?? '';
+    expect(matchLine).toContain('Seed: 0x0A1B2C3D');
+  });
 });

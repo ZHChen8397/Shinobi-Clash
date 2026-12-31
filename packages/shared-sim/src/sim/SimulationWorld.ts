@@ -347,6 +347,10 @@ export class SimulationWorld {
     return this.tick;
   }
 
+  getInitialRngSeed(): number {
+    return this.initialRngSeed;
+  }
+
   getRngState(): number {
     return this.rngState;
   }
@@ -4714,6 +4718,7 @@ export class SimulationWorld {
       tick: this.tick,
       tickRate: this.tickRate,
       mapId: this.config.map.id,
+      initialRngSeed: this.initialRngSeed,
       rngState: this.rngState,
       coinCostEnabled: this.coinCostEnabled,
       nextProjectileSeq: this.nextProjectileSeq,

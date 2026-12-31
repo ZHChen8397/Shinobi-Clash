@@ -4,9 +4,16 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "dev": "tsx src/cli.ts",
+    "start": "tsx src/cli.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@shinobi-clash/shared-sim": "0.1.0"
+    "@shinobi-clash/shared-sim": "0.1.0",
+    "ws": "^8.23.4"
+  },
+  "devDependencies": {
+    "@types/ws": "^8.18.2",
+    "tsx": "^4.23.18"
   }
 }

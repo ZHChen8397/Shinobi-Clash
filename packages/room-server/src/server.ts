@@ -15,3 +15,7 @@ export function createServerBootstrapInfo(config: GameConfigBundle = loadDefault
     mapId: config.map.id,
   };
 }
+
+export * from './RoomSimulationSession.js';
+export * from './RoomManager.js';
+export * from './ShinobiRoomServer.js';

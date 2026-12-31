@@ -21,3 +21,4 @@ export * from './sim/RateMonitor.js';
 export * from './ai/pathfinding.js';
 export * from './ai/types.js';
 export * from './ai/utilityBot.js';
+export * from './net/protocol.js';

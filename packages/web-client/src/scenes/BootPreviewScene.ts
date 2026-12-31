@@ -17,6 +17,7 @@ import {
   formatBotStateLabelZh,
   formatQueuedActionLabel,
   formatStepCancelComboLabel,
+  generateRandomMatchSeed,
   isFighterInvulnerable,
   oppositeDirection,
   resolveQuadrantFacing,
@@ -271,7 +272,6 @@ export class BootPreviewScene extends Phaser.Scene {
   private localPlayerId = TDM_LOCAL_PLAYER_ID;
   private activeTdmSetup: Tdm3v3SetupConfig;
   private rosterMeta: Record<string, MatchRosterMeta> = {};
-  private matchSeedCounter = 1;
   private matchPointAnnounced: Record<'red' | 'blue', boolean> = { red: false, blue: false };
 
   private coinPickupGraphics!: Phaser.GameObjects.Graphics;
@@ -474,7 +474,7 @@ export class BootPreviewScene extends Phaser.Scene {
     this.fixedLoop?.reset();
   }
 
-  private startTdm3v3Match(setup: Tdm3v3SetupConfig): void {
+  private startTdm3v3Match(setup: Tdm3v3SetupConfig, seedOverride?: number): void {
     this.activeTdmSetup = {
       ...setup,
       playerItemLoadout: setup.playerItemLoadout.map((e) => ({ ...e })),
@@ -484,8 +484,7 @@ export class BootPreviewScene extends Phaser.Scene {
     this.matchPointAnnounced = { red: false, blue: false };
     this.clearTransientFx();
 
-    const seed = (0x51503000 + this.matchSeedCounter) >>> 0;
-    this.matchSeedCounter += 1;
+    const seed = seedOverride !== undefined ? seedOverride : generateRandomMatchSeed();
     this.world = new SimulationWorld(this.gameConfig, {
       rngSeed: seed,
       matchMode: 'tdm_3v3',
@@ -522,13 +521,18 @@ export class BootPreviewScene extends Phaser.Scene {
   private startSandboxMode(
     weaponId: WeaponId = this.activeTdmSetup.playerWeaponId,
     itemLoadout: ItemLoadoutEntry[] = this.activeTdmSetup.playerItemLoadout,
+    seedOverride?: number,
   ): void {
     this.matchMode = 'sandbox';
     this.localPlayerId = SANDBOX_LOCAL_PLAYER_ID;
     this.dummyFacingLock = null;
     this.clearTransientFx();
 
-    this.world = new SimulationWorld(this.gameConfig, { matchMode: 'sandbox' });
+    const seed = seedOverride !== undefined ? seedOverride : generateRandomMatchSeed();
+    this.world = new SimulationWorld(this.gameConfig, {
+      rngSeed: seed,
+      matchMode: 'sandbox',
+    });
     const redSpawn = this.gameConfig.map.spawns.red[1] ?? { x: 2, y: 7 };
     this.world.spawnFighter({
       id: SANDBOX_LOCAL_PLAYER_ID,
@@ -4778,6 +4782,7 @@ export class BootPreviewScene extends Phaser.Scene {
       coinCostEnabled,
       teamKills,
       match: matchState,
+      rngSeed: this.world.getInitialRngSeed(),
       alpha,
       simHz,
       renderFps,

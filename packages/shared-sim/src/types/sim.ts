@@ -756,6 +756,7 @@ export interface WorldSnapshot {
   tick: number;
   tickRate: number;
   mapId: string;
+  initialRngSeed: number;
   rngState: number;
   coinCostEnabled: boolean;
   nextProjectileSeq: number;

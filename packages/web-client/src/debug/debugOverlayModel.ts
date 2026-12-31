@@ -1,9 +1,12 @@
 import {
+  DEFAULT_WORLD_RNG_SEED,
   computeMoveSpBudget,
   createInitialMatchState,
+  formatRngSeedHex,
   formatStepCancelComboLabel,
   formatTicksAsClock,
   isTileWalkable,
+  normalizePrngSeed,
   resolveQuadrantFacing,
   resolveWeaponAttackFrame,
   resolveWeaponHitTiles,
@@ -295,6 +298,7 @@ export interface DebugOverlaySnapshot {
   coinCostEnabled: boolean;
   teamKills: Record<TeamId, number>;
   match: MatchState;
+  rngSeed: number;
   input: DebugInputTelemetry;
 }
 
@@ -308,6 +312,7 @@ export interface BuildDebugOverlaySnapshotParams {
   coinCostEnabled?: boolean;
   teamKills?: Record<TeamId, number>;
   match?: MatchState;
+  rngSeed?: number;
   alpha: number;
   simHz: number;
   renderFps: number;
@@ -466,6 +471,7 @@ export function buildDebugOverlaySnapshot(
   const match: MatchState = params.match
     ? { ...params.match }
     : createInitialMatchState(config.balance, 'sandbox');
+  const rngSeed = normalizePrngSeed(params.rngSeed ?? DEFAULT_WORLD_RNG_SEED);
   const projectiles: DebugProjectileBox[] = (params.projectiles ?? []).map((proj) => ({
     id: proj.id,
     ownerId: proj.ownerId,
@@ -514,6 +520,7 @@ export function buildDebugOverlaySnapshot(
       coinCostEnabled,
       teamKills,
       match,
+      rngSeed,
       input: {
         pointerWorld: pointer ? { ...pointer } : null,
         pointerTile: pointer
@@ -756,6 +763,7 @@ export function buildDebugOverlaySnapshot(
     coinCostEnabled,
     teamKills,
     match,
+    rngSeed,
     input: {
       pointerWorld: pointer ? { ...pointer } : null,
       pointerTile: pointer
@@ -1046,7 +1054,7 @@ export function formatDebugTelemetryLines(snapshot: DebugOverlaySnapshot): strin
           : formatTicksAsClock(snapshot.match.remainingTicks, sim.tickRate)
       : 'ENDLESS';
   const totalFighters = (actor ? 1 : 0) + snapshot.otherFighters.length;
-  const lineMatch = `[MATCH] Mode: ${snapshot.match.mode.toUpperCase()} | Phase: ${snapshot.match.phase.toUpperCase()} | Score: R ${snapshot.teamKills.red} - B ${snapshot.teamKills.blue} (Target:${snapshot.match.targetKills}) | Clock: ${matchClock} | Fighters: ${totalFighters} (Bots:${snapshot.bots.length})`;
+  const lineMatch = `[MATCH] Mode: ${snapshot.match.mode.toUpperCase()} | Phase: ${snapshot.match.phase.toUpperCase()} | Score: R ${snapshot.teamKills.red} - B ${snapshot.teamKills.blue} (Target:${snapshot.match.targetKills}) | Clock: ${matchClock} | Fighters: ${totalFighters} (Bots:${snapshot.bots.length}) | Seed: ${formatRngSeedHex(snapshot.rngSeed)}`;
 
   return [
     lineSim,
